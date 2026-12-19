@@ -1,0 +1,159 @@
+"""End-to-end contracts for supervised discovery and joint refitting."""
+
+import json
+import subprocess
+import sys
+
+import lightgbm_moe as lgb
+import numpy as np
+import pytest
+from lightgbm_moe.residual import _stack
+
+
+def _data():
+    rng = np.random.default_rng(9503)
+    x = rng.normal(size=(6000, 10))
+    strong = x[:, :2].max(axis=1) > 1.8
+    weak = x[:, 2:4].max(axis=1) > 1.8
+    y = 3 * x[:, 4] + x[:, 5] + 0.5 * rng.normal(size=len(x))
+    y += 6 * strong * x[:, 4:].sum(axis=1)
+    y += 3 * weak * (x[:, 4:] @ np.tile([1, -1], 3))
+    return x, y, strong, weak
+
+
+def _fit(x, y, **kwargs):
+    return lgb.fit_experts(
+        x[:4000],
+        y[:4000],
+        validation=(x[4000:4500], y[4000:4500]),
+        calibration=(x[4500:5000], y[4500:5000]),
+        **kwargs,
+    )
+
+
+def test_overlapping_experts_and_serialization(tmp_path):
+    x, y, strong, weak = _data()
+    model = _fit(x, y)
+    control = _fit(x, y, local=False)
+    test = x[5000:]
+    gates = model.gate_weights(test)
+    assert 2 <= gates.shape[1] <= 4
+    assert np.all((gates >= 0) & (gates <= 1))
+    assert np.any(gates.sum(axis=1) > 1)
+    assert sum(h["retained"] for h in model.history) == gates.shape[1]
+    for active in [strong[5000:], weak[5000:]]:
+        groups = gates > 0.5
+        scores = (groups & active[:, None]).sum(0) / (groups | active[:, None]).sum(0)
+        assert scores.max() > 0.7
+    parts = model.contributions(test)
+    assert parts.shape == (len(test), gates.shape[1] + 1)
+    assert np.all(parts[:, 1:][gates == 0] == 0)
+    np.testing.assert_allclose(parts.sum(1), model.predict(test))
+    assert sum(model.weights.values()) == pytest.approx(1.0)
+    assert min(model.weights.values()) >= 0
+    assert control.gate_weights(test).shape == (len(test), 0)
+    assert np.mean((model.predict(test) - y[5000:]) ** 2) < 0.5 * np.mean(
+        (control.predict(test) - y[5000:]) ** 2
+    )
+    path = tmp_path / "fit.json"
+    model.save_model(path)
+    restored = lgb.ExpertRegressor.load_model(path)
+    assert restored.history == model.history
+    assert restored.weights == model.weights
+    np.testing.assert_allclose(restored.gate_weights(test), gates)
+    np.save(tmp_path / "test.npy", test)
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import sys
+from pathlib import Path
+import numpy as np
+import lightgbm_moe as lgb
+root = Path(sys.argv[1])
+model = lgb.ExpertRegressor.load_model(root / "fit.json")
+np.save(root / "out.npy", model.contributions(np.load(root / "test.npy")))
+""",
+            str(tmp_path),
+        ],
+        check=True,
+    )
+    np.testing.assert_allclose(np.load(tmp_path / "out.npy"), parts, atol=1e-9)
+
+
+@pytest.mark.parametrize("kind", ["oblique", "xor"])
+def test_learns_joint_switch_without_regime_labels(kind, tmp_path):
+    rng = np.random.default_rng(431)
+    x = rng.normal(size=(6000, 5))
+    active = x[:, 0] > 0.5 * x[:, 3] if kind == "oblique" else x[:, 0] * x[:, 3] < 0
+    y = 3 * np.where(active, 1, -1) * x[:, 1] + x[:, 2] + 0.5 * rng.normal(size=len(x))
+    m = _fit(x, y)
+    assert m.gates
+    assert np.mean((m.predict(x[5000:]) - y[5000:]) ** 2) ** 0.5 < 1
+    path = tmp_path / "fit.json"
+    m.save_model(path)
+    restored = lgb.ExpertRegressor.load_model(path)
+    np.testing.assert_allclose(
+        restored.contributions(x[5000:]), m.contributions(x[5000:]), atol=1e-10
+    )
+
+
+def test_shallow_fallback_does_not_fit_blend_with_scarce_rows(tmp_path):
+    x, y, _, _ = _data()
+    model = lgb.fit_experts(
+        x[:40],
+        y[:40],
+        validation=(x[40:60], y[40:60]),
+        calibration=(x[60:80], y[60:80]),
+    )
+    assert not model.gates
+    assert len(model.trees) == 6
+    np.testing.assert_allclose(list(model.weights.values()), 1 / 6)
+    path = tmp_path / "small.json"
+    model.save_model(path)
+    np.testing.assert_allclose(
+        lgb.ExpertRegressor.load_model(path).predict(x[80:100]),
+        model.predict(x[80:100]),
+    )
+
+
+def test_constant_and_invalid_input(tmp_path):
+    x, _, _, _ = _data()
+    y = np.full(len(x), 2.65)
+    model = _fit(x, y)
+    np.testing.assert_array_equal(model.predict(x), y)
+    assert model.predict(x[:0]).shape == (0,)
+    assert model.gate_weights(x[:0]).shape == (0, 0)
+    with pytest.raises(ValueError, match="disjoint"):
+        lgb.fit_experts(
+            x[:80],
+            y[:80],
+            validation=(x[79:100], y[79:100]),
+            calibration=(x[100:], y[100:]),
+        )
+    with pytest.raises(ValueError, match="pairs"):
+        lgb.fit_experts(x, y, validation=None, calibration=None)
+    with pytest.raises(ValueError, match="finite"):
+        model.predict(x[:, 1:])
+    with pytest.raises(ValueError, match="finite"):
+        _fit(x, y[:, None])
+    x[4700, 0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        _fit(x, y)
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps({"format": "other"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="format"):
+        lgb.ExpertRegressor.load_model(path)
+
+
+def test_stack_handles_near_perfect_prediction_and_redundancy():
+    y = np.ones(100)
+    values = np.stack([y, y, y + 1])
+    np.testing.assert_allclose(_stack(values, y), [0.5, 0.5, 0])
+    values[:2] += 1e-14
+    np.testing.assert_allclose(_stack(values, y), [0.5, 0.5, 0])
+    values = np.stack([y + 0.1, y - 0.1, y + 1])
+    weights = _stack(values, y)
+    assert weights.sum() == pytest.approx(1)
+    assert np.all(weights >= 0)
+    np.testing.assert_allclose(weights @ values, y, atol=0.01)

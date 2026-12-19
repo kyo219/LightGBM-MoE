@@ -13,6 +13,7 @@ from pathlib import Path
 from .basic import Booster, Dataset, EvalResult, Sequence, register_logger
 from .callback import EarlyStopException, early_stopping, log_evaluation, record_evaluation, reset_parameter
 from .engine import CVBooster, cv, train
+from .residual import ExpertRegressor, fit_experts
 
 try:
     from .sklearn import LGBMClassifier, LGBMModel, LGBMRanker, LGBMRegressor
@@ -52,6 +53,8 @@ __all__ = [
     "Sequence",
     "register_logger",
     "train",
+    "fit_experts",
+    "ExpertRegressor",
     "cv",
     "LGBMModel",
     "LGBMRegressor",
