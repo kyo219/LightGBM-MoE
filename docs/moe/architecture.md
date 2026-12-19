@@ -18,6 +18,9 @@ The first scale uses losses about the weighted label mean. Each subsequent updat
 
 ## Expert updates
 
+With `boost_from_average=true` the mixture asks the regression objective for its starting score once, before the first forward pass. All experts receive that training-only value. Squared error uses the weighted target mean. Absolute error and quantile regression use their own objective-specific starting values. The gate logits start at zero. Setting `boost_from_average=false` gives every expert a zero start.
+
+The first tree stores the full starting score plus its shrunken residual update. A tree without a split stores the starting score alone. This keeps the tree count, standalone expert predictions and model format unchanged. Refit evaluates the first gradient at the starting score and uses the original learning rate for the residual. Replaying the full first tree then restores the bias exactly once.
 Each expert fits one tree to the gradients and Hessians of its own objective, weighted by responsibility. With `mixture_hard_m_step=true` a row counts toward every expert tied for maximum responsibility if its sample weight is positive. For each expert let `n` be that count and `m = max(2 * min_data_in_leaf, 16)`. Assigned rows retain their responsibility weights. Multiply the remaining rows’ weights by `max(0, 1 − n/m)`. At or above `m` only assigned rows enter histogram construction. Below `m` all rows enter. This taper applies to both new trees and periodic leaf refits. The splits can still change abruptly at the threshold. With `false` all rows keep their full responsibility weights.
 
 ## Gate updates

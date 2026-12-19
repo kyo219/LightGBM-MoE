@@ -271,6 +271,15 @@ bool MixtureGBDT::TrainOneIter(const score_t* gradients, const score_t* hessians
     Log::Fatal("MixtureGBDT does not support custom objective gradients");
   }
 
+  if (iter_ == 0) {
+    // Expert GBDTs receive external gradients, bypassing BoostFromAverage.
+    // Use the shared regression objective once and leave gate logits alone.
+    const double score = config_->boost_from_average && objective_function_ != nullptr
+        ? objective_function_->BoostFromScore(0) : 0.0;
+    for (auto& expert : experts_) expert->InitializeExpertScore(score);
+    forward_fresh_ = false;
+  }
+
   // === Update gate temperature ===
   {
     int moe_iter = iter_;
@@ -295,9 +304,8 @@ bool MixtureGBDT::TrainOneIter(const score_t* gradients, const score_t* hessians
 
   // E-step: update responsibilities
   // Skip E-step for first few iterations to allow experts to differentiate
-  // with the initial responsibilities. Without this, all experts start with
-  // prediction=0, causing EStep to compute uniform responsibilities and
-  // all experts train identically.
+  // with the initial responsibilities. All experts start at the same score,
+  // so an immediate E-step would give them identical training weights.
   const int warmup_iters = config_->mixture_warmup_iters;
   const int moe_iter = iter_;
 

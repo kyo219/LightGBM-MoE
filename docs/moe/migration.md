@@ -41,6 +41,7 @@ See [initialization methods](parameters.md#initialization-methods) and the [four
 
 ## Training
 
+- `boost_from_average=true` now starts every expert at the shared training objective's initial score. To reproduce the previous zero start, set `boost_from_average=false` before training. The gate still starts with zero logits. Retraining can change predictions. Previously saved models require no conversion.
 - The default hard M-step counts tied winners together, ignores zero-weight rows when counting support, and [tapers other rows’ contributions](architecture.md#expert-updates) for small groups. Leaf refit uses the same weighting. Retraining can change predictions for rare groups.
 - Use `boosting="mixture"`. Remove `mixture_enable`. This legacy flag is rejected even if false or redundant.
 - Use `regression`, `regression_l1`, `huber`, `fair`, `quantile` or `mape`. Custom gradients, classification, ranking, linked output objectives, `reg_sqrt` and `init_score` are unsupported.

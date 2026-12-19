@@ -225,6 +225,9 @@ class GBDT : public GBDTBase {
   */
   bool TrainOneIter(const score_t* gradients, const score_t* hessians) override;
 
+  // Seed a regression expert before its caller computes the first gradients.
+  void InitializeExpertScore(double score);
+
   /*!
    * \brief Restrict the next tree building to a subset of samples.
    *
@@ -723,6 +726,9 @@ class GBDT : public GBDTBase {
   std::vector<data_size_t> moe_score_complement_;
   /*! \brief Scratch mark buffer for building moe_score_complement_ */
   std::vector<uint8_t> moe_used_mark_;
+  // Training-only state. The first tree carries the entire bias for inference.
+  double moe_initial_score_ = 0.0;
+  double moe_first_shrinkage_ = 1.0;
   /*! \brief Number of trees per iterations */
   int num_tree_per_iteration_;
   /*! \brief Number of class */

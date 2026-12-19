@@ -71,6 +71,7 @@ void GBDT::Init(const Config* config, const Dataset* train_data, const Objective
   }
   iter_ = 0;
   num_iteration_for_pred_ = 0;
+  moe_initial_score_ = 0.0;
   max_feature_idx_ = 0;
   num_class_ = config->num_class;
   config_ = std::unique_ptr<Config>(new Config(*config));
@@ -296,14 +297,7 @@ void GBDT::RefitLeavesByGradients(
   // RefitTree's Newton-step convention requires that the gradient at iter t
   // is computed against `f_without_iter_t` — i.e. the cumulative score of
   // trees iter 0..t-1, with iter t's contribution NOT yet added. The
-  // existing train_score_updater_ already includes ALL trees, so we zero it
-  // here and re-accumulate tree-by-tree as we refit. This matches
-  // GBDT::RefitTree's Python wrapper which constructs a fresh Booster (zero
-  // score) and replays. Init scores are preserved by re-applying them after
-  // the multiply-by-zero. Without this, the per-iter Newton step undershoots
-  // by a factor of shrinkage/(1+shrinkage) (verified empirically: refit on
-  // a synthetic K=2 case drove RMSE from 0.6 to 2.6 before this fix).
-  std::vector<double> train_init_scores;  // [tree_id * num_data + i] when has_init_score
+  // existing updater already includes all trees. Reset it, then replay.
   const bool had_train_init = train_score_updater_->has_init_score();
   if (had_train_init) {
     Log::Warning(
@@ -327,7 +321,12 @@ void GBDT::RefitLeavesByGradients(
   // Mirrors RefitTree's per-iter Boosting() cadence so per-iter softmax
   // coupling for multiclass gates stays consistent.
   for (int iter = 0; iter < num_iterations; ++iter) {
+    // The first expert tree includes its initial score. Evaluate its residual
+    // at that score, then replay the entire tree exactly once (also for stumps).
+    const double bias = iter == 0 ? moe_initial_score_ : 0.0;
+    if (bias != 0.0) train_score_updater_->AddScore(bias, 0);
     recompute_grad_hess(local_grad.data(), local_hess.data());
+    if (bias != 0.0) train_score_updater_->MultiplyScore(0.0, 0);
 
     for (int tree_id = 0; tree_id < num_tree_per_iteration_; ++tree_id) {
       const int idx = iter * num_tree_per_iteration_ + tree_id;
@@ -393,10 +392,9 @@ void GBDT::RefitLeavesByGradients(
       // Step 3: Newton-step leaf values using the same template instantiation
       // as SerialTreeLearner::FitByExistingTree (no path smoothing, no MC
       // constraints). The l2_reg argument is folded into lambda_l2 so it
-      // additively regularizes the denominator. The "* tree->shrinkage()"
-      // factor matches FitByExistingTree at serial_tree_learner.cpp:277 — it
-      // re-applies the cumulative learning_rate that was baked into the
-      // original leaf via Tree::Shrinkage when the tree was first added.
+      // additively regularizes the denominator. AddBias resets the stored
+      // shrinkage to 1, so keep the first residual's original learning rate.
+      const double rate = bias != 0.0 ? moe_first_shrinkage_ : tree->shrinkage();
       std::vector<double> new_leaves(num_leaves);
       for (int l = 0; l < num_leaves; ++l) {
         const double output = FeatureHistogram::CalculateSplittedLeafOutput<true, true, false>(
@@ -405,7 +403,7 @@ void GBDT::RefitLeavesByGradients(
             config_->max_delta_step, /*smoothing=*/0.0,
             leaf_count[l], /*parent=*/0);
         const double old_v = tree->LeafOutput(l);
-        const double fit_v = output * tree->shrinkage();
+        const double fit_v = bias + output * rate;
         new_leaves[l] = refit_decay * old_v + (1.0 - refit_decay) * fit_v;
       }
 
@@ -510,6 +508,19 @@ double GBDT::BoostFromAverage(int class_id, bool update_scorer) {
   return 0.0f;
 }
 
+void GBDT::InitializeExpertScore(double score) {
+  CHECK(models_.empty());
+  CHECK_EQ(num_tree_per_iteration_, 1);
+  CHECK(objective_function_ == nullptr);
+  moe_initial_score_ = std::fabs(score) > kEpsilon ? score : 0.0;
+  moe_first_shrinkage_ = shrinkage_rate_;
+  if (moe_initial_score_ == 0.0) return;
+  train_score_updater_->AddScore(moe_initial_score_, 0);
+  for (auto& valid : valid_score_updater_) {
+    valid->AddScore(moe_initial_score_, 0);
+  }
+}
+
 bool GBDT::TrainOneIter(const score_t* gradients, const score_t* hessians) {
   Common::FunctionTimer fun_timer("GBDT::TrainOneIter", global_timer);
   std::vector<double> init_scores(num_tree_per_iteration_, 0.0);
@@ -525,6 +536,7 @@ bool GBDT::TrainOneIter(const score_t* gradients, const score_t* hessians) {
     // use customized objective function
     // the check below fails unless objective=custom is provided in the parameters on Booster creation
     CHECK(objective_function_ == nullptr);
+    if (models_.empty()) init_scores[0] = moe_initial_score_;
     if (data_sample_strategy_->IsHessianChange()) {
       // need to copy customized gradients when using GOSS
       int64_t total_size = static_cast<int64_t>(num_data_) * num_tree_per_iteration_;

@@ -281,3 +281,107 @@ def test_quantile_posterior_accounts_for_each_experts_noise_scale(data):
     expected /= expected.sum(axis=1, keepdims=True)
     model.update()
     np.testing.assert_allclose(model.get_responsibilities(), expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize("options", [{}, {"mixture_refit_every_n": 5}, {"mixture_gate_mse_weight": 1}])
+def test_shifted_target_preserves_routing_and_residuals(options):
+    rng = np.random.default_rng(11)
+    x = rng.normal(size=(1200, 5))
+    # Exactly representable with and without the shift. Start at zero so
+    # the first-tree shrinkage is exercised both with and without AddBias.
+    y = np.rint(32 * np.where(x[:, 0] > 0, x[:, 1], -x[:, 1])) / 8
+    y[-1] -= y.sum()
+    params = {
+        "boosting": "mixture",
+        "objective": "regression",
+        "num_threads": 1,
+        "num_leaves": 8,
+        "verbosity": -1,
+        **options,
+    }
+    a, b = [lgb.Booster(params, lgb.Dataset(x, label=y + offset)) for offset in (0, 500)]
+    for i in range(12):
+        if i == 2:
+            for m in (a, b):
+                m.reset_parameter({"learning_rate": 0.15})
+        for m in (a, b):
+            m.update()
+        if i in (0, 5, 11):
+            np.testing.assert_allclose(b.predict_expert_pred(x) - 500, a.predict_expert_pred(x), atol=1e-7)
+            np.testing.assert_allclose(b.predict_regime_proba(x), a.predict_regime_proba(x), atol=1e-7)
+            np.testing.assert_allclose(b.predict(x) - 500, a.predict(x), atol=1e-7)
+    restored = lgb.Booster(model_str=b.model_to_string())
+    np.testing.assert_allclose(restored.predict(x), b.predict(x))
+    for k in range(2):
+        np.testing.assert_allclose(b.get_expert_booster(k).predict(x), b.predict_expert_pred(x)[:, k])
+
+
+@pytest.mark.parametrize("objective", ["regression", "regression_l1", "quantile", "huber", "fair", "mape"])
+def test_initial_constant_agrees_with_single_gbdt(objective):
+    x = np.ones((120, 2))
+    y = np.repeat([4.0, 11, 80, 999], 30)
+    weights = np.repeat([1.0, 3, 2, 0], 30)
+    params = {"num_threads": 1, "objective": objective, "verbosity": -1, "alpha": 0.75}
+    single = lgb.train(params, lgb.Dataset(x, label=y, weight=weights), num_boost_round=1)
+    params.update(boosting="mixture", mixture_refit_every_n=5)
+    mix = lgb.train(params, lgb.Dataset(x, label=y, weight=weights), num_boost_round=7)
+    np.testing.assert_allclose(mix.predict(x), single.predict(x))
+    if objective == "regression":
+        np.testing.assert_allclose(mix.predict(x), np.average(y, weights=weights))
+    assert mix.num_trees() == 7 * 4
+
+
+def test_initial_score_disable_rollback_and_validation(data):
+    x, y = data
+    y = np.full_like(y, 125)
+    for enable, expected in [(True, 125), (False, 0)]:
+        params = {
+            "boosting": "mixture",
+            "boost_from_average": enable,
+            "num_threads": 1,
+            "verbosity": -1,
+            "metric": "rmse",
+            "min_data_in_leaf": 500,
+        }
+        train = lgb.Dataset(x[:400], label=y[:400])
+        valid = lgb.Dataset(x[400:], label=y[400:], reference=train)
+        model = lgb.Booster(params, train)
+        model.add_valid(valid, "valid")
+        model.update()
+        np.testing.assert_allclose(model.predict(x), expected)
+        assert model.eval_valid()[0][2] == pytest.approx(125 - expected)
+        model.rollback_one_iter()
+        model.update()
+        np.testing.assert_allclose(model.predict(x), expected)
+        assert model.eval_valid()[0][2] == pytest.approx(125 - expected)
+
+
+@pytest.mark.parametrize("average", [True, False])
+def test_first_expert_tree_shrinks_only_the_residual(average):
+    # With two feature values the leaf means are exact, including under
+    # equal responsibility ties. Validation labels must never seed the fit.
+    x = np.repeat([0.0, 1.0], 120)[:, None]
+    y = np.where(x[:, 0] == 0, 100.0, 140.0)
+    weights = np.where(x[:, 0] == 0, 3.0, 1.0)
+    train = lgb.Dataset(x, label=y, weight=weights)
+    valid = lgb.Dataset(x, label=y + 7, reference=train)
+    model = lgb.train(
+        {
+            "boosting": "mixture",
+            "boost_from_average": average,
+            "learning_rate": 0.2,
+            "mixture_init": "interaction",
+            "metric": "rmse",
+            "num_threads": 1,
+            "verbosity": -1,
+        },
+        train,
+        num_boost_round=1,
+        valid_sets=[valid],
+        valid_names=["valid"],
+    )
+    start = np.average(y, weights=weights) if average else 0.0
+    expected = start + 0.2 * (y - start)
+    np.testing.assert_allclose(model.predict(x), expected)
+    np.testing.assert_allclose(model.predict_expert_pred(x), np.column_stack([expected, expected]))
+    assert model.best_score["valid"]["rmse"] == pytest.approx(np.sqrt(np.mean((expected - y - 7) ** 2)))

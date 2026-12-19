@@ -4,6 +4,7 @@ All 12 MoE settings for `boosting='mixture'`. For a curated quick-start config, 
 
 ## Core settings
 
+The shared LightGBM option [`boost_from_average`](architecture.md#expert-updates) defaults to `true`. It controls the initial regression score for all experts. It has no effect on the initial gate logits.
 Enable MoE with `boosting="mixture"`. Start with K and keep the remaining defaults until validation suggests a change. The [generated reference](../Parameters.rst) lists the full training configuration. See also the [migration guide](migration.md).
 
 | Parameter | Default | Role |
