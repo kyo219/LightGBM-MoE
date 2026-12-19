@@ -1,0 +1,69 @@
+--- a/src/boosting/mixture_gbdt.cpp
++++ b/src/boosting/mixture_gbdt.cpp
+@@ -317,6 +317,17 @@
+ 
+   if (past_warmup) {
+     EStep();
++  }
++  if (!proposal_.empty()) {
++    for (int i = 0; i < num_data_; ++i) {
++      const double p = proposal_strength_ * proposal_[i] +
++                       (1 - proposal_strength_) * responsibilities_[2 * i + 1];
++      responsibilities_[2 * i] = 1 - p;
++      responsibilities_[2 * i + 1] = p;
++    }
++    proposal_.clear();
++  }
++  if (past_warmup) {
+     UpdateExpertVariances();
+   }
+   PrepareExpertRows();
+--- a/src/boosting/mixture_gbdt.h
++++ b/src/boosting/mixture_gbdt.h
+@@ -152,6 +152,18 @@
+    * Returns 0 outside of training (e.g. on a freshly loaded model).
+    */
+   int NumTrainData() const { return num_data_; }
++
++  // Training-only experimental hook. Pass the proposed probability for expert 1.
++  void Propose(const double* p, int n, double strength) {
++    CHECK_EQ(num_experts_, 2);
++    CHECK_EQ(n, num_data_);
++    CHECK_GT(n, 0);
++    CHECK_NOTNULL(p);
++    CHECK(strength > 0 && strength <= 1);
++    for (int i = 0; i < n; ++i) CHECK(p[i] >= 0 && p[i] <= 1);
++    proposal_.assign(p, p + n);
++    proposal_strength_ = strength;
++  }
+ 
+   /*!
+    * \brief Copy the current training-time responsibilities r_ik into a caller
+@@ -326,6 +338,8 @@
+   std::unique_ptr<Config> config_;
+ 
+   /*! \brief Responsibilities r_ik (N x K) */
++  std::vector<double> proposal_;
++  double proposal_strength_ = 0;
+   std::vector<double> responsibilities_;
+ 
+   /*! \brief Borrowed pointers into each expert's training-score buffer
+--- a/src/c_api.cpp
++++ b/src/c_api.cpp
+@@ -3263,6 +3263,16 @@
+     total = static_cast<int64_t>(nrow) * (mixture != nullptr ? mixture->NumExperts() : 0);
+   }
+   *out_len = total;
++  API_END();
++}
++
++LIGHTGBM_C_EXPORT int LGBM_ExperimentalProposal(
++    BoosterHandle handle, const double* p, int n, double strength) {
++  API_BEGIN();
++  auto* booster = reinterpret_cast<Booster*>(handle);
++  auto* mixture = dynamic_cast<const LightGBM::MixtureGBDT*>(booster->GetBoosting());
++  CHECK_NOTNULL(mixture);
++  const_cast<LightGBM::MixtureGBDT*>(mixture)->Propose(p, n, strength);
+   API_END();
+ }
+ 
