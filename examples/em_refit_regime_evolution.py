@@ -60,7 +60,6 @@ def make_synthetic_two_regime(n: int, seed: int):
 def common_params() -> dict:
     return {
         "boosting": "mixture",
-        "mixture_enable": True,
         "mixture_num_experts": 2,
         "mixture_gate_type": "gbdt",
         "mixture_estimate_variance": True,

@@ -375,6 +375,10 @@ class Booster {
     if (param.count("metric") && new_config.metric != config_.metric) {
       Log::Fatal("Cannot change metric during training");
     }
+    if (config_.boosting == "mixture" && param.count("objective") &&
+        new_config.objective != config_.objective) {
+      Log::Fatal("Cannot change the objective of a mixture booster");
+    }
     CheckDatasetResetConfig(config_, param);
 
     config_.Set(param);
@@ -428,6 +432,13 @@ class Booster {
   bool TrainOneIter(const score_t* gradients, const score_t* hessians) {
     UNIQUE_LOCK(mutex_)
     return boosting_->TrainOneIter(gradients, hessians);
+  }
+
+  void MixtureCheckpoint(int slot, bool restore) {
+    UNIQUE_LOCK(mutex_)
+    auto* mixture = dynamic_cast<MixtureGBDT*>(boosting_.get());
+    if (!mixture) Log::Fatal("Expected a mixture booster");
+    mixture->Checkpoint(slot, restore);
   }
 
   void RollbackOneIter() {
@@ -3008,6 +3019,12 @@ int LGBM_BoosterGetNumExperts(BoosterHandle handle, int* out_num_experts) {
   } else {
     *out_num_experts = 0;
   }
+  API_END();
+}
+
+int LGBM_BoosterMixtureCheckpoint(BoosterHandle handle, int slot, int restore) {
+  API_BEGIN();
+  reinterpret_cast<Booster*>(handle)->MixtureCheckpoint(slot, restore != 0);
   API_END();
 }
 

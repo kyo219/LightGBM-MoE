@@ -98,14 +98,9 @@ if params['mixture_routing_mode'] == 'expert_choice':
 
 See [advanced-routing.md](advanced-routing.md) for the full mechanism.
 
-## Adding EvoMoE & temperature annealing
+## Gate temperature annealing
 
 ```python
-params['mixture_progressive_mode'] = trial.suggest_categorical('mixture_progressive_mode', ['none', 'evomoe'])
-if params['mixture_progressive_mode'] == 'evomoe':
-    params['mixture_seed_iterations'] = trial.suggest_int('mixture_seed_iterations', 20, 100)
-    params['mixture_spawn_perturbation'] = trial.suggest_float('mixture_spawn_perturbation', 0.1, 0.9)
-
 params['mixture_gate_temperature_init'] = trial.suggest_float('mixture_gate_temperature_init', 1.0, 5.0)
 params['mixture_gate_temperature_final'] = trial.suggest_float('mixture_gate_temperature_final', 0.1, 1.0)
 ```

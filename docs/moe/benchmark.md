@@ -1,5 +1,7 @@
 # Benchmark — 500-trial naive-lightgbm vs MoE Study
 
+> Historical results for an earlier build. Consult the [migration guide](migration.md) and [current comparison](ablation.md) before using these settings.
+
 Headline study: 500 Optuna trials × 2 variants (`naive-lightgbm`, `moe`) × **5 datasets** (sp500 evaluated under two parallel feature sets, so 6 rows) spanning the regime-switching applicability spectrum. 5-fold time-series CV, early stopping. Full per-trial dump in [`bench_results/study_500.json`](../../bench_results/study_500.json), generated report in [`bench_results/study_500_report.md`](../../bench_results/study_500_report.md).
 
 ## Datasets

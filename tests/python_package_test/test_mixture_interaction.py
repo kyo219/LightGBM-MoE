@@ -1,0 +1,213 @@
+"""Interaction initialization must find a change of slope without access to regime labels."""
+
+import numpy as np
+import pytest
+from scipy.sparse import csr_matrix
+
+import lightgbm_moe as lgb
+
+
+def _model(x, y, k=2, weights=None, **params):
+    return lgb.Booster(
+        {
+            "boosting": "mixture",
+            "mixture_num_experts": k,
+            "mixture_init": "interaction",
+            "mixture_gate_num_leaves": 2,
+            "num_leaves": 6,
+            "min_data_in_leaf": 5,
+            "verbosity": -1,
+            "num_threads": 1,
+            **params,
+        },
+        lgb.Dataset(x, label=y, weight=weights),
+    )
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_recovers_noncentral_split_and_is_order_independent(sparse):
+    rng = np.random.default_rng(396)
+    x = rng.normal(size=(2400, 5))
+    group = x[:, 3] > 0.4
+    y = np.where(group, -3, 3) * x[:, 2] + rng.normal(scale=0.3, size=len(x))
+    if sparse:
+        x[:, :2] *= rng.random((len(x), 2)) < 0.05
+        x = csr_matrix(x)
+    model = _model(x, y)
+    r = model.get_responsibilities()
+    assert np.mean(r.argmax(axis=1) == group) > 0.98
+    order = rng.permutation(len(y))
+    permuted = _model(x[order], y[order])
+    np.testing.assert_array_equal(permuted.get_responsibilities(), r[order])
+
+
+def test_recovers_multiple_slope_changes():
+    rng = np.random.default_rng(128)
+    x = rng.normal(size=(3600, 4))
+    group = np.digitize(x[:, 1], [-0.45, 0.45])
+    y = np.array([-4, 0, 4])[group] * x[:, 0]
+    r = _model(x, y, k=3).get_responsibilities()
+    np.testing.assert_allclose(r.sum(axis=1), 1)
+    counts = np.zeros((3, 3), dtype=int)
+    np.add.at(counts, (group, r.argmax(axis=1)), 1)
+    assert counts.max(axis=0).sum() / len(x) > 0.97
+
+
+def test_ignores_zero_weight_rows_for_split_search():
+    rng = np.random.default_rng(52)
+    x = rng.normal(size=(1200, 4))
+    y = np.sign(x[:, 2]) * x[:, 1]
+    weights = np.ones(len(y))
+    weights[::3] = 0
+    original = _model(x, y, weights=weights).get_responsibilities()
+    y[::3] = 1000 * np.sign(x[::3, 0]) * x[::3, 3]
+    np.testing.assert_array_equal(original, _model(x, y, weights=weights).get_responsibilities())
+
+
+def test_degenerate_input_falls_back_without_partial_groups():
+    x = np.arange(200).reshape(-1, 1).astype(float)
+    r = _model(x, x[:, 0], k=3).get_responsibilities()
+    np.testing.assert_allclose(r.sum(axis=1), 1)
+    assert np.all((r > 0) & (r < 1))
+
+
+def test_holdout_routing_adds_value_and_survives_save_load():
+    rng = np.random.default_rng(925)
+    x = rng.normal(size=(3000, 4))
+    y = 3 * np.sign(x[:, 2]) * x[:, 1] + x[:, 0] + rng.normal(scale=0.5, size=len(x))
+    model = _model(x[:2400], y[:2400])
+    for _ in range(45):
+        model.update()
+    test, target = x[2400:], y[2400:]
+    pred = model.predict(test)
+    unweighted = model.predict_expert_pred(test).mean(axis=1)
+    assert np.mean((pred - target) ** 2) < 0.2 * np.mean((unweighted - target) ** 2)
+    assert np.mean(model.predict_regime(test) == (test[:, 2] > 0)) > 0.97
+    loaded = lgb.Booster(model_str=model.model_to_string())
+    np.testing.assert_allclose(pred, loaded.predict(test))
+
+
+def test_interaction_requires_a_warmup_round():
+    x = np.random.default_rng(18).normal(size=(200, 2))
+    with pytest.raises(lgb.basic.LightGBMError, match="mixture_warmup_iters"):
+        lgb.Booster(
+            {"boosting": "mixture", "mixture_init": "interaction", "mixture_warmup_iters": 0, "num_threads": 1},
+            lgb.Dataset(x, label=x[:, 0]),
+        )
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_projected_split_recovers_oblique_boundary(direction):
+    rng = np.random.default_rng(927)
+    x = rng.normal(size=(3200, 6))
+    group = x[:, 4] + direction * x[:, 2] > 0
+    y = 4 * np.where(group, 1, -1) * x[:, 0] + rng.normal(size=len(x))
+
+    def assignment(data, labels):
+        return _model(data, labels, mixture_init="projected_interaction").get_responsibilities().argmax(axis=1)
+
+    r = assignment(x, y)
+    assert max(np.mean(r == group), np.mean(r != group)) > 0.97
+    order = rng.permutation(len(x))
+    np.testing.assert_array_equal(assignment(x[order], y[order]), r[order])
+
+
+@pytest.mark.parametrize("temperature", [1.0, 1.7])
+def test_predictive_gate_newton_step(temperature):
+    # Four repeated inputs. After warmup, the CE-only target equals the
+    # prior. Only the mixture residual can move the gate appreciably.
+    x = np.tile([[-1.0, -1], [-1, 1], [1, -1], [1, 1]], (100, 1))
+    y = 3 * x[:, 0] * x[:, 1]
+    weights = np.where(x[:, 0] > 0, 2.0, 1.0)
+    model = _model(
+        x,
+        y,
+        weights=weights,
+        mixture_gate_mse_weight=1.0,
+        mixture_e_step_mode="gate_only",
+        mixture_warmup_iters=1,
+        mixture_gate_temperature_init=temperature,
+        mixture_gate_temperature_final=temperature,
+    )
+    model.update()
+    p = model.predict_regime_proba(x)
+    mse = np.average((model.predict(x) - y) ** 2, weights=weights)
+    model.update()
+    f = model.predict_expert_pred(x)
+    mean = (p * f).sum(axis=1)
+    jac = p * (f - mean[:, None]) / temperature
+    grad = (p - model.get_responsibilities()) / temperature + (mean - y)[:, None] * jac / mse
+    hess = 2 * (p * (1 - p) / temperature**2 + jac**2 / mse)
+    for side in (0, 1):
+        mask = p.argmax(axis=1) == side
+        w = weights[mask, None]
+        delta = -0.1 * (w * grad[mask]).sum(axis=0) / (1 + (w * hess[mask]).sum(axis=0))
+        expected = p[mask] * np.exp(delta / temperature)
+        expected /= expected.sum(axis=1, keepdims=True)
+        np.testing.assert_allclose(model.predict_regime_proba(x)[mask], expected, atol=1e-7)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"objective": "regression_l1"},
+        {"mixture_r_smoothing": "markov"},
+        {"mixture_gate_type": "leaf_reuse"},
+        {"mixture_gate_type": "none"},
+        {"mixture_refit_leaves": True},
+    ],
+)
+def test_predictive_gate_rejects_incompatible_settings(options):
+    x = np.random.default_rng(928).normal(size=(200, 3))
+    with pytest.raises(lgb.basic.LightGBMError, match="mixture_gate_mse_weight"):
+        _model(x, x[:, 0], mixture_gate_mse_weight=1, **options)
+
+
+def test_predictive_gate_multistep_roundtrip_and_warmup():
+    x = np.random.default_rng(931).normal(size=(1500, 5))
+    y = np.choose(np.digitize(x[:, 0], [-0.45, 0.45]), [-4, 0, 4]) * x[:, 2] + x[:, 3]
+    options = {"k": 3, "mixture_init": "projected_interaction", "mixture_gate_iters_per_round": 2}
+    legacy = _model(x, y, **options)
+    model = _model(x, y, mixture_gate_mse_weight=1, **options)
+    for _ in range(5):
+        legacy.update()
+        model.update()
+    np.testing.assert_array_equal(legacy.predict(x), model.predict(x))
+    for _ in range(10):
+        legacy.update()
+        model.update()
+    assert not np.allclose(legacy.predict(x), model.predict(x))
+    loaded = lgb.Booster(model_str=model.model_to_string())
+    np.testing.assert_allclose(loaded.predict(x), model.predict(x))
+    np.testing.assert_allclose(model.predict(x), (model.predict_regime_proba(x) * model.predict_expert_pred(x)).sum(1))
+
+
+@pytest.mark.parametrize("signal", ["noise", "additive", "constant"])
+def test_projected_split_does_not_force_an_unsupported_partition(signal):
+    rng = np.random.default_rng(372)
+    x = rng.normal(size=(3200, 10))
+    y = rng.normal(size=len(x))
+    if signal == "additive":
+        y += x[:, 0] + 3 * x[:, 1]
+    elif signal == "constant":
+        y.fill(1)
+    model = _model(x, y, mixture_init="projected_interaction", mixture_gate_mse_weight=1)
+    np.testing.assert_array_equal(model.get_responsibilities(), np.full((len(x), 2), 0.5))
+    for _ in range(8):
+        model.update()
+    assert np.isfinite(model.predict(x)).all()
+    np.testing.assert_allclose(model.predict_regime_proba(x), 0.5)
+
+
+def test_projected_split_sparse_with_zero_weight_outliers():
+    rng = np.random.default_rng(342)
+    x = rng.normal(size=(3200, 6))
+    x[:, :2] *= rng.random((len(x), 2)) < 0.05
+    y = np.sign(x[:, 2] - x[:, 4]) * x[:, 3]
+    w = np.ones(len(y))
+    w[::4] = 0
+    r = _model(x, y, weights=w, mixture_init="projected_interaction").get_responsibilities()
+    assert np.all(r.max(axis=1) == 1)
+    y[::4] = 1000 * np.sign(x[::4, 0]) * x[::4, 1]
+    other = _model(csr_matrix(x), y, weights=w, mixture_init="projected_interaction")
+    np.testing.assert_array_equal(other.get_responsibilities(), r)

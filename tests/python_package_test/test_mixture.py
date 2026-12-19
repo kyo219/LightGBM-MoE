@@ -2,7 +2,7 @@
 """
 Acceptance tests for MoE (Mixture-of-Experts) extension.
 Based on specification section 8:
-- toy data training with mixture_enable=1, K=2 should not produce NaN
+- toy data training with boosting=mixture, K=2 should not produce NaN
 - predict_regime_proba rows should sum to 1 (tolerance 1e-6)
 - save->load should produce consistent predict / predict_regime_proba
 - mixture_enable=0 should match standard GBDT behavior
@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 import lightgbm_moe as lgb
-from lightgbm_moe.auto_k import _count_leaves_from_model_str
+from lightgbm_moe.pruning import merge_experts, prune_experts
 
 
 def make_toy_regression_data(n_samples=500, n_features=10, n_regimes=2, random_state=42):
@@ -69,13 +69,12 @@ class TestMixtureTraining:
     """Test MoE training functionality."""
 
     def test_mixture_training_no_nan(self):
-        """Toy data training with mixture_enable=1, K=2 should not produce NaN."""
+        """Toy data training with boosting=mixture, K=2 should not produce NaN."""
         X, y, _ = make_toy_regression_data(n_samples=200, n_regimes=2)
         train_data = lgb.Dataset(X, label=y)
 
         params = {
             "boosting": "mixture",
-            "mixture_enable": True,
             "mixture_num_experts": 2,
             "objective": "regression",
             "verbose": -1,
@@ -97,7 +96,6 @@ class TestMixtureTraining:
 
         params = {
             "boosting": "mixture",
-            "mixture_enable": True,
             "mixture_num_experts": 4,
             "objective": "regression",
             "verbose": -1,
@@ -124,7 +122,6 @@ class TestMixturePrediction:
 
         params = {
             "boosting": "mixture",
-            "mixture_enable": True,
             "mixture_num_experts": 3,
             "objective": "regression",
             "verbose": -1,
@@ -184,7 +181,9 @@ class TestMixturePrediction:
     def test_native_leaf_count_matches_serialized_model(self, trained_mixture_model):
         """Auto-K's native leaf count is identical to the old text scan."""
         bst, _ = trained_mixture_model
-        assert bst._mixture_num_leaves() == _count_leaves_from_model_str(bst.model_to_string())
+        assert bst._mixture_num_leaves() == sum(
+            int(line.split("=")[1]) for line in bst.model_to_string().splitlines() if line.startswith("num_leaves=")
+        )
 
 
 class TestMixtureMarkovPrediction:
@@ -195,7 +194,6 @@ class TestMixtureMarkovPrediction:
         X, y, _ = make_toy_regression_data(n_samples=180, random_state=19)
         params = {
             "boosting": "mixture",
-            "mixture_enable": True,
             "mixture_num_experts": 3,
             "mixture_r_smoothing": "markov",
             "mixture_smoothing_lambda": 0.35,
@@ -244,7 +242,6 @@ class TestMixtureSaveLoad:
 
         params = {
             "boosting": "mixture",
-            "mixture_enable": True,
             "mixture_num_experts": 2,
             "objective": "regression",
             "verbose": -1,
@@ -391,7 +388,6 @@ class TestMixtureWithDifferentObjectives:
 
         params = {
             "boosting": "mixture",
-            "mixture_enable": True,
             "mixture_num_experts": 2,
             "objective": objective,
             "verbose": -1,
@@ -427,7 +423,6 @@ class TestMixtureRefitLeaves:
         """Deterministic base config for refit tests."""
         return {
             "boosting": "mixture",
-            "mixture_enable": True,
             "mixture_num_experts": 2,
             "objective": "regression",
             "verbose": -1,
@@ -718,37 +713,23 @@ class _FakeMoEModel:
 
 
 class TestAutoKSelection:
-    """Test select_num_experts with IC-based criteria."""
-
-    def test_select_num_experts_bic(self):
-        """BIC criterion runs end-to-end (no dump_model dependency) and picks a candidate K."""
-        X, y, _ = make_toy_regression_data(n_samples=200)
-        train_data = lgb.Dataset(X, label=y, free_raw_data=False)
-
-        params = {
-            "boosting": "mixture",
-            "mixture_enable": True,
-            "objective": "regression",
-            "verbose": -1,
-            "num_leaves": 8,
-            "num_threads": 1,
-        }
-
+    def test_select_num_experts_chronological(self):
+        X, y, _ = make_toy_regression_data(n_samples=300)
+        data = lgb.Dataset(X, label=y)
+        params = {"boosting": "mixture", "verbose": -1, "num_threads": 1}
         best_k, results = lgb.select_num_experts(
-            params,
-            train_data,
-            k_range=[2, 3],
-            criterion="bic",
-            num_boost_round=10,
-            verbose=False,
+            params, data, k_range=[2, 3], nfold=3, num_boost_round=10, verbose=False
         )
-
-        assert best_k in (2, 3)
+        assert data.free_raw_data and data.data is X
         assert results["k_values"] == [2, 3]
-        # Every candidate must yield a finite BIC — inf means its evaluation failed.
-        assert all(np.isfinite(v) for v in results["criterion_values"])
-        # Parameter counts come from the model string and must be positive.
-        assert all(d["n_params"] > 0 for d in results["details"])
+        assert all(np.isfinite(results["criterion_values"]))
+        assert best_k == results["k_values"][np.argmin(results["criterion_values"])]
+        assert all(1 <= d["best_iteration"] <= 10 for d in results["details"])
+
+    @pytest.mark.parametrize("criterion", ["aic", "bic", "icl"])
+    def test_retired_criteria(self, criterion):
+        with pytest.raises(ValueError, match="cv_rmse"):
+            lgb.select_num_experts({"boosting": "mixture"}, None, criterion=criterion)
 
 
 class TestExpertPruning:
@@ -787,7 +768,7 @@ class TestExpertPruning:
         model = self._make_chained_fake_model()
         X = np.zeros((400, 1))  # features are unused by the fake model
 
-        pruned = lgb.prune_experts(
+        pruned = prune_experts(
             model,
             X,
             correlation_threshold=0.95,
@@ -832,7 +813,7 @@ class TestExpertPruning:
         model = _FakeMoEModel(expert_preds, regime_proba)
         X = np.zeros((n, 1))
 
-        merged = lgb.merge_experts(model, X, [[0, 1]], print_report=False)
+        merged = merge_experts(model, X, [[0, 1]], print_report=False)
 
         np.testing.assert_allclose(
             merged.predict(X),
@@ -852,7 +833,6 @@ class TestMixtureIterationRange:
 
         params = {
             "boosting": "mixture",
-            "mixture_enable": True,
             "mixture_num_experts": 3,
             "objective": "regression",
             "verbose": -1,

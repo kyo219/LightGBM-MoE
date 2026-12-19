@@ -121,19 +121,6 @@ def matrix(X, y) -> list[Result]:
     for init in ("uniform", "random", "quantile", "balanced_kmeans", "gmm", "tree_hierarchical"):
         cases.append((f"moe/init={init}", {**common_moe, "mixture_init": init}))
 
-    # --- Progressive (EvoMoE) ---
-    cases.append(
-        (
-            "moe/evomoe",
-            {
-                **common_moe,
-                "mixture_progressive_mode": "evomoe",
-                "mixture_seed_iterations": 10,
-                "mixture_spawn_perturbation": 0.5,
-            },
-        )
-    )
-
     # --- Per-expert structural HP (MoE-PE) ---
     cases.append(
         (
@@ -162,7 +149,6 @@ def matrix(X, y) -> list[Result]:
             },
         )
     )
-    cases.append(("moe/adaptive_lr", {**common_moe, "mixture_adaptive_lr": True}))
     cases.append(
         (
             "moe/dropout_curriculum",

@@ -4908,6 +4908,11 @@ class Booster:
             validate_features=validate_features,
         )
 
+    def _mixture_checkpoint(self, slot: int, restore: bool) -> None:
+        _safe_call(_LIB.LGBM_BoosterMixtureCheckpoint(self._handle, ctypes.c_int(slot), ctypes.c_int(restore)))
+        if restore:
+            self.__is_predicted_cur_iter = [False] * self.__num_dataset
+
     def is_mixture(self) -> bool:
         """Check if this booster is a Mixture-of-Experts model.
 

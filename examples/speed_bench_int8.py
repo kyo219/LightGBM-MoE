@@ -200,7 +200,6 @@ def bench_training_moe(ds_int8, ds_f32, cfg: BenchConfig):
         "verbose": -1,
         "num_threads": os.cpu_count(),
         "n_jobs": -1,
-        "mixture_enable": True,
         "mixture_num_experts": cfg.n_experts,
         "mixture_warmup_iters": 5,
         "mixture_hard_m_step": True,

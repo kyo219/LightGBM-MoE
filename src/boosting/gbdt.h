@@ -48,6 +48,11 @@ class GBDT : public GBDTBase {
   */
   ~GBDT();
 
+  // Only needed for MoE refit, which changes previously trained trees.
+  using Forest = std::vector<std::unique_ptr<Tree>>;
+  Forest CopyForest() const;
+  void RestoreForest(Forest forest);
+
 
   /*!
   * \brief Initialization logic

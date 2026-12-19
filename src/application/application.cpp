@@ -201,6 +201,7 @@ void Application::InitTrain() {
     exit(0);
   }
   // initialize the objective function
+  if (!objective_fun_) Log::Fatal("CLI training requires a built-in objective");
   objective_fun_->Init(train_data_->metadata(), train_data_->num_data());
   // initialize the boosting
   boosting_->Init(&config_, train_data_.get(), objective_fun_.get(),

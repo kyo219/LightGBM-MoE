@@ -1738,6 +1738,9 @@ LIGHTGBM_C_EXPORT int LGBM_GetMaxThreads(int* out);
 
 /* --- Mixture-of-Experts (MoE) API --- */
 
+/*! Save (restore=0) or restore (restore=1) the best model for a validation metric. */
+LIGHTGBM_C_EXPORT int LGBM_BoosterMixtureCheckpoint(BoosterHandle handle, int slot, int restore);
+
 /*!
  * \brief Get the number of experts in a MoE booster.
  * \param handle Handle of booster

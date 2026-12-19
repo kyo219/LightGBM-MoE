@@ -1,6 +1,6 @@
 # Technical Deep Dive
 
-How MoE is implemented inside LightGBM-MoE: the architecture, the EM training loop, and the per-iteration update derivations. Code references point at `src/boosting/mixture_gbdt.cpp` (and the matching `.h`) on the current `master`; line numbers are kept consistent with the implementation. A short index of every function referenced below is in [§6 Code map](#6-code-map).
+The [code map](#6-code-map) links the individual phases of the native training loop.
 
 ## 1. Architecture
 
@@ -37,7 +37,7 @@ Key state held on `MixtureGBDT`:
 | Bias-free prior π_k(x) = softmax(z/T) | used by E-step / ELBO | `gate_proba_no_bias_` |
 | Routing distribution softmax((z+b)/T) | used for ŷ and inference | `gate_proba_` |
 
-Gate config setup (`mixture_gbdt.cpp:134–141`):
+Gate config setup:
 
 ```cpp
 gate_config_->objective = "multiclass";
@@ -50,7 +50,7 @@ gate_config_->lambda_l2 = config_->mixture_gate_lambda_l2;
 
 ## 2. The EM training loop
 
-Each call to `TrainOneIter()` (`mixture_gbdt.cpp:2880`) runs one EM round:
+Each call to `TrainOneIter()` runs one EM round:
 
 ```
 Forward()                                  // f_k(x), π_k(x), and yhat
@@ -71,11 +71,11 @@ ComputeMarginalLogLikelihood()             // every 10 iters: ELBO monotonicity 
 
 **Per-round growth**: each EM round adds K trees on the expert side (one per expert) and K trees on the gate side (one per class — multiclass softmax adds K classes per call to `gate_->TrainOneIter`). Expert iters per round is fixed at 1; gate iters per round is `mixture_gate_iters_per_round` (default 1).
 
-**Warmup behavior** (`mixture_gbdt.cpp:2963–2989`): for the first `mixture_warmup_iters` rounds, the E-step / variance estimate / load balancing all skip — only `MStepExperts` and `MStepGate` run. This lets the gate's logits reach `≈ log(r_init)` before the first real E-step, so the prior π_k(x) carries the partition structure the init supplied (quantile / GMM / kmeans) instead of a flat softmax. Discarding `r_init` on iter 0 was empirically harmful — see the long comment in `TrainOneIter` for the trade-off rationale.
+**Warmup behavior**: for the first `mixture_warmup_iters` rounds, the E-step / variance estimate / load balancing all skip — only `MStepExperts` and `MStepGate` run. This lets the gate's logits reach `≈ log(r_init)` before the first real E-step, so the prior π_k(x) carries the partition structure the init supplied (quantile / GMM / kmeans) instead of a flat softmax. Discarding `r_init` on iter 0 was empirically harmful — see the long comment in `TrainOneIter` for the trade-off rationale.
 
 ### 2.1 Forward — and why two views of the gate distribution
 
-`Forward()` (`mixture_gbdt.cpp:1444`) computes:
+`Forward()` computes:
 
 - expert predictions `f_k(x_i)` from each expert GBDT (sample-major mirror in `expert_pred_sm_`);
 - the gate's **routing distribution** `gate_proba_` = `softmax((z + b)/T)` — used for ŷ during training and for inference;
@@ -83,11 +83,11 @@ ComputeMarginalLogLikelihood()             // every 10 iters: ELBO monotonicity 
 
 The split exists because `expert_bias_` is a routing-decision nudge from DeepSeek's "Auxiliary-Loss-Free Load Balancing" (2024) — it is *not* part of the probabilistic model. If b enters the prior π_k that defines responsibilities, the gate is forced to spend each EM iter "undoing" the bias the load balancer just added. PR [#25](https://github.com/kyo219/LightGBM-MoE/pull/25) fixed this on the gradient side; the prior side stayed bias-tainted until this fix landed in the same line of work. See `gate_proba_no_bias_` doc-comment in `mixture_gbdt.h` for the full rationale.
 
-When `mixture_gate_type` is `none` or `leaf_reuse`, no bias is applied to `gate_proba_` in those modes, so `gate_proba_no_bias_` is just a copy of `gate_proba_`.
+All gate types share the same forward and inference routing rule. With no trained gate, weights are input-independent.
 
 ### 2.2 E-step — `r_ik` as a Bayesian posterior
 
-`EStep()` (`mixture_gbdt.cpp:1652`) computes per sample, per expert:
+`EStep()` computes per sample, per expert:
 
 ```
 score_ik = log π_k(x_i)                       // (a) prior — bias-free
@@ -123,7 +123,7 @@ load_penalty_k = α · log(load_k · K)
 ```
 where `load_k = (1/N) Σ_i r_ik` is the previous round's expert load. Overloaded experts (load > 1/K) get a positive penalty subtracted from their score; underloaded experts get a negative penalty (i.e. a bonus). This is the classic Switch-Transformer-style auxiliary loss; the DeepSeek loss-free bias path (`UpdateExpertBias`) is the recommended alternative for regime-switching workloads where genuine imbalance (e.g. 70/30) is correct.
 
-**Variance estimation M-step** (`UpdateExpertVariances`, `mixture_gbdt.cpp:1752`):
+**Variance estimation M-step** (`UpdateExpertVariances`):
 ```
 σ_k² = Σ_i r_ik (y_i − f_k(x_i))² / Σ_i r_ik       // l2: Gaussian
 b_k  = Σ_i r_ik |y_i − f_k(x_i)| / Σ_i r_ik       // l1: Laplace
@@ -136,7 +136,7 @@ The `expert_variance_[k]` floor at `kMixtureEpsilon` prevents collapse on fully 
 
 ### 2.3 M-step on experts
 
-`MStepExperts()` (`mixture_gbdt.cpp:2181`) computes responsibility-weighted gradients per expert and adds one tree:
+`MStepExperts()` computes responsibility-weighted gradients per expert and adds one tree:
 
 ```
 grad_k[i] = r_ik · ∂L(y_i, f_k(x_i)) / ∂f_k(x_i)
@@ -161,11 +161,11 @@ with `δ = 1.0`. Pushes f_k *away* from f_j on samples j has a strong claim on (
 
 All three landed in [#26](https://github.com/kyo219/LightGBM-MoE/pull/26). The empirical "`mixture_diversity_lambda` is non-zero in every dataset's per-best params" finding from the 500-trial study is what this fix unlocked.
 
-**Optional**: expert dropout (`mixture_expert_dropout_rate`), curriculum dropout schedule (`mixture_dropout_schedule`), per-expert adaptive learning rate (`mixture_adaptive_lr`). All off by default. See [parameters.md](parameters.md) for full reference.
+**Optional**: expert dropout (`mixture_expert_dropout_rate`), curriculum dropout schedule (`mixture_dropout_schedule`). All off by default. See [parameters.md](parameters.md) for full reference.
 
 ### 2.4 M-step on gate
 
-`MStepGate()` (`mixture_gbdt.cpp:2522`) trains the gate GBDT with **soft cross-entropy against the full responsibility distribution** (Jordan-Jacobs), not against argmax pseudo-labels. With logit `u = z/T` and `p = softmax(u)`:
+`MStepGate()` trains the gate GBDT with **soft cross-entropy against the full responsibility distribution** (Jordan-Jacobs), not against argmax pseudo-labels. With logit `u = z/T` and `p = softmax(u)`:
 
 ```
 ∇L/∇z_ik = (1/T) (p_k − r_k)              // base CE gradient
@@ -188,24 +188,30 @@ Three subtleties that all matter:
 2. **Temperature chain rule** — `(p − r)/T` and `p(1−p)/T²`. Earlier code used `(p−r)` and `p(1−p)` directly, mis-scaling the Newton step by T at non-unit temperatures (introduced when temperature annealing landed without updating the gradient).
 3. **Friedman K/(K−1) factor** — matches standard LightGBM `MulticlassSoftmax::GetGradients` in `multiclass_objective.hpp`. Without it, Newton leaf values are systematically `(K−1)/K` of standard (e.g. 2/3 at K=3, 9/10 at K=10).
 
-The argmax-pseudolabel → soft-CE switch landed in [#23](https://github.com/kyo219/LightGBM-MoE/pull/23) and is what makes regime probabilities well-calibrated rather than just "where the gate happens to point".
+**Optional prediction term.** When `mixture_gate_mse_weight = a > 0`, after warmup the GBDT gate also minimizes a local squared prediction loss. The routing probabilities q include the current balancing bias. The expert predictions f include the latest expert updates. For a row with target y, use
+
+```
+m = sum_k q_k f_k
+J_k = q_k (f_k - m) / T
+extra gradient = c (m - y) J_k
+extra curvature = c K/(K-1) J_k²
+```
+
+The positive diagonal Gauss–Newton approximation avoids negative curvature. Set c to a divided by the weighted training MSE of the pre-update predictions, or zero for a perfect fit. The scale stays fixed within the round. Row weights apply to both gate terms, including CE during warmup, when this option is enabled. Zero preserves the legacy gate. The auxiliary term changes the optimization criterion, so EM likelihood monotonicity and calibrated regime probabilities are not guaranteed.
 
 **Inner gate loop**: when `mixture_gate_iters_per_round > 1`, the gradient/Hessian are recomputed inside the inner loop because each `gate_->TrainOneIter` adds K trees and changes `z` (and hence p). Reusing iter-1 grad/hess on iter 2+ would degrade Newton's method to constant-gradient subgradient descent.
 
 ### 2.5 LeafReuse gate
 
-`MStepGateLeafReuse()` (`mixture_gbdt.cpp:2662`, selected by `mixture_gate_type="leaf_reuse"`) is an alternative gate whose routing is derived from expert-tree leaf statistics:
+`MStepGateLeafReuse()` (selected by `mixture_gate_type="leaf_reuse"`) is an alternative gate whose routing is derived from expert-tree leaf statistics:
 
 1. Traverse expert 0's latest tree using bin data to get each sample's leaf index.
 2. For each leaf, average `r_ik` over the samples that fell in it → per-leaf routing distribution.
-3. Set `gate_proba_` from the per-leaf distribution.
-4. Train the gate GBDT against the same leaf-aggregated target via soft CE (same gradient form as `MStepGate` above) so out-of-sample routing remains valid.
-
-Cheaper at training time, structurally tied to expert tree shape. Won on `fred_gdp` and `vix` in the 500-trial study (the two datasets where `gbdt`-gate lost). Step 4 was added to fix a real bug: earlier behavior trained the gate only every `mixture_gate_retrain_interval` iterations against argmax pseudo-labels, so the gate GBDT trees were decorative — Forward read `gate_proba_` from leaf stats during training, contributed nothing to in-domain routing, and was sparsely fit for `PredictRegimeProba` on unseen data.
+3. Fit the gate GBDT to these soft targets each round. Use the fitted gate for all predictions.
 
 ### 2.6 ELBO monotonicity diagnostic
 
-`ComputeMarginalLogLikelihood()` (`mixture_gbdt.cpp:1808`) computes the training-set log-marginal:
+`ComputeMarginalLogLikelihood()` computes the training-set log-marginal:
 
 ```
 ELBO = Σ_i log Σ_k π_k(x_i) · p(y_i | x_i, f_k, σ_k²)
@@ -216,7 +222,7 @@ via logsumexp. Logged every 10 iters (and the first 5). Exact-M-step EM is monot
 - the bias-side regularizer fighting the gate (pre #25);
 - the diversity sign flip (pre #26);
 - the dimension mismatch in quantile scale estimation (recent fix);
-- aggressive expert dropout / `mixture_adaptive_lr` decoupling experts from EM.
+- aggressive expert dropout decoupling experts from EM.
 
 If you tune aggressively (high dropout, custom schedules) and see warnings, the ELBO loss is the single best signal that something is fundamentally inconsistent between E and M.
 
@@ -226,7 +232,7 @@ If you tune aggressively (high dropout, custom schedules) and see warnings, the 
 
 The "additive-only EM" limitation — boosted-tree experts can only inch their predictions per round, so `r_ik` can only inch in response, so EM is stuck near `r_init` — has its root cause not in "we only append trees" but in "leaf values are write-once at the `r` of the round each tree was built in". The tree partitions form a useful data-dependent feature representation `Φ_k(x) ∈ {0,1}^{num_leaves}`; the leaf values are linear coefficients on top of `Φ_k`. Classical EM rewrites those coefficients each round in closed form. v0.6 leaves them frozen.
 
-`MixtureGBDT::RefitExpertsAndGate` (`mixture_gbdt.cpp:2522`, called from `TrainOneIter` between `UpdateExpertVariances` and `MStepExperts` when `mixture_refit_leaves=true`) restores the closed-form M-step over each tree's existing partition. For each expert k:
+`MixtureGBDT::RefitExpertsAndGate` (called from `TrainOneIter` between `UpdateExpertVariances` and `MStepExperts` when `mixture_refit_leaves=true`) restores the closed-form M-step over each tree's existing partition. For each expert k:
 
 ```
 new_v_l = -shrinkage_k · (Σ_{i ∈ leaf_l} r_ik · g_i)
@@ -330,11 +336,13 @@ Drop detection retains the v0.7 catch for gross E/M misalignment; plateau detect
 
 ## 3. Initializing `r_ik`
 
-`InitResponsibilities()` (`mixture_gbdt.cpp:462`) supports 7 schemes via `mixture_init`:
+`InitResponsibilities()` supports 10 schemes via `mixture_init`:
 
 | Scheme | Description | When |
 |---|---|---|
 | `uniform` (default) | All `r_ik = 1/K`, broken by per-expert seeds + symmetry breaker | Generic |
+| `interaction` | Greedily split where the slope of y on another binned numeric feature changes most | Conditional feature effects, moderate feature count |
+| `projected_interaction` | Screen an axis and effect as above, then compare axis and two-feature projections using cross-fold slope gains and a search penalty | Oblique boundaries in numeric data |
 | `quantile` | Sort by y, assign by rank to expert `⌊rank·K/N⌋` (with soft boundaries) | y-magnitude is the regime |
 | `random` | Random hard assignment per sample | Baseline / ablation |
 | `balanced_kmeans` | Balanced K-Means on `[X, y]`, equal-size clusters | y-aware regime discovery |
@@ -345,7 +353,7 @@ Drop detection retains the v0.7 catch for gross E/M misalignment; plateau detect
 
 Note: `balanced_kmeans` and `gmm` include `y` as an extra dimension, biasing clusters toward y-magnitude. The `*_features` variants discover regimes in X-space alone — preferred when regimes live in features (macro indicators, market microstructure) rather than in y itself.
 
-**Symmetry breaker** (`BreakUniformSymmetryIfNeeded`, `mixture_gbdt.cpp:1346`): runs unconditionally after the chosen init. If every `r_i` is essentially uniform (within `1e-6`), inject `r_ik += 0.05 · sin(2π · i · (k+1) / N)` and renormalize. Without this, uniform `r` is an EM fixed point — every expert sees the same gradient, builds the same tree, and `r` stays uniform forever. Empirically confirmed in `examples/em_init_sensitivity.py`: no combination of `hard_m_step` / `mixture_estimate_variance` / `mixture_diversity_lambda` can break out without this. The breaker is a no-op for non-uniform inits ([#36](https://github.com/kyo219/LightGBM-MoE/pull/36)).
+**Symmetry breaker** (`BreakUniformSymmetryIfNeeded`): applies to uniform initialization and legacy schemes. If projected search fails to support K groups, initialization returns equal responsibilities directly to avoid introducing an arbitrary row-order partition. If every `r_i` is essentially uniform (within `1e-6`), inject `r_ik += 0.05 · sin(2π · i · (k+1) / N)` and renormalize. Without this, uniform `r` is an EM fixed point — every expert sees the same gradient, builds the same tree, and `r` stays uniform forever. Empirically confirmed in `examples/em_init_sensitivity.py`: no combination of `hard_m_step` / `mixture_estimate_variance` / `mixture_diversity_lambda` can break out without this. The breaker is a no-op for non-uniform inits ([#36](https://github.com/kyo219/LightGBM-MoE/pull/36)).
 
 ## 4. Routing variants
 
@@ -355,17 +363,17 @@ Each sample i gets a soft distribution `r_ik` over experts (the E-step output ab
 
 ### 4.2 Expert Choice routing
 
-`mixture_routing_mode="expert_choice"`: `EStepExpertChoice()` (`mixture_gbdt.cpp:1897`) replaces the E-step with a three-stage pipeline:
+`mixture_routing_mode="expert_choice"`: `EStepExpertChoice()` replaces the E-step with a three-stage pipeline:
 
-1. `ComputeAffinityScores` (`mixture_gbdt.cpp:1908`): per-sample, per-expert affinity = `log π_k − α · loss_ik` (or just one of those, controlled by `mixture_expert_choice_score`).
-2. `SelectTopSamplesPerExpert` (`mixture_gbdt.cpp:1940`): each expert k picks its own top-C samples by affinity (with adaptive Gaussian noise on top — large noise during warmup to force differentiation, small for tie-breaking after).
-3. `ConvertSelectionToResponsibilities` (`mixture_gbdt.cpp:2003`): selected → high `r`; non-selected → small floor (or 0 in `mixture_expert_choice_hard=true` mode).
+1. `ComputeAffinityScores`: per-sample, per-expert affinity = `log π_k − α · loss_ik` (or just one of those, controlled by `mixture_expert_choice_score`).
+2. `SelectTopSamplesPerExpert`: each expert k picks its own top-C samples by affinity (with adaptive Gaussian noise on top — large noise during warmup to force differentiation, small for tie-breaking after).
+3. `ConvertSelectionToResponsibilities`: selected → high `r`; non-selected → small floor (or 0 in `mixture_expert_choice_hard=true` mode).
 
 Capacity `C = expert_capacity_`, defaults to `N · capacity_factor / K`. See [docs/moe/advanced-routing.md](advanced-routing.md) for the affinity score variants and capacity-factor recipe.
 
 ### 4.3 Time-series smoothing
 
-`SmoothResponsibilities()` (`mixture_gbdt.cpp:2054`) — applied after the E-step, before the bias / variance update — smooths `r` along row order (assumed time order):
+`SmoothResponsibilities()` — applied after the E-step, before the bias / variance update — smooths `r` along row order (assumed time order):
 
 | `mixture_r_smoothing` | Update |
 |---|---|
@@ -409,34 +417,12 @@ No label-based initialization is needed for expert differentiation (and `mixture
 
 ## 6. Code map
 
-Quick file:line index for everything referenced above. All paths are `src/boosting/mixture_gbdt.cpp` unless noted.
+[MixtureGBDT](../../src/boosting/mixture_gbdt.cpp) owns training orchestration, metric evaluation and best-model checkpoints. The implementation is split by responsibility.
 
-| Concept | Function | File:line |
-|---|---|---|
-| EM loop entry | `TrainOneIter` | mixture_gbdt.cpp:2880 |
-| Forward / two-view gate | `Forward` | mixture_gbdt.cpp:1444 |
-| E-step (token choice) | `EStep` | mixture_gbdt.cpp:1652 |
-| E-step (expert choice) | `EStepExpertChoice` | mixture_gbdt.cpp:1897 |
-|   ↳ affinity scores | `ComputeAffinityScores` | mixture_gbdt.cpp:1908 |
-|   ↳ top-C selection | `SelectTopSamplesPerExpert` | mixture_gbdt.cpp:1940 |
-|   ↳ selection → r | `ConvertSelectionToResponsibilities` | mixture_gbdt.cpp:2003 |
-| Variance M-step | `UpdateExpertVariances` | mixture_gbdt.cpp:1752 |
-| ELBO diagnostic | `ComputeMarginalLogLikelihood` | mixture_gbdt.cpp:1808 |
-| Smoothing (post-E) | `SmoothResponsibilities` | mixture_gbdt.cpp:2054 |
-| Load-balance bias | `UpdateExpertBias` | mixture_gbdt.cpp:2120 |
-| Expert M-step | `MStepExperts` | mixture_gbdt.cpp:2181 |
-| Gate M-step (gbdt) | `MStepGate` | mixture_gbdt.cpp:2665 |
-| Gate M-step (leaf_reuse) | `MStepGateLeafReuse` | mixture_gbdt.cpp:2805 |
-| r initialization | `InitResponsibilities` | mixture_gbdt.cpp:462 |
-| Symmetry breaker | `BreakUniformSymmetryIfNeeded` | mixture_gbdt.cpp:1346 |
-| Pointwise loss (E-step) | `ComputePointwiseLoss` | mixture_gbdt.cpp:1314 |
-| Gate config setup | `Init` | mixture_gbdt.cpp:134 |
-| Two-view gate state | `gate_proba_*` doc | mixture_gbdt.h:338–355 |
-| Refit + regrow dispatch (v0.7 + v0.8) | `RefitExpertsAndGate` | mixture_gbdt.cpp:2605 |
-| Refit/regrow trigger gate (incl. v0.8 sliding window) | `ShouldRefit` | mixture_gbdt.cpp:2540 |
-| ELBO sliding window state (v0.8) | `elbo_history_` | mixture_gbdt.h |
-| Leaf-refit core (LightGBM, v0.7) | `GBDT::RefitLeavesByGradients` | gbdt.cpp:268 |
-| Partition re-grow core (LightGBM, v0.8) | `GBDT::RegrowTreeAt` | gbdt.cpp |
-| Partition delete (v0.8 ablation) | `GBDT::DeleteTreeAt` | gbdt.cpp |
-| Leaf-index lookup (LightGBM) | `Tree::PredictLeafIndices` | src/io/tree.cpp |
-| v0.8 Init guards (leaf_reuse incompat, regrow + refit) | `MixtureGBDT::Init` / `ResetConfig` | mixture_gbdt.cpp:84, 3841 |
+- [initialization](../../src/boosting/mixture/initialization.cpp)
+- [responsibility](../../src/boosting/mixture/responsibility.cpp)
+- [expert](../../src/boosting/mixture/expert.cpp)
+- [gate](../../src/boosting/mixture/gate.cpp)
+- [prediction](../../src/boosting/mixture/prediction.cpp)
+- [refit](../../src/boosting/mixture/refit.cpp)
+- [serialization](../../src/boosting/mixture/serialization.cpp)

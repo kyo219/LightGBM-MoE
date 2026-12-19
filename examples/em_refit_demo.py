@@ -66,7 +66,6 @@ def make_two_regime_data(n: int, seed: int):
 def base_params() -> dict:
     return {
         "boosting": "mixture",
-        "mixture_enable": True,
         "mixture_num_experts": 2,
         # Wrong init: random partition that ignores the actual regime structure.
         # ``uniform`` would be broken by the symmetry breaker; ``random`` lands

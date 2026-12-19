@@ -46,7 +46,6 @@ def base_moe_params() -> Dict[str, Any]:
     """Single deterministic config for the smoke bench."""
     return {
         "boosting": "mixture",
-        "mixture_enable": True,
         "mixture_num_experts": 3,
         "mixture_gate_type": "gbdt",
         "mixture_routing_mode": "token_choice",

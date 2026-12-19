@@ -413,6 +413,13 @@ set(
       src/boosting/gbdt_prediction.cpp
       src/boosting/gbdt.cpp
       src/boosting/mixture_gbdt.cpp
+      src/boosting/mixture/expert.cpp
+      src/boosting/mixture/gate.cpp
+      src/boosting/mixture/initialization.cpp
+      src/boosting/mixture/prediction.cpp
+      src/boosting/mixture/refit.cpp
+      src/boosting/mixture/responsibility.cpp
+      src/boosting/mixture/serialization.cpp
       src/boosting/prediction_early_stop.cpp
       src/boosting/sample_strategy.cpp
       src/io/bin.cpp

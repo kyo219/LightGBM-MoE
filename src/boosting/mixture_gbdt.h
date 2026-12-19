@@ -209,7 +209,22 @@ class MixtureGBDT : public GBDTBase {
    */
   void PredictRegimeProbaWithPrevProba(const double* features, const double* prev_proba, double* output) const;
 
+  // One checkpoint per monitored validation metric, shared by CLI and Python.
+  void Checkpoint(int slot, bool restore);
+
  protected:
+  static constexpr double kMixtureEpsilon = 1e-12;
+
+  struct BestModel {
+    int iteration;
+    double temperature;
+    std::vector<double> bias;
+    std::vector<double> variance;
+    std::vector<GBDT::Forest> forests;
+  };
+  std::unordered_map<int, BestModel> checkpoints_;
+  int stopping_slot_ = -1;
+
   /*! \brief Serialize the small MoE metadata header shared by file/string paths. */
   std::string SaveMixtureHeader() const;
 
@@ -254,6 +269,7 @@ class MixtureGBDT : public GBDTBase {
    * \brief Forward pass: compute expert predictions and gate probabilities
    */
   void Forward();
+  void RouteBatch(const double* raw, data_size_t rows, double* probabilities, double* prior) const;
 
   /*!
    * \brief E-step: update responsibilities based on expert fit and gate probability
@@ -435,9 +451,7 @@ class MixtureGBDT : public GBDTBase {
    *  the gate would still have to learn to undo the bias each iter — partly
    *  defeating the DeepSeek "Auxiliary-Loss-Free Load Balancing" design that
    *  PR #25 aimed to implement on the gradient side.
-   *
-   *  For "none" / "leaf_reuse" gate types (no bias is ever applied to
-   *  gate_proba_ in those modes) this buffer is just a copy of gate_proba_. */
+   */
   std::vector<double> gate_proba_no_bias_;
 
   /*! \brief Combined prediction yhat (N) */
@@ -446,7 +460,7 @@ class MixtureGBDT : public GBDTBase {
   /*! \brief Last computed marginal log-likelihood, for monotonicity diagnostic.
    *  EM with an exact M-step is non-decreasing here; the GBDT M-step is only
    *  approximate so small drops are normal, but persistent / large drops
-   *  indicate misalignment (dropout, adaptive_lr, aggressive annealing, or a
+   *  indicate misalignment (dropout, aggressive annealing, or a
    *  re-introduced math bug). Negative-infinity sentinel for "not yet seen".
    */
   double prev_marginal_log_lik_ = -1e300;
@@ -605,16 +619,6 @@ class MixtureGBDT : public GBDTBase {
   std::vector<double> leaf_expert_sum_buf_;
   std::vector<int> leaf_count_buf_;
 
-  // Adaptive per-expert learning rate members
-  /*! \brief Per-expert loss history (ring buffer per expert) */
-  std::vector<std::vector<double>> expert_loss_history_;
-
-  /*! \brief Current write position in loss history ring buffer */
-  int loss_history_pos_ = 0;
-
-  /*! \brief Per-expert LR multiplier (computed from loss trend) */
-  std::vector<double> expert_lr_scale_;
-
   // Expert Choice Routing members
   /*! \brief Expert capacity (samples per expert) */
   int expert_capacity_;
@@ -647,11 +651,6 @@ class MixtureGBDT : public GBDTBase {
    * \brief Convert selection mask to soft responsibilities
    */
   void ConvertSelectionToResponsibilities();
-
-  /*!
-   * \brief Spawn K experts from a trained seed GBDT (EvoMoE progressive training)
-   */
-  void SpawnExpertsFromSeed();
 
   /*!
    * \brief Compute current gate temperature based on MoE iteration progress
@@ -717,19 +716,6 @@ class MixtureGBDT : public GBDTBase {
 
   /*! \brief Combined predictions for validation */
   std::vector<std::vector<double>> yhat_valid_;
-
-  // ===== Progressive training (EvoMoE) =====
-  /*! \brief Whether progressive mode is enabled */
-  bool use_progressive_;
-
-  /*! \brief Number of seed training iterations */
-  int seed_iterations_;
-
-  /*! \brief Seed GBDT for progressive training */
-  std::unique_ptr<GBDT> seed_expert_;
-
-  /*! \brief Whether seed phase has finished */
-  bool seed_phase_complete_;
 
   // ===== Gate temperature annealing =====
   /*! \brief Current gate temperature */

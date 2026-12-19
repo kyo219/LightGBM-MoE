@@ -773,7 +773,9 @@ bool GBDT::TrainOneIter(const score_t* gradients, const score_t* hessians) {
     models_.push_back(std::move(new_tree));
   }
 
-  if (!should_continue) {
+  // A dropped or temporarily unsplittable expert must retain its zero
+  // tree so every component stays aligned to the same MoE round.
+  if (!should_continue && config_->boosting != "mixture") {
     Log::Warning("Stopped training because there are no more leaves that meet the split requirements");
     if (models_.size() > static_cast<size_t>(num_tree_per_iteration_)) {
       for (int cur_tree_id = 0; cur_tree_id < num_tree_per_iteration_; ++cur_tree_id) {
@@ -785,6 +787,30 @@ bool GBDT::TrainOneIter(const score_t* gradients, const score_t* hessians) {
 
   ++iter_;
   return false;
+}
+
+GBDT::Forest GBDT::CopyForest() const {
+  Forest copy;
+  copy.reserve(models_.size());
+  for (const auto& tree : models_) {
+    copy.emplace_back(new Tree(*tree));
+  }
+  return copy;
+}
+
+void GBDT::RestoreForest(Forest forest) {
+  models_ = std::move(forest);
+  iter_ = GetCurrentIteration();
+  auto replay = [&](ScoreUpdater* updater) {
+    for (int j = 0; j < num_tree_per_iteration_; ++j) {
+      updater->MultiplyScore(0.0, j);
+    }
+    for (size_t t = 0; t < models_.size(); ++t) {
+      updater->AddScore(models_[t].get(), static_cast<int>(t % num_tree_per_iteration_));
+    }
+  };
+  replay(train_score_updater_.get());
+  for (const auto& valid : valid_score_updater_) replay(valid.get());
 }
 
 void GBDT::RollbackOneIter() {

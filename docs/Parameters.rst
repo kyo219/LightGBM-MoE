@@ -1408,12 +1408,6 @@ GPU Parameters
 Mixture-of-Experts Parameters
 -----------------------------
 
--  ``mixture_enable`` :raw-html:`<a id="mixture_enable" title="Permalink to this parameter" href="#mixture_enable">&#x1F517;&#xFE0E;</a>`, default = ``false``, type = bool
-
-   -  informational flag written into saved mixture model headers; it does **not** enable MoE mode
-
-   -  MoE training is enabled by setting ``boosting=mixture`` — setting only ``mixture_enable=true`` trains a plain GBDT and a warning is emitted
-
 -  ``mixture_num_experts`` :raw-html:`<a id="mixture_num_experts" title="Permalink to this parameter" href="#mixture_num_experts">&#x1F517;&#xFE0E;</a>`, default = ``4``, type = int, constraints: ``mixture_num_experts >= 2``
 
    -  number of expert models in Mixture-of-Experts mode
@@ -1434,11 +1428,15 @@ Mixture-of-Experts Parameters
 
    -  number of gate training iterations per boosting round
 
--  ``mixture_init`` :raw-html:`<a id="mixture_init" title="Permalink to this parameter" href="#mixture_init">&#x1F517;&#xFE0E;</a>`, default = ``uniform``, type = enum, options: ``uniform``, ``quantile``, ``random``, ``balanced_kmeans``, ``kmeans_features``, ``gmm``, ``gmm_features``, ``tree_hierarchical``
+-  ``mixture_init`` :raw-html:`<a id="mixture_init" title="Permalink to this parameter" href="#mixture_init">&#x1F517;&#xFE0E;</a>`, default = ``uniform``, type = enum, options: ``uniform``, ``interaction``, ``projected_interaction``, ``quantile``, ``random``, ``balanced_kmeans``, ``kmeans_features``, ``gmm``, ``gmm_features``, ``tree_hierarchical``
 
    -  initialization method for expert responsibilities
 
    -  ``uniform``: all experts start with equal responsibility (default, may cause collapse)
+
+   -  ``interaction``: find numeric thresholds where the fitted slope of another binned feature changes (quadratic in feature count)
+
+   -  ``projected_interaction``: refine a slope split with a second numeric feature, scoring slope changes across two training folds
 
    -  ``quantile``: assign samples to experts based on label quantiles
 
@@ -1548,7 +1546,7 @@ Mixture-of-Experts Parameters
 
    -  default ``false`` keeps the v0.6.0 append-only behavior bit-identical
 
-   -  **early stopping caveat**: refit mutates past trees in place, so the model
+   -  early stopping retains a copy of the best forest per monitored metric
 
    -  see issue #37 for the design rationale
 
@@ -1776,19 +1774,17 @@ Mixture-of-Experts Parameters
 
    -  ``gbdt``: full multiclass GBDT gate, trained every iteration (default)
 
-   -  ``none``: no gate model. E-step uses loss_only mode, routing uses responsibilities
+   -  ``none``: experimental baseline with input-independent routing and loss-only E-step
 
    -  ``leaf_reuse``: derive routing from expert tree leaf statistics,
 
-   -  gate GBDT retrained periodically for inference only
+   -  gate GBDT trained every round for both evaluation and inference
 
--  ``mixture_gate_retrain_interval`` :raw-html:`<a id="mixture_gate_retrain_interval" title="Permalink to this parameter" href="#mixture_gate_retrain_interval">&#x1F517;&#xFE0E;</a>`, default = ``10``, type = int, constraints: ``mixture_gate_retrain_interval >= 1``
+-  ``mixture_gate_mse_weight`` :raw-html:`<a id="mixture_gate_mse_weight" title="Permalink to this parameter" href="#mixture_gate_mse_weight">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``mixture_gate_mse_weight >= 0.0``
 
-   -  how often to retrain the gate GBDT when mixture_gate_type=leaf_reuse
+   -  weight of the normalized squared mixture prediction error added to gate cross-entropy after warmup
 
-   -  the gate GBDT is needed for inference on new data
-
-   -  higher = faster training, lower = better inference routing
+   -  zero preserves the original gate. Positive values require L2 regression, a GBDT gate and no Markov smoothing or leaf refit
 
 -  ``mixture_expert_dropout_rate`` :raw-html:`<a id="mixture_expert_dropout_rate" title="Permalink to this parameter" href="#mixture_expert_dropout_rate">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_expert_dropout_rate < 1.0``
 
@@ -1823,22 +1819,6 @@ Mixture-of-Experts Parameters
 -  ``mixture_dropout_rate_max`` :raw-html:`<a id="mixture_dropout_rate_max" title="Permalink to this parameter" href="#mixture_dropout_rate_max">&#x1F517;&#xFE0E;</a>`, default = ``0.3``, type = double, constraints: ``0.0 <= mixture_dropout_rate_max < 1.0``
 
    -  maximum dropout rate (end of schedule, used when mixture_dropout_schedule != constant)
-
--  ``mixture_adaptive_lr`` :raw-html:`<a id="mixture_adaptive_lr" title="Permalink to this parameter" href="#mixture_adaptive_lr">&#x1F517;&#xFE0E;</a>`, default = ``false``, type = bool
-
-   -  enable adaptive per-expert learning rate scaling
-
-   -  tracks each expert's loss trend and adjusts gradient scale:
-
-   -  experts with improving loss get lower scale, stagnating experts get higher scale
-
--  ``mixture_adaptive_lr_window`` :raw-html:`<a id="mixture_adaptive_lr_window" title="Permalink to this parameter" href="#mixture_adaptive_lr_window">&#x1F517;&#xFE0E;</a>`, default = ``20``, type = int, constraints: ``1 <= mixture_adaptive_lr_window <= 100``
-
-   -  window size (iterations) for tracking per-expert loss trend
-
--  ``mixture_adaptive_lr_max`` :raw-html:`<a id="mixture_adaptive_lr_max" title="Permalink to this parameter" href="#mixture_adaptive_lr_max">&#x1F517;&#xFE0E;</a>`, default = ``2.0``, type = double, constraints: ``1.0 < mixture_adaptive_lr_max <= 5.0``
-
-   -  maximum learning rate multiplier (min is 1/max)
 
 -  ``mixture_routing_mode`` :raw-html:`<a id="mixture_routing_mode" title="Permalink to this parameter" href="#mixture_routing_mode">&#x1F517;&#xFE0E;</a>`, default = ``token_choice``, type = enum, options: ``token_choice``, ``expert_choice``
 
@@ -1879,32 +1859,6 @@ Mixture-of-Experts Parameters
    -  when true, only selected samples contribute to each expert's gradient
 
    -  this forces stronger specialization but may reduce gradient signal
-
--  ``mixture_progressive_mode`` :raw-html:`<a id="mixture_progressive_mode" title="Permalink to this parameter" href="#mixture_progressive_mode">&#x1F517;&#xFE0E;</a>`, default = ``none``, type = enum, options: ``none``, ``evomoe``
-
-   -  progressive training mode
-
-   -  ``none``: standard MoE training (all experts initialized separately)
-
-   -  ``evomoe``: train a single seed GBDT first, then duplicate into K experts with perturbation
-
--  ``mixture_seed_iterations`` :raw-html:`<a id="mixture_seed_iterations" title="Permalink to this parameter" href="#mixture_seed_iterations">&#x1F517;&#xFE0E;</a>`, default = ``50``, type = int, constraints: ``mixture_seed_iterations >= 0``
-
-   -  number of iterations for seed GBDT training in progressive mode
-
-   -  during this phase, a single GBDT is trained on all data (no gating)
-
-   -  after this, the seed is duplicated into K experts with perturbation
-
--  ``mixture_spawn_perturbation`` :raw-html:`<a id="mixture_spawn_perturbation" title="Permalink to this parameter" href="#mixture_spawn_perturbation">&#x1F517;&#xFE0E;</a>`, default = ``0.5``, type = double, constraints: ``0.0 <= mixture_spawn_perturbation <= 1.0``
-
-   -  perturbation ratio for expert spawning in progressive mode
-
-   -  controls how much each expert differs from the seed model after duplication
-
-   -  0.0 = exact copy (no perturbation), 1.0 = complete reset of perturbed trees
-
-   -  recommended: 0.5 (Drop-Upcycling optimal ratio)
 
 -  ``mixture_gate_temperature_init`` :raw-html:`<a id="mixture_gate_temperature_init" title="Permalink to this parameter" href="#mixture_gate_temperature_init">&#x1F517;&#xFE0E;</a>`, default = ``1.0``, type = double, constraints: ``mixture_gate_temperature_init > 0.0``
 

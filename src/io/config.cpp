@@ -321,14 +321,11 @@ bool CheckMultiClassObjective(const std::string& objective) {
 }
 
 void Config::CheckParamConflict(const std::unordered_map<std::string, std::string>& params) {
-  // mixture_enable never enabled anything — MoE is activated solely by
-  // boosting=mixture. Users following the old parameter doc trained a plain
-  // GBDT with every mixture_* param silently ignored; make that loud.
-  if (mixture_enable && boosting != std::string("mixture")) {
-    Log::Warning("mixture_enable=true has no effect: Mixture-of-Experts mode "
-                 "is enabled by setting boosting=mixture. Training will "
-                 "proceed as boosting=%s with all mixture_* parameters "
-                 "ignored.", boosting.c_str());
+  // Accept redundant flags in existing configs, but never silently train
+  // a standard GBDT when the caller requested a mixture.
+  bool legacy_enable = false;
+  if (GetBool(params, "mixture_enable", &legacy_enable) && legacy_enable && boosting != "mixture") {
+    Log::Fatal("mixture_enable is retired. Use boosting=mixture to enable MoE");
   }
   // check if objective, metric, and num_class match
   int num_class_check = num_class;

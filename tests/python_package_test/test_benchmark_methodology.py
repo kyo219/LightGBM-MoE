@@ -33,7 +33,6 @@ import pytest
 # wheel-test CI environments.
 pytest.importorskip("optuna")
 pytest.importorskip("matplotlib")
-pytest.importorskip("shap")
 pytest.importorskip("sklearn")
 pytest.importorskip("scipy")
 

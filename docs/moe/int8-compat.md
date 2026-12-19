@@ -1,5 +1,7 @@
 # Feature Catalog & int8 Compatibility
 
+> Historical results for an earlier build. Consult the [migration guide](migration.md) and [current comparison](ablation.md) before using these settings.
+
 A consolidated reference for *what knobs exist*, *which knob requires which*, and *which knobs are safe to use with `use_quantized_grad`*. See [`examples/compat_matrix.py`](../../examples/compat_matrix.py) for the regression test that produced the matrix below.
 
 ## "int8" — three independent layers

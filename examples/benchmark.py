@@ -23,7 +23,6 @@ from itertools import permutations
 import matplotlib.pyplot as plt
 import numpy as np
 import optuna
-import shap
 from sklearn.metrics import mean_squared_error
 from sklearn.model_selection import TimeSeriesSplit
 
@@ -559,7 +558,7 @@ def generate_sp500_data(seed: int = 42, start: str = "2010-01-01", end: str = "2
     rv5 = np.sqrt(_rolling_sum(sq, 5))
     rv20 = np.sqrt(_rolling_sum(sq, 20))
     rv60 = np.sqrt(_rolling_sum(sq, 60))
-    rv_ratio = np.where(rv20 > 0, rv5 / rv20, 0.0)
+    rv_ratio = np.divide(rv5, rv20, out=np.zeros_like(rv5), where=rv20 > 0)
     feats.extend([rv5, rv20, rv60, rv_ratio])
 
     # 4) Multi-window MAs and MA crossovers
@@ -1589,6 +1588,7 @@ def create_shap_visualization(X, y, config: BenchmarkConfig, best_moe_params: di
     # Create feature names
     feature_names = [f"X{i}" for i in range(X.shape[1])]
 
+    import shap
     # Generate individual SHAP plots
     shap_values_dict = {}
 

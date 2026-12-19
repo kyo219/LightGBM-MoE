@@ -1154,10 +1154,6 @@ struct Config {
   #pragma region Mixture-of-Experts Parameters
   #endif  // __NVCC__
 
-  // desc = informational flag written into saved mixture model headers; it does **not** enable MoE mode
-  // desc = MoE training is enabled by setting ``boosting=mixture`` — setting only ``mixture_enable=true`` trains a plain GBDT and a warning is emitted
-  bool mixture_enable = false;
-
   // check = >=2
   // desc = number of expert models in Mixture-of-Experts mode
   // desc = each expert is a separate GBDT that specializes in different regimes
@@ -1176,9 +1172,11 @@ struct Config {
   int mixture_gate_iters_per_round = 1;
 
   // type = enum
-  // options = uniform, quantile, random, balanced_kmeans, kmeans_features, gmm, gmm_features, tree_hierarchical
+  // options = uniform, interaction, projected_interaction, quantile, random, balanced_kmeans, kmeans_features, gmm, gmm_features, tree_hierarchical
   // desc = initialization method for expert responsibilities
   // desc = ``uniform``: all experts start with equal responsibility (default, may cause collapse)
+  // desc = ``interaction``: find numeric thresholds where the fitted slope of another binned feature changes (quadratic in feature count)
+  // desc = ``projected_interaction``: refine a slope split with a second numeric feature, scoring slope changes across two training folds
   // desc = ``quantile``: assign samples to experts based on label quantiles
   // desc = ``random``: randomly assign samples to experts
   // desc = ``balanced_kmeans``: use Balanced K-Means clustering on features + label
@@ -1258,9 +1256,8 @@ struct Config {
   //        ``r_ik`` *before* appending the next tree, restoring the closed-form
   //        M-step on each tree's existing partition structure
   // desc = default ``false`` keeps the v0.6.0 append-only behavior bit-identical
-  // desc = **early stopping caveat**: refit mutates past trees in place, so the model
-  //        restored/saved at the best iteration includes refit passes that fired after
-  //        that iteration — close to, but not identical to, the exact best-iteration model
+  // desc = early stopping retains a copy of the best forest per monitored metric
+  //        because refitting may rewrite trees from earlier rounds
   // desc = see issue #37 for the design rationale
   bool mixture_refit_leaves = false;
 
@@ -1485,16 +1482,15 @@ struct Config {
   // options = gbdt, none, leaf_reuse
   // desc = gate model type for Mixture-of-Experts routing
   // desc = ``gbdt``: full multiclass GBDT gate, trained every iteration (default)
-  // desc = ``none``: no gate model. E-step uses loss_only mode, routing uses responsibilities
+  // desc = ``none``: experimental baseline with input-independent routing and loss-only E-step
   // desc = ``leaf_reuse``: derive routing from expert tree leaf statistics,
-  // desc =   gate GBDT retrained periodically for inference only
+  // desc =   gate GBDT trained every round for both evaluation and inference
   std::string mixture_gate_type = "gbdt";
 
-  // check = >=1
-  // desc = how often to retrain the gate GBDT when mixture_gate_type=leaf_reuse
-  // desc = the gate GBDT is needed for inference on new data
-  // desc = higher = faster training, lower = better inference routing
-  int mixture_gate_retrain_interval = 10;
+  // check = >=0.0
+  // desc = weight of the normalized squared mixture prediction error added to gate cross-entropy after warmup
+  // desc = zero preserves the original gate. Positive values require L2 regression, a GBDT gate and no Markov smoothing or leaf refit
+  double mixture_gate_mse_weight = 0.0;
 
   // check = >=0.0
   // check = <1.0
@@ -1524,21 +1520,6 @@ struct Config {
   // check = <1.0
   // desc = maximum dropout rate (end of schedule, used when mixture_dropout_schedule != constant)
   double mixture_dropout_rate_max = 0.3;
-
-  // desc = enable adaptive per-expert learning rate scaling
-  // desc = tracks each expert's loss trend and adjusts gradient scale:
-  // desc = experts with improving loss get lower scale, stagnating experts get higher scale
-  bool mixture_adaptive_lr = false;
-
-  // check = >=1
-  // check = <=100
-  // desc = window size (iterations) for tracking per-expert loss trend
-  int mixture_adaptive_lr_window = 20;
-
-  // check = >1.0
-  // check = <=5.0
-  // desc = maximum learning rate multiplier (min is 1/max)
-  double mixture_adaptive_lr_max = 2.0;
 
   // type = enum
   // options = token_choice, expert_choice
@@ -1572,28 +1553,6 @@ struct Config {
   // desc = when true, only selected samples contribute to each expert's gradient
   // desc = this forces stronger specialization but may reduce gradient signal
   bool mixture_expert_choice_hard = false;
-
-  // Progressive training (EvoMoE-style)
-  // type = enum
-  // options = none, evomoe
-  // desc = progressive training mode
-  // desc = ``none``: standard MoE training (all experts initialized separately)
-  // desc = ``evomoe``: train a single seed GBDT first, then duplicate into K experts with perturbation
-  std::string mixture_progressive_mode = "none";
-
-  // check = >=0
-  // desc = number of iterations for seed GBDT training in progressive mode
-  // desc = during this phase, a single GBDT is trained on all data (no gating)
-  // desc = after this, the seed is duplicated into K experts with perturbation
-  int mixture_seed_iterations = 50;
-
-  // check = >=0.0
-  // check = <=1.0
-  // desc = perturbation ratio for expert spawning in progressive mode
-  // desc = controls how much each expert differs from the seed model after duplication
-  // desc = 0.0 = exact copy (no perturbation), 1.0 = complete reset of perturbed trees
-  // desc = recommended: 0.5 (Drop-Upcycling optimal ratio)
-  double mixture_spawn_perturbation = 0.5;
 
   // Gate temperature annealing
   // check = >0.0
@@ -1716,6 +1675,10 @@ struct ParameterAlias {
           tmp_map.emplace(alias->second, pair.first);
         }
       } else if (Config::parameter_set().find(pair.first) == Config::parameter_set().end()) {
+        if (pair.first == "mixture_enable") continue;  // legacy input checked by Config
+        if (pair.first.compare(0, 8, "mixture_") == 0) {
+          Log::Fatal("Unknown or removed MoE parameter '%s'. Check the spelling or omit it.", pair.first.c_str());
+        }
         Log::Warning("Unknown parameter: %s", pair.first.c_str());
       }
     }

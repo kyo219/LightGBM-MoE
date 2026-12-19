@@ -204,15 +204,15 @@ class RegimeEvolutionRecorder:
         -------
         matplotlib.figure.Figure
         """
+        if not self.snapshots:
+            raise RuntimeError("No snapshots recorded — did you pass the recorder to lgb.train(callbacks=[...])?")
+
         try:
             import matplotlib.pyplot as plt  # noqa: PLC0415  (matplotlib is an optional dependency, imported lazily)
             from matplotlib.colors import BoundaryNorm, ListedColormap  # noqa: PLC0415
             from matplotlib.gridspec import GridSpec  # noqa: PLC0415
         except ImportError as exc:  # pragma: no cover
             raise ImportError("matplotlib is required for RegimeEvolutionRecorder.plot()") from exc
-
-        if not self.snapshots:
-            raise RuntimeError("No snapshots recorded — did you pass the recorder to lgb.train(callbacks=[...])?")
 
         argmax_matrix = self.regime_argmax()  # (S, N)
         num_snap, num_data = argmax_matrix.shape

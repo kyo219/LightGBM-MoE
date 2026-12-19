@@ -106,10 +106,10 @@ import matplotlib.pyplot as plt  # noqa: E402
 # Search space constants (per user spec)
 # =============================================================================
 INIT_CHOICES = ["random", "gmm", "tree_hierarchical", "uniform"]
-GATE_CHOICES = ["gbdt", "none", "leaf_reuse"]
+GATE_CHOICES = ["gbdt", "leaf_reuse"]
 ROUTING_CHOICES = ["token_choice", "expert_choice"]
 E_STEP_MODES = ["em", "loss_only", "gate_only"]
-SMOOTHING_CHOICES = ["none", "ema", "markov"]
+SMOOTHING_CHOICES = ["none", "ema"]
 
 # "wide" search space (--moe-space wide). Differences vs standard:
 #   - mixture_init gains gmm_features / kmeans_features — the values the
@@ -200,7 +200,7 @@ def evaluate_ensemble_cv_timed(X, y, params, n_models: int, base_seed: int, n_sp
     Each ensemble member uses identical hyperparameters but a per-member seed
     offset, so bagging / feature-fraction / extra_trees randomness diverges
     across members. Predictions are averaged. Total tree budget per fold is
-    `n_models * num_boost_round`, matching MoE's K * num_boost_round.
+    `n_models * num_boost_round`, excluding any comparison with MoE gate trees.
     Same ES-tail / gap protocol as `evaluate_cv_timed`.
 
     Returns (rmse_mean, mean_total_train_seconds_per_fold, fold_rmses, n_failed_folds).
@@ -274,9 +274,8 @@ def make_naive_lightgbm_objective(X, y, cfg: BenchmarkConfig, trial_log: list):
 
 def make_naive_ensemble_objective(X, y, cfg: BenchmarkConfig, trial_log: list):
     """K-way seed-ensemble of standard LightGBM models. Same hyperparam search
-    space as `make_naive_lightgbm_objective` plus `n_models` ∈ {2, 3, 4} so
-    the ensemble has the same K-way capacity range as MoE. Per-fold compute
-    is K × naive's, matching MoE's K × num_boost_round tree budget.
+    space as `make_naive_lightgbm_objective` plus `n_models` ∈ {2, 3, 4} for
+    a seed-averaging baseline. The MoE gate adds its own trees.
     """
 
     def objective(trial):
@@ -325,7 +324,7 @@ def make_moe_objective(
     y,
     cfg: BenchmarkConfig,
     trial_log: list,
-    refit_mode: str = "search",
+    refit_mode: str = "off",
     refit_decay: float = 0.0,
     space: str = "standard",
 ):
@@ -359,8 +358,8 @@ def make_moe_objective(
 
     def objective(trial):
         smoothing = trial.suggest_categorical("mixture_r_smoothing", SMOOTHING_CHOICES)
-        routing_mode = trial.suggest_categorical("mixture_routing_mode", ROUTING_CHOICES)
-        gate_type = trial.suggest_categorical("mixture_gate_type", GATE_CHOICES)
+        routing_mode = trial.suggest_categorical("mixture_routing_mode", ROUTING_CHOICES) if wide else "token_choice"
+        gate_type = trial.suggest_categorical("mixture_gate_type", GATE_CHOICES) if wide else "gbdt"
         num_experts = trial.suggest_int("mixture_num_experts", 2, k_max)
 
         params = {
@@ -423,8 +422,6 @@ def make_moe_objective(
                 t_ratio = trial.suggest_float("gate_temp_final_ratio", 0.2, 1.0)
                 params["mixture_gate_temperature_init"] = t_init
                 params["mixture_gate_temperature_final"] = t_init * t_ratio
-        if gate_type == "leaf_reuse":
-            params["mixture_gate_retrain_interval"] = trial.suggest_int("mixture_gate_retrain_interval", 5, 30)
 
         if routing_mode == "expert_choice":
             params["mixture_expert_capacity_factor"] = trial.suggest_float("mixture_expert_capacity_factor", 0.8, 1.5)
@@ -447,7 +444,7 @@ def make_moe_objective(
         #                              and at what configuration.
         #   - refit_mode in {always,elbo,every_n}: legacy v0.7 ablation
         #                              path; trigger forced, regrow off.
-        if refit_mode == "search":
+        if refit_mode == "search" and gate_type == "gbdt":
             refit_on = trial.suggest_categorical("mixture_refit_leaves", [True, False])
             if refit_on:
                 trigger = trial.suggest_categorical("mixture_refit_trigger", ["always", "elbo", "every_n"])
@@ -478,10 +475,7 @@ def make_moe_objective(
                 if regrow_on:
                     params["mixture_regrow_oldest_trees"] = True
                     params["mixture_regrow_per_fire"] = trial.suggest_int("mixture_regrow_per_fire", 1, 5)
-                    params["mixture_regrow_mode"] = trial.suggest_categorical(
-                        "mixture_regrow_mode", ["replace", "delete"]
-                    )
-        elif refit_mode != "off":
+        elif refit_mode != "off" and gate_type == "gbdt":
             # Legacy v0.7 forced-trigger path (back-compat for older
             # ablation scripts).
             params["mixture_refit_leaves"] = True
@@ -999,7 +993,7 @@ def run_study(
     # JSONs whose keys distinguish the rows in the merged report. The naive
     # variants are unaffected — so for an ablation it's typical to skip them
     # via --variants moe to save 2/3 of the compute.
-    refit_mode = getattr(cfg, "moe_refit_mode", "search")
+    refit_mode = getattr(cfg, "moe_refit_mode", "off")
     refit_decay = getattr(cfg, "moe_refit_decay", 0.0)
     # "search" and "off" both keep the canonical "moe" variant name so the
     # v0.8 study output is directly comparable to the v0.6 README JSON.
@@ -1162,8 +1156,8 @@ def main():
     p.add_argument(
         "--moe-refit-mode",
         choices=["search", "off", "always", "elbo", "every_n"],
-        default="search",
-        help="how to handle the v0.7/v0.8 refit + regrow knobs. default 'search' = let Optuna pick (v0.8 study mode)",
+        default="off",
+        help="how to handle the v0.7/v0.8 refit + regrow knobs. default 'off'. Use 'search' for experimental refit and regrow",
     )
     p.add_argument(
         "--moe-refit-decay",

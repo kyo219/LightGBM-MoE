@@ -302,6 +302,7 @@ class _EarlyStoppingCallback:
         self.best_score_list: List[List[EvalResult]] = []
         self.cmp_op: List[Callable[[float, float, float], bool]] = []
         self.first_metric = ""
+        self._mixture = False
 
     def _gt_delta(self, *, curr_score: float, best_score: float, delta: float) -> bool:
         return curr_score > best_score + delta
@@ -351,6 +352,8 @@ class _EarlyStoppingCallback:
             _log_info(f"Training until validation scores don't improve for {self.stopping_rounds} rounds")
 
         self._reset_storages()
+        first_model = env.model if isinstance(env.model, Booster) else env.model.boosters[0]
+        self._mixture = first_model.is_mixture()
 
         n_metrics = len({m.metric_name for m in env.evaluation_result_list})
         n_datasets = len(env.evaluation_result_list) // n_metrics
@@ -432,7 +435,12 @@ class _EarlyStoppingCallback:
                 env=env,
             ):
                 continue  # train data for lgb.cv or sklearn wrapper (underlying lgb.train)
-            elif env.iteration - self.best_iter[i] >= self.stopping_rounds:
+            if self._mixture:
+                if self.best_iter[i] == env.iteration:
+                    env.model._mixture_checkpoint(i, False)
+                if env.iteration - self.best_iter[i] >= self.stopping_rounds or env.iteration == env.end_iteration - 1:
+                    env.model._mixture_checkpoint(i, True)
+            if env.iteration - self.best_iter[i] >= self.stopping_rounds:
                 if self.verbose:
                     eval_result_str = "\t".join(
                         [_format_eval_result(x, show_stdv=True) for x in self.best_score_list[i]]
