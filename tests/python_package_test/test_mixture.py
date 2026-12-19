@@ -446,6 +446,69 @@ class TestAutoKSelection:
         assert best_k == results["k_values"][np.argmin(results["criterion_values"])]
         assert all(1 <= d["best_iteration"] <= 10 for d in results["details"])
 
+    def test_leaf_budget_counts_gate_trees_and_resolves_aliases(self):
+        x, y, _ = make_toy_regression_data(n_samples=400)
+        params = {
+            "boosting": "mixture",
+            "num_leaf": 8,
+            "mixture_gate_num_leaves": 2,
+            "num_iterations": 50,
+            "num_threads": 1,
+            "verbosity": -1,
+        }
+        _, result = lgb.select_num_experts(params, lgb.Dataset(x, label=y), nfold=2, verbose=False)
+        assert result["leaf_budget"] == 400
+        assert [d["round_limit"] for d in result["details"]] == [50, 20, 13, 10]
+        for d in result["details"]:
+            assert d["best_iteration"] <= d["round_limit"]
+            assert d["leaves_per_round"] * d["round_limit"] <= result["leaf_budget"]
+            assert (d["round_limit"] + 1) * d["leaves_per_round"] > result["leaf_budget"]
+        with pytest.raises(ValueError, match="at least"):
+            lgb.select_num_experts({**params, "num_iterations": 2}, lgb.Dataset(x, label=y), nfold=2)
+
+    def test_depth_cap_and_tie_with_early_stopping(self):
+        params = {
+            "boosting": "mixture",
+            "num_leaves": 31,
+            "max_depth": 2,
+            "early_stopping_rounds": 3,
+            "num_threads": 1,
+            "verbosity": -1,
+        }
+        data = lgb.Dataset(np.ones((100, 2)), label=np.zeros(100))
+        k, result = lgb.select_num_experts(params, data, [3, 2, 1], nfold=2, num_boost_round=60, verbose=False)
+        assert k == 1
+        assert result["leaf_budget"] == 240
+        assert [d["round_limit"] for d in result["details"]] == [10, 15, 60]
+        assert all("early_stopping_rounds" not in d["params"] for d in result["details"])
+
+    def test_refit_preserves_temperature_and_predictions_of_selected_prefix(self):
+        rng = np.random.default_rng(74)
+        x = rng.normal(size=(1500, 6))
+        y = 3 * np.sign(x[:, 0]) * x[:, 1] + rng.normal(scale=2, size=len(x))
+        params = {
+            "boosting": "mixture",
+            "verbosity": -1,
+            "num_threads": 1,
+            "seed": 0,
+            "mixture_gate_temperature_init": 2.0,
+            "mixture_gate_temperature_final": 0.5,
+        }
+        _, results = lgb.select_num_experts(
+            params, lgb.Dataset(x, label=y), [2], num_boost_round=226, nfold=3, verbose=False
+        )
+        best = results["details"][0]
+        n = best["best_iteration"]
+        assert 1 < n < best["round_limit"]
+        assert best["round_limit"] == 100
+        prefix = lgb.Booster({**params, "num_iterations": 100}, lgb.Dataset(x, label=y))
+        for _ in range(n):
+            prefix.update()
+        refit = lgb.train(best["params"], lgb.Dataset(x, label=y), num_boost_round=n)
+        np.testing.assert_allclose(refit.predict_regime_proba(x), prefix.predict_regime_proba(x), atol=1e-10)
+        np.testing.assert_allclose(refit.predict(x), prefix.predict(x), atol=1e-10)
+        assert params["mixture_gate_temperature_final"] == 0.5
+
     @pytest.mark.parametrize("option", ["criterion", "valid_sets"])
     def test_retired_selection_inputs(self, option):
         with pytest.raises(TypeError, match=option):

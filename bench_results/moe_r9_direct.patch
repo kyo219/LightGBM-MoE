@@ -1,0 +1,7 @@
+--- a/src/boosting/mixture/gate.cpp
++++ b/src/boosting/mixture/gate.cpp
+@@ -123,2 +123,2 @@
+-          grad += scale * (mean - labels[i]) * jac;
+-          hess += friedman_factor * scale * jac * jac;
++          grad = scale * (mean - labels[i]) * jac;
++          hess = friedman_factor * scale * jac * jac;

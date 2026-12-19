@@ -18,56 +18,32 @@
 
 namespace LightGBM {
 
+void MixtureGBDT::PrepareExpertRows() {
+  if (!config_->mixture_hard_m_step) return;
+  const auto* weights = train_data_->metadata().weights();
+  max_responsibility_.resize(num_data_);
+  expert_sample_indices_.resize(num_experts_);
+  for (auto& rows : expert_sample_indices_) rows.clear();
+  for (data_size_t i = 0; i < num_data_; ++i) {
+    const double* row = responsibilities_.data() + static_cast<size_t>(i) * num_experts_;
+    max_responsibility_[i] = *std::max_element(row, row + num_experts_);
+    if (weights && weights[i] <= 0) continue;
+    for (int k = 0; k < num_experts_; ++k) {
+      if (row[k] == max_responsibility_[i]) expert_sample_indices_[k].push_back(i);
+    }
+  }
+  // Reduce the contribution of non-winners continuously as support grows.
+  // The same weights are used when replaying existing trees during refit.
+  nonwinner_weight_.resize(num_experts_);
+  for (int k = 0; k < num_experts_; ++k) {
+    const double need = std::max(16.0, 2.0 * expert_configs_[k]->min_data_in_leaf);
+    nonwinner_weight_[k] = std::max(0.0, 1.0 - expert_sample_indices_[k].size() / need);
+  }
+}
+
 void MixtureGBDT::MStepExperts() {
   const label_t* labels = train_data_->metadata().label();
-
-  // Each expert should optimize its OWN prediction toward the label
-  // Gradient for expert k: r_ik * d_L(y_i, f_k(x_i)) / d_f_k(x_i)
-  // This ensures experts specialize on different parts of the data
-
-  // Precompute argmax assignment for hard M-step
   const bool hard_m_step = config_->mixture_hard_m_step;
-  // Member scratch: only the hard M-step reads it, and that branch fully
-  // overwrites every element, so no per-iteration zero-fill is needed.
-  std::vector<int>& best_expert = best_expert_scratch_;
-  if (hard_m_step &&
-      static_cast<data_size_t>(best_expert.size()) != num_data_) {
-    best_expert.resize(num_data_);
-  }
-
-  // Per-expert sample index lists for sparse activation. Stored as a member
-  // (expert_sample_indices_) so the buffer outlives the MStepExperts call —
-  // the pointer passed to SetBaggingData is held by data_partition_ and may
-  // be re-read on the next BeforeTrain() if no fresh SetBaggingData is made.
-  if (static_cast<int>(expert_sample_indices_.size()) != num_experts_) {
-    expert_sample_indices_.assign(num_experts_, std::vector<data_size_t>());
-  }
-  for (int k = 0; k < num_experts_; ++k) {
-    expert_sample_indices_[k].clear();
-  }
-
-  if (hard_m_step) {
-    #pragma omp parallel for num_threads(OMP_NUM_THREADS()) schedule(static)
-    for (data_size_t i = 0; i < num_data_; ++i) {
-      double max_r = -1.0;
-      for (int k = 0; k < num_experts_; ++k) {
-        double r_ik = responsibilities_[i * num_experts_ + k];
-        if (r_ik > max_r) {
-          max_r = r_ik;
-          best_expert[i] = k;
-        }
-      }
-    }
-
-    // Build per-expert sample index lists for sparse histogram construction
-    for (int k = 0; k < num_experts_; ++k) {
-      expert_sample_indices_[k].reserve(num_data_ / num_experts_);
-    }
-    for (data_size_t i = 0; i < num_data_; ++i) {
-      expert_sample_indices_[best_expert[i]].push_back(i);
-    }
-  }
-
   // Gradients are computed lazily, immediately before each expert's
   // TrainOneIter call, into the member scratch buffers gradients_ /
   // hessians_ (N each).
@@ -90,16 +66,10 @@ void MixtureGBDT::MStepExperts() {
     if (objective_function_ != nullptr) {
       objective_function_->GetGradients(expert_k_pred, grads, hesss);
 
-      // Gradient weighting is always soft (r_ik). The hard_m_step flag now
-      // only restricts which samples each expert sees via SetBaggingData
-      // (sparse subset of argmax winners) — see the bagging branch below.
-      // Earlier behavior zeroed gradients for non-winners outright, which
-      // produced expert collapse whenever bagging fell back to the full
-      // dataset (assigned < min_safe): losers got no gradient signal at all
-      // for those samples, so the gate could not learn to route to them.
+      // The assigned rows retain their original posterior weights.
       #pragma omp parallel for num_threads(OMP_NUM_THREADS()) schedule(static)
       for (data_size_t i = 0; i < num_data_; ++i) {
-        double r_ik = responsibilities_[i * num_experts_ + k];
+        const double r_ik = ExpertWeight(i, k);
         grads[i] = static_cast<score_t>(r_ik * grads[i]);
         const double hess_val = r_ik * static_cast<double>(hesss[i]);
         hesss[i] = static_cast<score_t>(std::max(hess_val, kMixtureEpsilon));
@@ -109,7 +79,7 @@ void MixtureGBDT::MStepExperts() {
       #pragma omp parallel for num_threads(OMP_NUM_THREADS()) schedule(static)
       for (data_size_t i = 0; i < num_data_; ++i) {
         double diff = expert_k_pred[i] - labels[i];
-        double r_ik = responsibilities_[i * num_experts_ + k];
+        const double r_ik = ExpertWeight(i, k);
         grads[i] = static_cast<score_t>(r_ik * 2.0 * diff);
         hesss[i] = static_cast<score_t>(
             std::max(r_ik * 2.0, kMixtureEpsilon));
@@ -147,18 +117,9 @@ void MixtureGBDT::MStepExperts() {
     // a stack pointer (the original #10 implementation) left a dangling
     // reference once MStepExperts returned, leading to the segfault in #16.
     //
-    // Sparse activation: restrict to assigned samples only when there's
-    // enough data — SerialTreeLearner can otherwise pick a "best" split with
-    // one side empty, tripping CHECK_GT(*_count, 0) at
-    // serial_tree_learner.cpp:859/869. Falling back to the full dataset
-    // (with zero gradients on non-assigned rows) is the pre-#10 behavior
-    // and is safe for tiny experts.
-    const int min_data = expert_configs_[k]->min_data_in_leaf;
-    const int min_safe = std::max(2 * min_data, 16);
-    const data_size_t assigned =
-        static_cast<data_size_t>(expert_sample_indices_[k].size());
-    if (hard_m_step && assigned >= static_cast<data_size_t>(min_safe)) {
-      experts_[k]->SetBaggingData(expert_sample_indices_[k].data(), assigned);
+    if (hard_m_step && nonwinner_weight_[k] == 0.0) {
+      const auto& rows = expert_sample_indices_[k];
+      experts_[k]->SetBaggingData(rows.data(), static_cast<data_size_t>(rows.size()));
     } else {
       experts_[k]->SetBaggingData(all_data_indices_.data(), num_data_);
     }

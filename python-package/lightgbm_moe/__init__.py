@@ -5,6 +5,7 @@ Based on LightGBM, Light Gradient Boosting Machine.
 Original contributors: https://github.com/lightgbm-org/LightGBM/graphs/contributors.
 """
 
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 # .basic is intentionally loaded as early as possible, to dlopen() lib_lightgbm.{dll,dylib,so}
@@ -38,6 +39,11 @@ except ImportError:
 _version_path = Path(__file__).resolve().parent / "VERSION.txt"
 if _version_path.is_file():
     __version__ = _version_path.read_text(encoding="utf-8").strip()
+else:
+    try:
+        __version__ = version("lightgbm-moe")
+    except PackageNotFoundError:
+        __version__ = "unknown"
 
 __all__ = [
     "Dataset",
@@ -69,3 +75,7 @@ __all__ = [
     "select_num_experts",
     "RegimeEvolutionRecorder",
 ]
+
+
+# Optional integrations are unavailable in a minimal NumPy/SciPy install.
+__all__ = [name for name in __all__ if name in globals()]

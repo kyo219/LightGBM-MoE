@@ -142,7 +142,10 @@ def _es_tail_split(n_rows: int):
 def _train_with_es(params, Xt, yt, num_boost_round):
     """Train with the ES set carved from the tail of the training window."""
     cut = _es_tail_split(len(Xt))
-    train = lgb.Dataset(Xt[:cut], label=yt[:cut])
+    end = cut - CV_GAP
+    if end <= 0 or cut >= len(Xt):
+        raise ValueError("Training window too short for early stopping with a gap")
+    train = lgb.Dataset(Xt[:end], label=yt[:end])
     es_set = lgb.Dataset(Xt[cut:], label=yt[cut:], reference=train)
     return lgb.train(
         params,
@@ -725,9 +728,12 @@ def render_markdown(results: dict, out_path: str, slice_paths: dict):
 def chronological_split(X, y, holdout_frac: float):
     n_hold = int(len(X) * holdout_frac)
     if n_hold < 10:
-        raise SystemExit(f"holdout too small ({n_hold} rows) — reduce --holdout-frac")
+        raise SystemExit(f"holdout too small ({n_hold} rows) — increase --holdout-frac")
     cut = len(X) - n_hold
-    return X[:cut], y[:cut], X[cut:], y[cut:]
+    end = cut - CV_GAP
+    if end <= 0:
+        raise SystemExit("No training rows left after the holdout and gap")
+    return X[:end], y[:end], X[cut:], y[cut:]
 
 
 def best_finite_trial(trial_log: list) -> dict | None:

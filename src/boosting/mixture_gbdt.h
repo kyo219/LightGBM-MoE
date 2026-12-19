@@ -341,10 +341,17 @@ class MixtureGBDT : public GBDTBase {
   std::vector<score_t> gate_grad_scratch_;
   std::vector<score_t> gate_hess_scratch_;
 
-  /*! \brief Per-iteration argmax assignment scratch for the hard M-step.
-   *  Sized lazily; only filled (fully overwritten) when
-   *  mixture_hard_m_step=true. */
-  std::vector<int> best_expert_scratch_;
+  // Ties share a row. Partial initial partitions can have several winners.
+  std::vector<double> max_responsibility_;
+  std::vector<double> nonwinner_weight_;
+  void PrepareExpertRows();
+  double ExpertWeight(data_size_t row, int expert) const {
+    const double r = responsibilities_[static_cast<size_t>(row) * num_experts_ + expert];
+    if (config_->mixture_hard_m_step && r < max_responsibility_[row]) {
+      return r * nonwinner_weight_[expert];
+    }
+    return r;
+  }
 
   // Shared by the training prediction, E-step and gate update.
   std::vector<double> gate_proba_;

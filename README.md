@@ -77,7 +77,7 @@ The standard search varies four of the [12 MoE settings](docs/moe/parameters.md)
 
 Gate probabilities are weights inferred from the input. Training responsibilities also depend on observed labels. Regime IDs can change between fits.
 
-- For time series, order rows chronologically and reserve a final holdout. `select_num_experts` compares single GBDT (K=1) with mixtures (K=2–4) on expanding windows. [Refit](docs/moe/migration.md#python) using the returned `params`. Set `gap` for your forecast horizon.
+- For time series, order rows chronologically and reserve a final holdout. `select_num_experts` compares single GBDT (K=1) with mixtures (K=2–4) on expanding windows under a common leaf cap, including gate trees. `num_boost_round` sets the single-GBDT budget. [Refit](docs/moe/migration.md#python) using the returned `params`. Set `gap` for your forecast horizon.
 - For persistent regimes, compare lagged features with a positive `mixture_smoothing_lambda` and chronological `predict_markov`.
 - Inspect `predict_regime_proba` and expert outputs on held-out rows. Compare with a single LightGBM and an average of independently seeded models.
 
@@ -87,11 +87,11 @@ For boundaries involving two inputs, try `mixture_init="projected_interaction"`.
 
 ## Evaluation and limitations
 
-In a [small comparison with a common leaf budget](docs/moe/ablation.md), single LightGBM achieved 1.018 RMSE on synthetic switching data, compared with 1.622 for the earlier MoE configuration and 0.645 for the current one. On the control, single LightGBM scored 0.527 and MoE scored 0.539. These results depend on the chosen configuration. The [historical wide study](bench_results/wide_v081/) used different total tree budgets and predates the early-stopping fixes.
+In a [comparison under a common leaf cap (Japanese)](docs/moe/release-review.ja.md), Auto-K beat single LightGBM in 25 of 48 synthetic cases, tied in 14 and lost in 9. Median RMSE improvement was 1.67%. Across nine holdouts on three real series, the default K=2 mixture beat single LightGBM six times. It beat a fixed blend of the same experts four times. Check both comparisons to measure the contribution of input-dependent routing.
 
-In a [follow-up study (Japanese)](docs/moe/routing-study.ja.md), changing only the initialization at K=3 reduced RMSE from 1.622 to 0.917. After tuning each method on ten fresh seeds, single LightGBM scored 0.788 and K=2 with `interaction` scored 0.567. Single LightGBM won on all ten seeds without regime switching.
+The [early ablation](docs/moe/ablation.md), [initialization study (Japanese)](docs/moe/routing-study.ja.md) and [historical wide study](bench_results/wide_v081/) used different configurations or budgets.
 
-Training supports single-output regression. Classification and custom objectives are unsupported. Expert Choice and periodic refit are experimental. See the [migration guide](docs/moe/migration.md) for configuration, Auto-K and pruning changes.
+Training supports single-output regression. Classification and custom objectives are unsupported. Periodic refit is experimental. See the [migration guide](docs/moe/migration.md) for configuration, Auto-K and pruning changes.
 
 ## Documentation
 
@@ -99,6 +99,7 @@ Training supports single-output regression. Classification and custom objectives
 |---|---|
 | Key parameters (MoE core, Gate, Smoothing, Prediction APIs) | [docs/moe/parameters.md](docs/moe/parameters.md) |
 | Optuna search templates | [docs/moe/optuna-recipes.md](docs/moe/optuna-recipes.md) |
+| Leaf budgets, routing and rolling holdouts (Japanese) | [docs/moe/release-review.ja.md](docs/moe/release-review.ja.md) |
 | Design review of all 24 previous settings (Japanese) | [docs/moe/design-review.ja.md](docs/moe/design-review.ja.md) |
 | Fixed-blend comparison with `diagnose_moe` | [docs/moe/advanced-collapse.md](docs/moe/advanced-collapse.md) |
 | SHAP analysis for MoE components | [docs/moe/shap.md](docs/moe/shap.md) |

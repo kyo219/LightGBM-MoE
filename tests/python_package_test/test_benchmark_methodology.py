@@ -178,9 +178,19 @@ def test_chronological_split_disjoint_ordered(study):
     y = np.arange(100).astype(float)
     Xs, ys, Xh, yh = study.chronological_split(X, y, 0.2)
     assert len(Xh) == 20
-    assert len(Xs) == 80
+    assert len(Xs) == 80 - study.CV_GAP
     # holdout is strictly the chronological tail
-    assert ys.max() < yh.min()
+    assert yh.min() - ys.max() == study.CV_GAP + 1
+
+
+def test_early_stopping_gap(study, monkeypatch):
+    y = np.arange(100, dtype=float)
+
+    def inspect_split(params, train, valid_sets, **kwargs):
+        assert valid_sets[0].label.min() - train.label.max() == study.CV_GAP + 1
+
+    monkeypatch.setattr(study.lgb, "train", inspect_split)
+    study._train_with_es({}, y[:, None], y, 10)
 
 
 def test_cv_gap_embargo(study):

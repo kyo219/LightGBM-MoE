@@ -41,6 +41,7 @@ See [initialization methods](parameters.md#initialization-methods) and the [four
 
 ## Training
 
+- The default hard M-step counts tied winners together, ignores zero-weight rows when counting support, and [tapers other rows’ contributions](architecture.md#expert-updates) for small groups. Leaf refit uses the same weighting. Retraining can change predictions for rare groups.
 - Use `boosting="mixture"`. Remove `mixture_enable`. This legacy flag is rejected even if false or redundant.
 - Use `regression`, `regression_l1`, `huber`, `fair`, `quantile` or `mape`. Custom gradients, classification, ranking, linked output objectives, `reg_sqrt` and `init_score` are unsupported.
 - Omit `mixture_progressive_mode`, `mixture_seed_iterations`, `mixture_spawn_perturbation`, `mixture_adaptive_lr` and its window and maximum options. All experts now start together and use the configured learning rate.
@@ -55,6 +56,10 @@ See [initialization methods](parameters.md#initialization-methods) and the [four
 Use `examples/benchmark.py` for the two-model comparison. It replaces `benchmark_2.py` and `benchmark_gate.py`. Correlation-based stopping flags and per-expert searches are removed. Shared generators now live in `examples/benchmark_data.py`.
 
 `select_num_experts` now compares ordinary GBDT (K=1) with K=2, 3 and 4 by default. To restrict the search to mixtures, pass `k_range=[2, 3, 4]`. K=1 is only a search result and is invalid as a native `mixture_num_experts` value. Use the returned training parameters. The placeholder `models` list is gone. Model selection uses expanding-window RMSE with a one-row gap by default. Remove `criterion` and `valid_sets`. Pass arguments after `k_range` by keyword. Keep the final evaluation period outside the search. Provide a fresh Dataset or retain its raw rows with `free_raw_data=False`.
+
+`num_boost_round` now sets a single-GBDT leaf budget. With expert leaf limit L (capped by `2**max_depth` for positive depth), gate leaf limit G and R rounds, `leaf_budget = R * L`. K=1 costs L per round. Mixtures cost `K * (L + G)` including K gate trees. Each candidate gets `round_limit = floor(leaf_budget / leaves_per_round)`. Increase R if any candidate cannot fit a complete round. With L=6, G=4 and R=133 the limits are 133, 39, 26 and 19. Actual leaf counts, runtime and memory can differ. Exact ties favor smaller K.
+
+Use `params` and `best_iteration` from the same result. The returned parameters omit early stopping and adjust the temperature endpoint so a shorter fit follows the selected prefix of the original schedule.
 
 ```python
 import lightgbm_moe as lgb

@@ -1466,7 +1466,7 @@ Mixture-of-Experts Parameters
 
    -  restrict split search to rows with maximum responsibility for this expert when enough are available
 
-   -  gradients still use soft weights. Small expert groups fall back to all rows
+   -  assigned rows retain their responsibility weights. Other rows contribute less as the assigned count grows
 
 -  ``mixture_gate_mse_weight`` :raw-html:`<a id="mixture_gate_mse_weight" title="Permalink to this parameter" href="#mixture_gate_mse_weight">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``mixture_gate_mse_weight >= 0.0``
 

@@ -181,7 +181,7 @@ void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
   // Note: We pass nullptr for objective_function because we use custom gradients
   // (responsibility-weighted) in MStepExperts. The main objective is stored in
   // objective_function_ and used to compute gradients on yhat.
-  // Each expert gets a different seed to break symmetry when using uniform initialization.
+  // Offset component seeds for randomized tree settings.
   experts_.clear();
   experts_.reserve(num_experts_);
   expert_configs_.clear();
@@ -305,9 +305,10 @@ bool MixtureGBDT::TrainOneIter(const score_t* gradients, const score_t* hessians
 
   if (past_warmup) {
     EStep();
-
     UpdateExpertVariances();
-
+  }
+  PrepareExpertRows();
+  if (past_warmup) {
     const int interval = config_->mixture_refit_every_n;
     if (interval > 0 && moe_iter > 0 && moe_iter % interval == 0) {
       RefitExpertsAndGate();

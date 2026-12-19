@@ -36,7 +36,7 @@ void MixtureGBDT::RefitExpertsAndGate() {
         int64_t out_len;
         const double* f_or_backbone = experts_[k]->GetTrainingScore(&out_len);
         for (data_size_t i = 0; i < num_data_; ++i) {
-          const double r_ik = responsibilities_[i * num_experts_ + k];
+          const double r_ik = ExpertWeight(i, k);
           const double diff = f_or_backbone[i] - static_cast<double>(labels[i]);
           g[i] = static_cast<score_t>(r_ik * 2.0 * diff);
           h[i] = static_cast<score_t>(std::max(r_ik * 2.0, kMixtureEpsilon));
@@ -53,7 +53,7 @@ void MixtureGBDT::RefitExpertsAndGate() {
       const double* f_or_backbone = experts_[k]->GetTrainingScore(&out_len);
       objective_function_->GetGradients(f_or_backbone, g, h);
       for (data_size_t i = 0; i < num_data_; ++i) {
-        const double r_ik = responsibilities_[i * num_experts_ + k];
+        const double r_ik = ExpertWeight(i, k);
         g[i] = static_cast<score_t>(r_ik * static_cast<double>(g[i]));
         const double hv = r_ik * static_cast<double>(h[i]);
         h[i] = static_cast<score_t>(std::max(hv, kMixtureEpsilon));

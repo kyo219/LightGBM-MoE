@@ -1,0 +1,26 @@
+--- a/src/boosting/mixture/responsibility.cpp
++++ b/src/boosting/mixture/responsibility.cpp
+@@ -158,16 +158,7 @@
+-  for (int k = 0; k < num_experts_; ++k) {
+-    double numerator = 0.0;
+-    double denominator = 0.0;
+-    for (int t = 0; t < num_threads; ++t) {
+-      numerator += expert_variance_thread_scratch_[
+-          static_cast<size_t>(t) * num_experts_ + k];
+-      denominator += expert_variance_thread_scratch_[
+-          one_plane + static_cast<size_t>(t) * num_experts_ + k];
+-    }
+-    if (denominator > kMixtureEpsilon) {
+-      expert_variance_[k] = std::max(
+-          numerator / denominator, kMixtureEpsilon);
+-    }
+-    // else: keep previous estimate; den ~ 0 means no samples are routed to k
+-  }
+-
++  const size_t span = static_cast<size_t>(num_threads) * num_experts_;
++  const auto begin = expert_variance_thread_scratch_.begin();
++  const double mass = std::accumulate(begin + span, begin + 2 * span, 0.0);
++  if (mass > 0) {
++    const double sum = std::accumulate(begin, begin + span, 0.0);
++    std::fill(expert_variance_.begin(), expert_variance_.end(), std::max(sum / mass, kMixtureEpsilon));
++  }

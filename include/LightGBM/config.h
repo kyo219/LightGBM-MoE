@@ -1200,7 +1200,7 @@ struct Config {
   double mixture_gate_lambda_l2 = 1.0;
 
   // desc = restrict split search to rows with maximum responsibility for this expert when enough are available
-  // desc = gradients still use soft weights. Small expert groups fall back to all rows
+  // desc = assigned rows retain their responsibility weights. Other rows contribute less as the assigned count grows
   bool mixture_hard_m_step = true;
 
   // check = >=0.0

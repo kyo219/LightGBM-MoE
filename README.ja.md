@@ -77,7 +77,7 @@ MoE 固有の[12項目](docs/moe/design-review.ja.md)のうち、標準の探索
 
 ゲートの確率は入力から推定した各専門家の重みです。学習時に正解ラベルを使って求める責務とは区別してください。レジーム番号の意味は学習ごとに変わります。
 
-- 時系列は古い順に並べ、最後の期間は最終評価用に残します。`select_num_experts` は単体（K=1）とMoE（K=2〜4）を比較します。[再学習](docs/moe/migration.md#python)には選ばれた `params` を使います。`gap` は予測期間に応じて指定してください。
+- 時系列は古い順に並べ、最後の期間は最終評価用に残します。`select_num_experts` は単体（K=1）とMoE（K=2〜4）をゲートも含む同じ葉数上限で比較します。`num_boost_round` は単体換算のラウンド数です。[再学習](docs/moe/migration.md#python)には選ばれた `params` を使います。`gap` は予測期間に応じて指定してください。
 - 状態が持続する場合は、過去の特徴量を加えたモデルと、`mixture_smoothing_lambda` を正にして `predict_markov` で時系列順に予測するモデルを比較してください。
 - ゲートが入力を使い分けているか、`predict_regime_proba` と各専門家の出力を検証データで確認してください。単体の LightGBM と複数シードの平均も同じデータで比較します。
 
@@ -87,11 +87,11 @@ MoE 固有の[12項目](docs/moe/design-review.ja.md)のうち、標準の探索
 
 ## 評価と制約
 
-[ゲートを含む葉数上限をそろえた小規模比較](docs/moe/ablation.md)では、レジーム切り替えのある合成データで単体 LightGBM の RMSE が 1.018、旧設定の MoE が 1.622、現行設定の MoE が 0.645 でした。切り替えのない対照データでは単体が 0.527、現行 MoE が 0.539 でした。これは特定の設定での結果です。[旧版の大規模な比較](bench_results/wide_v081/)はゲートの木を含めた予算が異なり、早期終了の修正前に計測しています。
+[ゲートを含む葉数上限をそろえた比較](docs/moe/release-review.ja.md)では、合成48条件で Auto-K が単体に25勝14分9敗、RMSE 改善率の中央値は1.67%でした。実データ3系列の計9期間で、既定の K=2 は単体に6勝、同じ専門家を固定比率で混ぜた予測に4勝しました。単体の予測精度と、入力ごとに比率を変える効果を別々に確認してください。
 
-[再検証](docs/moe/routing-study.ja.md)では、同じ K=3 で初期化だけを変えると RMSE は 1.622 から 0.917 に改善しました。別の10シードで各方式を調整した比較では、単体が 0.788、K=2 の `interaction` が 0.567 でした。切り替えのない対照データでは単体が全勝しました。
+[初期の比較](docs/moe/ablation.md)、[初期化の再検証](docs/moe/routing-study.ja.md)、[旧版の大規模比較](bench_results/wide_v081/)は設定や予算が異なります。
 
-単一出力の回帰専用です。カスタム目的関数と分類には対応していません。Expert Choice、定期的な葉の再推定は実験機能です。旧設定、Auto-K、枝刈り API の変更は[移行ガイド](docs/moe/migration.md)にまとめています。
+単一出力の回帰専用です。カスタム目的関数と分類には対応していません。定期的な葉の再推定は実験機能です。旧設定、Auto-K、枝刈り API の変更は[移行ガイド](docs/moe/migration.md)にまとめています。
 
 ## ドキュメント
 
@@ -99,6 +99,7 @@ MoE 固有の[12項目](docs/moe/design-review.ja.md)のうち、標準の探索
 |---|---|
 | 主要パラメータ (MoE core, Gate, Smoothing, Prediction APIs) | [docs/moe/parameters.md](docs/moe/parameters.md) |
 | Optuna 探索テンプレート | [docs/moe/optuna-recipes.md](docs/moe/optuna-recipes.md) |
+| 葉数上限の影響、7つの設計判断、実データの時系列検証 | [docs/moe/release-review.ja.md](docs/moe/release-review.ja.md) |
 | 24項目を目的から見直した結果 | [docs/moe/design-review.ja.md](docs/moe/design-review.ja.md) |
 | 固定比率との比較と `diagnose_moe` | [docs/moe/advanced-collapse.md](docs/moe/advanced-collapse.md) |
 | MoE コンポーネントの SHAP 分析 | [docs/moe/shap.md](docs/moe/shap.md) |

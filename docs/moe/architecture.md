@@ -18,7 +18,7 @@ The first scale uses losses about the weighted label mean. Each subsequent updat
 
 ## Expert updates
 
-Each expert fits one tree to the gradients and Hessians of its own objective, weighted by responsibility. With `mixture_hard_m_step=true` histogram construction uses only rows where that expert has the highest responsibility. An expert assigned fewer than `max(2 * min_data_in_leaf, 16)` rows uses the full weighted sample.
+Each expert fits one tree to the gradients and Hessians of its own objective, weighted by responsibility. With `mixture_hard_m_step=true` a row counts toward every expert tied for maximum responsibility if its sample weight is positive. For each expert let `n` be that count and `m = max(2 * min_data_in_leaf, 16)`. Assigned rows retain their responsibility weights. Multiply the remaining rows’ weights by `max(0, 1 − n/m)`. At or above `m` only assigned rows enter histogram construction. Below `m` all rows enter. This taper applies to both new trees and periodic leaf refits. The splits can still change abruptly at the threshold. With `false` all rows keep their full responsibility weights.
 
 ## Gate updates
 

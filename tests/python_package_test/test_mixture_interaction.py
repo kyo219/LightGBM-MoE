@@ -346,3 +346,38 @@ def test_gmm_refines_overlapping_clusters_with_soft_assignments():
     r = _model(x, x[:, 0], mixture_init="gmm_features").get_responsibilities()
     np.testing.assert_allclose(r.sum(axis=1), 1)
     assert np.any((r[:, 0] > 0.1) & (r[:, 0] < 0.9))
+
+
+@pytest.mark.parametrize("hard", [False, True])
+def test_small_expert_leaf_updates_taper_nonwinner_mass(hard):
+    rng = np.random.default_rng(801)
+    x = rng.normal(size=(5000, 6))
+    y = 3 * np.where(x[:, 0] > 2.36, x[:, 1], -x[:, 1]) + x[:, 2] + rng.normal(scale=0.5, size=len(x))
+    x, y = x[:4000], y[:4000].astype(np.float32)
+    model = _model(
+        x,
+        y,
+        mixture_init="auto",
+        min_data_in_leaf=20,
+        mixture_gate_num_leaves=4,
+        learning_rate=0.15,
+        seed=801,
+        mixture_hard_m_step=hard,
+    )
+    for _ in range(5):
+        model.update()
+    before = model.predict_expert_pred(x)
+    model.update()
+    r = model.get_responsibilities()
+    winners = r == r.max(axis=1, keepdims=True)
+    k = int(np.argmin(winners.sum(axis=0)))
+    n = int(winners[:, k].sum())
+    assert 0 < n < 40
+    w = r[:, k] * np.where(winners[:, k], 1, 1 - n / 40 if hard else 1)
+    delta = model.predict_expert_pred(x)[:, k] - before[:, k]
+    leaves = model.get_expert_booster(k).predict(x, pred_leaf=True)[:, -1]
+    assert leaves.max() > 0
+    for leaf in np.unique(leaves):
+        mask = leaves == leaf
+        expected = 0.15 * np.average((y - before[:, k])[mask], weights=w[mask])
+        np.testing.assert_allclose(delta[mask], expected, atol=1e-6)

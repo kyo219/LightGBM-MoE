@@ -91,11 +91,15 @@ def common_params(seed):
 
 
 def selection(task, seed):
-    """Check model selection on a fresh tail, with the same maximum rounds for each K."""
+    """Check model selection on a fresh tail, with one common leaf cap for every K."""
     x, y, _ = sample(task, seed)
     train = lgb.Dataset(x[:4000], label=y[:4000], free_raw_data=False)
     k, result = lgb.select_num_experts(
-        dict(boosting="mixture", **common_params(seed)), train, num_boost_round=40, nfold=3, verbose=False
+        dict(boosting="mixture", **common_params(seed)),
+        train,
+        num_boost_round=BUDGET // common_params(seed)["num_leaves"],
+        nfold=3,
+        verbose=False,
     )
     for candidate, detail in zip(result["k_values"], result["details"], strict=True):
         model = lgb.train(detail["params"], train, num_boost_round=detail["best_iteration"])
