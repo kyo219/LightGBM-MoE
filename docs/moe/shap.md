@@ -71,8 +71,8 @@ for name, booster in boosters.items():
 The benchmark script generates SHAP beeswarm plots for the optimized MoE model on synthetic data:
 
 ```bash
-python examples/benchmark.py --trials 100
-# Skip: python examples/benchmark.py --trials 100 --no-shap
+python examples/benchmark_legacy.py --trials 100
+# Skip: python examples/benchmark_legacy.py --trials 100 --no-shap
 ```
 
 ![Gate SHAP](../../examples/shap_gate.png)

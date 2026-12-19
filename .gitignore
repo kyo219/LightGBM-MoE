@@ -486,3 +486,6 @@ dmypy.json
 
 # files created by release tasks
 /release-artifacts
+
+# Local regression benchmark runs
+/benchmark-output/

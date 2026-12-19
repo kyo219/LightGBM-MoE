@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 358" role="img">
+<title>MoE RMSE changes against a single GBDT and against a constant blend</title>
+<rect width="940" height="358" fill="#ffffff" rx="8"/>
+<g font-family="Arial, sans-serif" font-size="15" fill="#172b40">
+<text x="22" y="32" font-size="20" font-weight="bold">MoE change in RMSE (%)</text>
+<text x="918" y="31" text-anchor="end">Lower is better · 4,096-leaf cap</text>
+<rect x="14" y="86" width="912" height="34" fill="#f2f6fa"/>
+<text x="22" y="108">Bike rentals</text>
+<text x="22" y="143">Electricity demand</text>
+<rect x="14" y="156" width="912" height="34" fill="#f2f6fa"/>
+<text x="22" y="178">Gas turbine NOx</text>
+<text x="22" y="213">Concrete strength</text>
+<rect x="14" y="226" width="912" height="34" fill="#f2f6fa"/>
+<text x="22" y="248">Airfoil noise</text>
+<text x="22" y="283">Plant output</text>
+<text x="204" y="68" font-weight="bold">vs single GBDT</text>
+<path d="M204.0 83v213" stroke="#d8e2ea"/>
+<text x="204.0" y="315" text-anchor="middle" font-size="13">-10</text>
+<path d="M290.7 83v213" stroke="#53697d"/>
+<text x="290.7" y="315" text-anchor="middle" font-size="13">0</text>
+<path d="M377.3 83v213" stroke="#d8e2ea"/>
+<text x="377.3" y="315" text-anchor="middle" font-size="13">10</text>
+<path d="M464.0 83v213" stroke="#d8e2ea"/>
+<text x="464.0" y="315" text-anchor="middle" font-size="13">20</text>
+<path d="M291.6 103 H315.4" stroke="#a83918" stroke-width="3"/>
+<circle cx="303.9" cy="103" r="5" fill="#a83918"/>
+<text x="524" y="108" fill="#a83918" text-anchor="end">+1.53</text>
+<path d="M295.8 138 H349.5" stroke="#a83918" stroke-width="3"/>
+<circle cx="322.3" cy="138" r="5" fill="#a83918"/>
+<text x="524" y="143" fill="#a83918" text-anchor="end">+3.65</text>
+<path d="M226.3 173 H270.7" stroke="#006c67" stroke-width="3"/>
+<circle cx="247.5" cy="173" r="5" fill="#006c67"/>
+<text x="524" y="178" fill="#006c67" text-anchor="end">-4.98</text>
+<path d="M306.6 208 H448.8" stroke="#a83918" stroke-width="3"/>
+<circle cx="377.3" cy="208" r="5" fill="#a83918"/>
+<text x="524" y="213" fill="#a83918" text-anchor="end">+9.99</text>
+<path d="M223.0 243 H325.7" stroke="#006c67" stroke-width="3"/>
+<circle cx="274.4" cy="243" r="5" fill="#006c67"/>
+<text x="524" y="248" fill="#006c67" text-anchor="end">-1.88</text>
+<path d="M320.6 278 H338.9" stroke="#a83918" stroke-width="3"/>
+<circle cx="329.6" cy="278" r="5" fill="#a83918"/>
+<text x="524" y="283" fill="#a83918" text-anchor="end">+4.50</text>
+<text x="590" y="68" font-weight="bold">vs fixed expert weights</text>
+<path d="M590.0 83v213" stroke="#d8e2ea"/>
+<text x="590.0" y="315" text-anchor="middle" font-size="13">-50</text>
+<path d="M642.0 83v213" stroke="#d8e2ea"/>
+<text x="642.0" y="315" text-anchor="middle" font-size="13">-40</text>
+<path d="M694.0 83v213" stroke="#d8e2ea"/>
+<text x="694.0" y="315" text-anchor="middle" font-size="13">-30</text>
+<path d="M746.0 83v213" stroke="#d8e2ea"/>
+<text x="746.0" y="315" text-anchor="middle" font-size="13">-20</text>
+<path d="M798.0 83v213" stroke="#d8e2ea"/>
+<text x="798.0" y="315" text-anchor="middle" font-size="13">-10</text>
+<path d="M850.0 83v213" stroke="#53697d"/>
+<text x="850.0" y="315" text-anchor="middle" font-size="13">0</text>
+<path d="M707.0 103 H747.2" stroke="#006c67" stroke-width="3"/>
+<circle cx="725.8" cy="103" r="5" fill="#006c67"/>
+<text x="910" y="108" fill="#006c67" text-anchor="end">-23.88</text>
+<path d="M659.0 138 H691.8" stroke="#006c67" stroke-width="3"/>
+<circle cx="675.2" cy="138" r="5" fill="#006c67"/>
+<text x="910" y="143" fill="#006c67" text-anchor="end">-33.62</text>
+<path d="M801.0 173 H843.6" stroke="#006c67" stroke-width="3"/>
+<circle cx="821.6" cy="173" r="5" fill="#006c67"/>
+<text x="910" y="178" fill="#006c67" text-anchor="end">-5.47</text>
+<path d="M736.6 208 H804.2" stroke="#006c67" stroke-width="3"/>
+<circle cx="770.8" cy="208" r="5" fill="#006c67"/>
+<text x="910" y="213" fill="#006c67" text-anchor="end">-15.23</text>
+<path d="M591.0 243 H650.5" stroke="#006c67" stroke-width="3"/>
+<circle cx="619.7" cy="243" r="5" fill="#006c67"/>
+<text x="910" y="248" fill="#006c67" text-anchor="end">-44.29</text>
+<path d="M606.3 278 H626.0" stroke="#006c67" stroke-width="3"/>
+<circle cx="615.5" cy="278" r="5" fill="#006c67"/>
+<text x="910" y="283" fill="#006c67" text-anchor="end">-45.09</text>
+<text x="22" y="343" font-size="13">Lines show the middle 95% of 2,000 paired block resamples. Each panel has its own scale.</text>
+</g></svg>

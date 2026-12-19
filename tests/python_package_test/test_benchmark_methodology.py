@@ -26,7 +26,7 @@ import sys
 import numpy as np
 import pytest
 
-# benchmark.py / comparative_study.py import the full bench stack at module
+# benchmark_legacy.py / comparative_study.py import the full bench stack at module
 # level; these tests only run where that stack is installed (they exercise
 # the benchmark methodology, not the library). Skip cleanly elsewhere —
 # without this guard, test COLLECTION dies with ModuleNotFoundError in the
@@ -213,7 +213,7 @@ def test_categorical_stats_distinguish_boolean_values():
 
 
 def test_benchmark_reserves_tail_for_routing_and_single_model(monkeypatch):
-    import benchmark
+    import benchmark_legacy as benchmark
 
     x, y, r = bm.generate_synthetic_data(n_samples=500)
     train = benchmark.study._train_with_es

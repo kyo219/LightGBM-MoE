@@ -1,7 +1,7 @@
 Examples
 ========
 
-You can learn how to use LightGBM by these examples.
+For LightGBM-MoE, start with the [regression benchmark](../README.md#reproduce-the-comparison). The [protocol](../docs/moe/benchmark-protocol.ja.md) describes the tasks, data splits and scoring. The examples below also cover upstream LightGBM.
 
 Comments in configuration files might be outdated. Actual information about parameters always can be found [here](https://github.com/lightgbm-org/LightGBM/blob/main/docs/Parameters.rst).
 

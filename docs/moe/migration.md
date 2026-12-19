@@ -53,7 +53,7 @@ See [initialization methods](parameters.md#initialization-methods) and the [four
 
 `diagnose_moe` now reports `routing_gain` relative to a constant blend of the same experts. It returns `None` when that baseline has zero error. Expert correlations can also be `None`. See [the diagnostic definitions](advanced-collapse.md).
 
-Use `examples/benchmark.py` for the two-model comparison. It replaces `benchmark_2.py` and `benchmark_gate.py`. Correlation-based stopping flags and per-expert searches are removed. Shared generators now live in `examples/benchmark_data.py`.
+`examples/benchmark.py` runs the [regression benchmark](benchmark-results.ja.md). Run `--download` once, then use `--jobs 4` or select tasks with `--tasks bike turbine`. The former Optuna comparison, its `--trials` and plotting options, and the financial series remain available via `examples/benchmark_legacy.py`. Its generators live in `examples/benchmark_data.py`.
 
 `select_num_experts` now compares ordinary GBDT (K=1) with K=2, 3 and 4 by default. To restrict the search to mixtures, pass `k_range=[2, 3, 4]`. K=1 is only a search result and is invalid as a native `mixture_num_experts` value. Use the returned training parameters. The placeholder `models` list is gone. Model selection uses expanding-window RMSE with a one-row gap by default. Remove `criterion` and `valid_sets`. Pass arguments after `k_range` by keyword. Keep the final evaluation period outside the search. Provide a fresh Dataset or retain its raw rows with `free_raw_data=False`.
 

@@ -1,4 +1,6 @@
-## Benchmark Results
+## Historical benchmark results
+
+For the current regression benchmark see [the six UCI tasks](../docs/moe/benchmark-results.ja.md).
 
 - **Optuna Trials**: 200
 - **CV Splits**: 5

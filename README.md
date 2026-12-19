@@ -11,7 +11,9 @@ LightGBM-MoE
 
 ## Overview
 
-LightGBM-MoE is a fork of [Microsoft LightGBM](https://github.com/microsoft/LightGBM) that implements **Mixture-of-Experts (MoE) / Regime-Switching GBDT** natively in C++:
+LightGBM-MoE is a fork of [Microsoft LightGBM](https://github.com/microsoft/LightGBM) that learns how to weight several regression models for each input. The experts and the gate are gradient-boosted trees implemented in C++. One possible use is estimating emissions when the effect of a sensor reading depends on operating conditions.
+
+**Start with a single LightGBM baseline.** The mixture improved RMSE on two of [six public datasets](#evaluation-and-limitations). Try it when information available at prediction time can identify a change in the relationship between inputs and the target.
 
 ```
 ŷ(x) = Σₖ gₖ(x) · fₖ(x)
@@ -42,6 +44,7 @@ pip install -e .
 ## Quick Start
 
 ```python
+# Set aside validation and final test rows before training.
 import lightgbm_moe as lgb
 
 params = {
@@ -87,9 +90,40 @@ For boundaries involving two inputs, try `mixture_init="projected_interaction"`.
 
 ## Evaluation and limitations
 
-In a [comparison under a common leaf cap (Japanese)](docs/moe/release-review.ja.md), Auto-K beat single LightGBM in 25 of 48 synthetic cases, tied in 14 and lost in 9. Median RMSE improvement was 1.67%. Across nine holdouts on three real series, the default K=2 mixture beat single LightGBM six times. It beat a fixed blend of the same experts four times. Check both comparisons to measure the contribution of input-dependent routing.
+**Single GBDT had lower RMSE on four datasets and the mixture on two.** For gas turbine NOx estimation, the mixture reduced RMSE by 4.98% against a single GBDT and 4.72% against the average of two independently bagged GBDTs. The airfoil estimate was less conclusive. Its resampling interval includes zero.
 
-The [early ablation](docs/moe/ablation.md), [initialization study (Japanese)](docs/moe/routing-study.ja.md) and [historical wide study](bench_results/wide_v081/) used different configurations or budgets.
+| UCI task and test setting | Single | Pair | MoE (K=2) | vs single |
+|---|---:|---:|---:|---:|
+| Bike rentals, 24 hours ahead | 87.18 | 88.35 | 88.51 | +1.53% |
+| Electricity demand, 1 hour ahead | 1,121.16 | 1,086.94 | 1,162.11 | +3.65% |
+| Gas turbine NOx, later years | 9.991 | 9.964 | **9.493** | −4.98% |
+| Concrete strength, unseen recipes | 5.448 | 5.729 | 5.992 | +9.99% |
+| Airfoil noise, unseen tunnel conditions | 2.454 | 2.484 | **2.408** | −1.88% |
+| Power plant output, full load | 3.180 | 3.300 | 3.323 | +4.50% |
+
+Each row reports RMSE pooled over outer test folds. Lower is better. Negative changes indicate improvement. Time-based tasks use later periods for testing. Repeated measurements with the same conditions stay together. Each method searches eight settings at six capacity limits up to 4,096 total leaves, including the gate. Runtime varies.
+
+Input-dependent weights beat a constant blend of the same experts using mean training weights on all six tasks. Across datasets, **median RMSE was 2.59% higher than single GBDT**. In separate synthetic controls, MoE reduced RMSE by 35.33% when inputs revealed a slope reversal and increased it by 0.98% when the switch was hidden.
+
+![RMSE changes against single GBDT and fixed blending, with paired resampling intervals](bench_results/regression_v1/comparison.svg)
+
+With few rounds and a large target mean, the mixture can underfit badly. In a [follow-up experiment](docs/moe/benchmark-results.ja.md#追加検証で見つかった初期値の影響), centering the training labels reduced the power plant error gap at 512 leaves from +337% to +9%. Centering hurt performance on some other tasks.
+
+[Prespecified protocol (Japanese)](docs/moe/benchmark-protocol.ja.md) · [Analysis and limitations (Japanese)](docs/moe/benchmark-results.ja.md) · [Results CSV](bench_results/regression_v1/raw/summary.csv)
+
+### Reproduce the comparison
+
+Run from the root of this checkout. After installation, only the data download needs network access.
+
+```bash
+python -m pip install ./python-package xlrd==2.0.2 openpyxl==3.1.5
+python examples/benchmark.py --download
+python examples/benchmark.py --jobs 4
+```
+
+Add `--tasks turbine` for one task. Results go to `benchmark-output/raw/`. See [migration notes](docs/moe/migration.md#python) for the legacy CLI.
+
+### Supported tasks
 
 Training supports single-output regression. Classification and custom objectives are unsupported. Periodic refit is experimental. See the [migration guide](docs/moe/migration.md) for configuration, Auto-K and pruning changes.
 
