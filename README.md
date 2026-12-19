@@ -71,14 +71,14 @@ expert_preds = model.predict_expert_pred(X_test)    # Expert predictions (N, K)
 
 ## Choosing a model
 
-The standard search varies four of the 24 MoE settings. Defaults are `mixture_num_experts=2`, `mixture_init="auto"`, `mixture_gate_num_leaves=4` and `mixture_gate_mse_weight=0`. The gate inherits the global learning rate by default.
+The standard search varies four of the [12 MoE settings](docs/moe/parameters.md). Defaults are `mixture_num_experts=2`, `mixture_init="auto"`, `mixture_gate_num_leaves=4` and `mixture_gate_mse_weight=0`. The gate inherits the global learning rate by default.
 
 `auto` uses `projected_interaction` for 2–32 numeric features without missing bins and `kmeans_features` otherwise. The upper limit bounds the cost of the pairwise search.
 
 Gate probabilities are weights inferred from the input. Training responsibilities also depend on observed labels. Regime IDs can change between fits.
 
-- For time series, order rows chronologically and reserve a final holdout. `select_num_experts` compares K and round counts on expanding windows. Set `gap` for your forecast horizon.
-- For persistent regimes, try `mixture_r_smoothing="ema"` and `mixture_smoothing_lambda`. EMA smooths training responsibilities.
+- For time series, order rows chronologically and reserve a final holdout. `select_num_experts` compares single GBDT (K=1) with mixtures (K=2–4) on expanding windows. [Refit](docs/moe/migration.md#python) using the returned `params`. Set `gap` for your forecast horizon.
+- For persistent regimes, compare lagged features with a positive `mixture_smoothing_lambda` and chronological `predict_markov`.
 - Inspect `predict_regime_proba` and expert outputs on held-out rows. Compare with a single LightGBM and an average of independently seeded models.
 
 When the effect of one feature changes with another feature, try `mixture_num_experts=2` with `mixture_init="interaction"`. This searches the training data for splits where regression slopes change. Search cost grows quadratically with the number of features.
@@ -99,9 +99,8 @@ Training supports single-output regression. Classification and custom objectives
 |---|---|
 | Key parameters (MoE core, Gate, Smoothing, Prediction APIs) | [docs/moe/parameters.md](docs/moe/parameters.md) |
 | Optuna search templates | [docs/moe/optuna-recipes.md](docs/moe/optuna-recipes.md) |
-| Per-expert hyperparameters & role-based recipe | [docs/moe/per-expert-hp.md](docs/moe/per-expert-hp.md) |
-| Expert Choice routing | [docs/moe/advanced-routing.md](docs/moe/advanced-routing.md) |
-| Expert collapse prevention & `diagnose_moe` | [docs/moe/advanced-collapse.md](docs/moe/advanced-collapse.md) |
+| Design review of all 24 previous settings (Japanese) | [docs/moe/design-review.ja.md](docs/moe/design-review.ja.md) |
+| Fixed-blend comparison with `diagnose_moe` | [docs/moe/advanced-collapse.md](docs/moe/advanced-collapse.md) |
 | SHAP analysis for MoE components | [docs/moe/shap.md](docs/moe/shap.md) |
 | `int8` & `use_quantized_grad` compatibility (8-axis matrix) | [docs/moe/int8-compat.md](docs/moe/int8-compat.md) |
 | Architecture & EM-loop deep dive | [docs/moe/architecture.md](docs/moe/architecture.md) |

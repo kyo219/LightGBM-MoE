@@ -67,7 +67,7 @@ def run(name: str, params: dict, X, y, n_rounds=30) -> Result:
             t0 = time.perf_counter()
             bst = lgb.train(full, ds, num_boost_round=n_rounds)
             t1 = time.perf_counter()
-            pred = bst.predict(X)
+            pred = bst.predict_markov(X) if full.get("mixture_smoothing_lambda") else bst.predict(X)
         rmse = float(np.sqrt(np.mean((pred - y) ** 2)))
         if not np.isfinite(rmse):
             return Result(name, quant, rmse, t1 - t0, "crash", "non-finite RMSE")
@@ -94,48 +94,16 @@ def matrix(X, y) -> list[Result]:
     # MoE base (default config)
     cases.append(("moe/default", {**common_moe}))
 
-    # --- E-step modes ---
-    for mode in ("em", "loss_only", "gate_only"):
-        cases.append((f"moe/e_step={mode}", {**common_moe, "mixture_e_step_mode": mode}))
-
     # --- Hard / soft M-step ---
     for hard in (True, False):
         cases.append((f"moe/hard={hard}", {**common_moe, "mixture_hard_m_step": hard}))
 
-    # --- Gate types ---
-    for gt in ("gbdt", "none"):
-        cases.append((f"moe/gate={gt}", {**common_moe, "mixture_gate_type": gt}))
-
-    # --- Routing modes ---
-    for rm in ("token_choice", "expert_choice"):
-        cases.append((f"moe/route={rm}", {**common_moe, "mixture_routing_mode": rm}))
-
-    # --- Smoothing ---
-    for sm in ("none", "ema", "markov"):
-        extra = {"mixture_r_smoothing": sm}
-        if sm != "none":
-            extra["mixture_smoothing_lambda"] = 0.5
-        cases.append((f"moe/smooth={sm}", {**common_moe, **extra}))
+    cases.append(("moe/markov", {**common_moe, "mixture_smoothing_lambda": 0.5}))
 
     # --- Init methods ---
-    for init in ("uniform", "random", "quantile", "balanced_kmeans", "gmm", "interaction", "projected_interaction"):
+    for init in ("kmeans_features", "gmm_features", "random", "quantile", "balanced_kmeans", "gmm", "interaction", "projected_interaction"):
         cases.append((f"moe/init={init}", {**common_moe, "mixture_init": init}))
 
-    # --- Per-expert structural HP (MoE-PE) ---
-    cases.append(
-        (
-            "moe-pe/per_expert_hp",
-            {
-                **common_moe,
-                "mixture_expert_max_depths": [3, 5, 7],
-                "mixture_expert_num_leaves": [8, 16, 32],
-                "mixture_expert_min_data_in_leaf": [50, 20, 5],
-            },
-        )
-    )
-
-    # --- Regularizations / advanced ---
-    cases.append(("moe/load_balance", {**common_moe, "mixture_load_balance_alpha": 0.5}))
     cases.append(
         (
             "moe/gate_temperature",

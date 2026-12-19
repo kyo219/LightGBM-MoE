@@ -37,40 +37,10 @@ namespace LightGBM {
 
 namespace {
 
-int ExpertCapacity(const Config& config, data_size_t rows) {
-  const double count = static_cast<double>(rows) / config.mixture_num_experts *
-                       config.mixture_expert_capacity_factor;
-  return std::max(1, static_cast<int>(std::min<double>(rows, count)));
-}
-
 void ValidateMixtureConfig(const Config& config) {
-  const auto check_size = [&](const char* name, size_t size) {
-    if (size && size != static_cast<size_t>(config.mixture_num_experts)) {
-      Log::Fatal("%s must have exactly %d values (one per expert)", name, config.mixture_num_experts);
-    }
-  };
-  check_size("mixture_expert_max_depths", config.mixture_expert_max_depths.size());
-  check_size("mixture_expert_num_leaves", config.mixture_expert_num_leaves.size());
-  check_size("mixture_expert_min_data_in_leaf", config.mixture_expert_min_data_in_leaf.size());
-  check_size("mixture_expert_min_gain_to_split", config.mixture_expert_min_gain_to_split.size());
-  check_size("mixture_expert_extra_trees", config.mixture_expert_extra_trees.size());
-
   if (config.mixture_gate_num_leaves > 131072) {
     Log::Fatal("mixture_gate_num_leaves must be at most 131072");
   }
-  for (int leaves : config.mixture_expert_num_leaves) {
-    if (leaves < 2 || leaves > 131072) Log::Fatal("mixture_expert_num_leaves values must be in [2, 131072]");
-  }
-  for (int count : config.mixture_expert_min_data_in_leaf) {
-    if (count < 0) Log::Fatal("mixture_expert_min_data_in_leaf values must be nonnegative");
-  }
-  for (double gain : config.mixture_expert_min_gain_to_split) {
-    if (!std::isfinite(gain) || gain < 0.0) Log::Fatal("mixture_expert_min_gain_to_split values must be finite and nonnegative");
-  }
-  for (int flag : config.mixture_expert_extra_trees) {
-    if (flag != 0 && flag != 1) Log::Fatal("mixture_expert_extra_trees values must be 0 or 1");
-  }
-
   const auto& obj = config.objective;
   if (config.num_class != 1 || config.reg_sqrt ||
       (obj != "regression" && obj != "regression_l1" && obj != "quantile" &&
@@ -80,8 +50,7 @@ void ValidateMixtureConfig(const Config& config) {
                "without reg_sqrt. Got objective='%s'.", obj.c_str());
   }
   if (config.mixture_gate_mse_weight > 0 &&
-      (obj != "regression" || config.mixture_gate_type != "gbdt" ||
-       config.mixture_r_smoothing == "markov" || config.mixture_refit_every_n > 0)) {
+      (obj != "regression" || config.mixture_smoothing_lambda > 0 || config.mixture_refit_every_n > 0)) {
     Log::Fatal("mixture_gate_mse_weight requires regression with a gbdt gate, "
                "without Markov smoothing or leaf refit");
   }
@@ -100,37 +69,8 @@ void ValidateMixtureConfig(const Config& config) {
                    name, value.c_str(), valid_str.c_str());
     };
     check_enum("mixture_init", config.mixture_init,
-               {"auto", "uniform", "interaction", "projected_interaction", "quantile", "random", "balanced_kmeans",
+               {"auto", "interaction", "projected_interaction", "quantile", "random", "balanced_kmeans",
                 "kmeans_features", "gmm", "gmm_features"});
-    check_enum("mixture_gate_type", config.mixture_gate_type,
-               {"gbdt", "none"});
-    check_enum("mixture_r_smoothing", config.mixture_r_smoothing,
-               {"none", "ema", "markov"});
-    check_enum("mixture_e_step_mode", config.mixture_e_step_mode,
-               {"em", "gate_only", "loss_only"});
-    check_enum("mixture_routing_mode", config.mixture_routing_mode,
-               {"token_choice", "expert_choice"});
-  }
-  if ((config.mixture_r_smoothing == "none") != (config.mixture_smoothing_lambda == 0.0)) {
-    Log::Fatal("mixture_smoothing_lambda must be positive with mixture_r_smoothing=ema or markov, and zero with none");
-  }
-  if (config.mixture_routing_mode == "expert_choice") {
-    if (config.mixture_load_balance_alpha != 0.0) {
-      Log::Fatal("mixture_load_balance_alpha requires mixture_routing_mode=token_choice");
-    }
-  } else if (config.mixture_expert_choice_hard || config.mixture_expert_capacity_factor != 1.0) {
-    Log::Fatal("mixture_expert_choice_hard and mixture_expert_capacity_factor require mixture_routing_mode=expert_choice");
-  }
-  if (config.mixture_gate_type == "none") {
-    if (config.mixture_e_step_mode == "gate_only" || config.mixture_r_smoothing == "markov") {
-      Log::Fatal("mixture_e_step_mode=gate_only and mixture_r_smoothing=markov require a trained gate");
-    }
-    const Config defaults;
-    if (config.mixture_gate_num_leaves != defaults.mixture_gate_num_leaves ||
-        config.mixture_gate_learning_rate != defaults.mixture_gate_learning_rate ||
-        config.mixture_gate_lambda_l2 != defaults.mixture_gate_lambda_l2) {
-      Log::Fatal("mixture_gate_num_leaves, mixture_gate_learning_rate and mixture_gate_lambda_l2 require mixture_gate_type=gbdt");
-    }
   }
 }
 
@@ -242,16 +182,6 @@ void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
   // (responsibility-weighted) in MStepExperts. The main objective is stored in
   // objective_function_ and used to compute gradients on yhat.
   // Each expert gets a different seed to break symmetry when using uniform initialization.
-  // Per-expert hyperparameters (max_depth, num_leaves, min_data_in_leaf, min_gain_to_split) can be specified.
-  Log::Debug("MixtureGBDT::Init - creating %d experts", num_experts_);
-
-  // Validate per-expert hyperparameters if provided
-  const bool use_per_expert_max_depth = !config_->mixture_expert_max_depths.empty();
-  const bool use_per_expert_num_leaves = !config_->mixture_expert_num_leaves.empty();
-  const bool use_per_expert_min_data_in_leaf = !config_->mixture_expert_min_data_in_leaf.empty();
-  const bool use_per_expert_min_gain_to_split = !config_->mixture_expert_min_gain_to_split.empty();
-  const bool use_per_expert_extra_trees = !config_->mixture_expert_extra_trees.empty();
-
   experts_.clear();
   experts_.reserve(num_experts_);
   expert_configs_.clear();
@@ -261,23 +191,6 @@ void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
     // Create per-expert config with different seed for symmetry breaking
     expert_configs_.emplace_back(new Config(*expert_config_));
     expert_configs_[k]->seed = config_->seed + k + 1;  // Different seed per expert
-
-    // Apply per-expert hyperparameters if specified
-    if (use_per_expert_max_depth) {
-      expert_configs_[k]->max_depth = config_->mixture_expert_max_depths[k];
-    }
-    if (use_per_expert_num_leaves) {
-      expert_configs_[k]->num_leaves = config_->mixture_expert_num_leaves[k];
-    }
-    if (use_per_expert_min_data_in_leaf) {
-      expert_configs_[k]->min_data_in_leaf = config_->mixture_expert_min_data_in_leaf[k];
-    }
-    if (use_per_expert_min_gain_to_split) {
-      expert_configs_[k]->min_gain_to_split = config_->mixture_expert_min_gain_to_split[k];
-    }
-    if (use_per_expert_extra_trees) {
-      expert_configs_[k]->extra_trees = (config_->mixture_expert_extra_trees[k] != 0);
-    }
 
     experts_.emplace_back(new GBDT());
     Log::Debug("MixtureGBDT::Init - initializing expert %d with seed %d, max_depth=%d, num_leaves=%d, min_data=%d, min_gain=%.4f, extra_trees=%d",
@@ -289,7 +202,7 @@ void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
   }
 
   // Check smoothing modes
-  use_markov_ = (config_->mixture_r_smoothing == "markov");
+  use_markov_ = config_->mixture_smoothing_lambda > 0.0;
 
   // Initialize gate
   Log::Debug("MixtureGBDT::Init - creating gate");
@@ -308,25 +221,6 @@ void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
               config_->mixture_smoothing_lambda);
   }
 
-  // Time-order guard for any mode whose responsibility / gate-proba update
-  // shifts by row index. EMA / Markov smoothing all assume row i
-  // is the temporal successor of row i-1. If the dataset is shuffled (which
-  // is LightGBM's default for non-time-series problems and for any random
-  // CV fold), these shifts blend unrelated samples and silently corrupt
-  // routing. There is no reliable way to detect ordering from the in-memory
-  // dataset, so we surface a loud warning instead.
-  const bool order_dependent_smoothing =
-      use_markov_ ||
-      config_->mixture_r_smoothing == "ema";
-  if (order_dependent_smoothing && config_->mixture_smoothing_lambda > 0.0) {
-    Log::Warning(
-        "MixtureGBDT: r_smoothing='%s' (lambda=%.2f) shifts responsibilities "
-        "by row index — only valid if rows are in true temporal order. "
-        "Random shuffling (default for many CV setups) will silently mix "
-        "unrelated samples. Disable smoothing (lambda=0) for shuffled data.",
-        config_->mixture_r_smoothing.c_str(),
-        config_->mixture_smoothing_lambda);
-  }
   gate_->Init(gate_config_.get(), train_data_, nullptr, {});
   Log::Debug("MixtureGBDT::Init - gate initialized");
 
@@ -336,63 +230,14 @@ void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
   expert_score_ptrs_.assign(num_experts_, nullptr);
   expert_pred_sm_.resize(nk);
   gate_proba_.resize(nk);
-  // Bias-free routing prior used by E-step / ELBO / affinity. Initialized to
-  // uniform 1/K so the very first EStep (if any happens before Forward) sees
-  // a well-defined prior rather than zeros that would produce -inf log priors.
-  gate_proba_no_bias_.assign(nk, 1.0 / num_experts_);
   yhat_.resize(num_data_);
   gradients_.resize(num_data_);
   hessians_.resize(num_data_);
 
-  // Initialize expert bias for loss-free load balancing
-  expert_bias_.resize(num_experts_, 0.0);
+  // A nonzero logit bias is only present in older prediction models.
+  expert_bias_.assign(num_experts_, 0.0);
 
-  // Initialize per-expert noise scale to the marginal residual variance.
-  // Using the empirical variance of y as a proxy for the worst-case scale
-  // ensures the first E-step does not divide by an absurdly small σ_k² for
-  // experts that haven't yet predicted anything (all f_k start at 0).
-  expert_variance_.resize(num_experts_, 1.0);
-  {
-    const label_t* init_labels = train_data_->metadata().label();
-    if (init_labels != nullptr && num_data_ > 0) {
-      const auto* weights = train_data_->metadata().weights();
-      double mean = 0.0, mass = 0.0;
-      for (data_size_t i = 0; i < num_data_; ++i) {
-        const double w = weights ? weights[i] : 1.0;
-        mean += w * init_labels[i];
-        mass += w;
-      }
-      mean /= std::max(mass, kMixtureEpsilon);
-      double var_or_scale = 0.0;
-      for (data_size_t i = 0; i < num_data_; ++i) {
-        const double w = weights ? weights[i] : 1.0;
-        var_or_scale += w * ComputePointwiseLoss(init_labels[i], mean);
-      }
-      var_or_scale /= std::max(mass, kMixtureEpsilon);
-      var_or_scale = std::max(var_or_scale, kMixtureEpsilon);
-      for (int k = 0; k < num_experts_; ++k) {
-        expert_variance_[k] = var_or_scale;
-      }
-      Log::Info("MixtureGBDT: initial per-expert noise scale = %.4g (%s)",
-                var_or_scale,
-                e_step_loss_type_.c_str());
-    }
-  }
-
-  expert_load_.resize(num_experts_);
-
-  // Expert Choice Routing initialization
-  use_expert_choice_ = (config_->mixture_routing_mode == "expert_choice");
-
-  if (use_expert_choice_) {
-    expert_capacity_ = ExpertCapacity(*config_, num_data_);
-    affinity_scores_.resize(nk);
-    expert_selection_mask_.resize(nk);
-
-    Log::Info("MixtureGBDT: Expert Choice Routing enabled "
-              "(capacity=%d, factor=%.2f)",
-              expert_capacity_, config_->mixture_expert_capacity_factor);
-  }
+  expert_variance_.assign(num_experts_, InitialNoiseScale(train_data_));
 
   // Initialize early stopping parameters
   early_stopping_round_ = config_->early_stopping_round;
@@ -400,7 +245,6 @@ void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
   es_first_metric_only_ = config_->first_metric_only;
 
   InitResponsibilities();
-  UpdateExpertLoad();
 
   // Log temperature annealing config
   if (config_->mixture_gate_temperature_init != config_->mixture_gate_temperature_final) {
@@ -409,7 +253,7 @@ void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
   }
 
   Log::Info("MixtureGBDT: Initialization complete (smoothing=%s)",
-            config_->mixture_r_smoothing.c_str());
+            use_markov_ ? "markov" : "none");
 }
 
 double MixtureGBDT::ComputeTemperature(int moe_iter, int total_moe_iters) const {
@@ -462,18 +306,6 @@ bool MixtureGBDT::TrainOneIter(const score_t* gradients, const score_t* hessians
   if (past_warmup) {
     EStep();
 
-    // Apply time-series smoothing if enabled
-    SmoothResponsibilities();
-
-    // Compute the post-smoothing load once. It is both the prior used by the
-    // next E-step's auxiliary penalty and the current load used by bias
-    // balancing; scanning responsibilities separately for each consumer
-    // doubled this O(N*K) pass when smoothing was disabled.
-    UpdateExpertLoad();
-
-    // Update expert bias for loss-free load balancing
-    UpdateExpertBias();
-
     UpdateExpertVariances();
 
     const int interval = config_->mixture_refit_every_n;
@@ -486,25 +318,8 @@ bool MixtureGBDT::TrainOneIter(const score_t* gradients, const score_t* hessians
   // M-step: update experts
   MStepExperts();
 
-  // M-step: update gate (every iteration, including warmup).
-  //
-  // Earlier this skipped the gate during warmup on the theory that fitting
-  // a frozen target (the EM-untouched r_init) would build trees that later
-  // need "unlearning" once the E-step starts mutating r. In practice that
-  // tradeoff was exactly backwards: r_init carries real structure (quantile
-  // / kmeans / gmm partitioning of the data) and the gate sitting at uniform
-  // softmax until iter == warmup_iters meant the first post-warmup E-step
-  // used a *flat* prior π(x), throwing away the regime structure the init
-  // had supplied. By the end of warmup_iters with this fix, the gate's
-  // logits are ≈ log(r_init), so the first real E-step uses a meaningful
-  // prior and the experts (already differentiated by warmup-time r-weighted
-  // gradients) get a coherent routing signal. The "unlearning" cost is
-  // bounded: trees built against r_init are still mostly correct under
-  // small post-warmup updates because EM moves r incrementally from r_init.
-  // (gate_type == "none" still skips entirely; it never trains a GBDT gate.)
-  if (config_->mixture_gate_type == "gbdt") {
-    MStepGate();
-  }
+  // Fit the gate during warmup too, so the first E-step has a learned prior.
+  MStepGate();
 
   // Monitor the post-update model. This diagnostic never triggers a refit.
   Forward();
@@ -564,7 +379,6 @@ void MixtureGBDT::Checkpoint(int slot, bool restore) {
     auto& best = checkpoints_[slot];
     best.iteration = iter_;
     best.temperature = gate_temperature_;
-    best.bias = expert_bias_;
     best.variance = expert_variance_;
     // Append-only training needs just the round and O(K) gate state.
     // Refitting can change leaf values of earlier trees.
@@ -591,7 +405,6 @@ void MixtureGBDT::Checkpoint(int slot, bool restore) {
       iter_ = best.iteration;
     }
     gate_temperature_ = best.temperature;
-    expert_bias_ = std::move(best.bias);
     expert_variance_ = std::move(best.variance);
     Forward();
     for (size_t v = 0; v < valid_datas_.size(); ++v) ForwardValid(static_cast<int>(v));
@@ -812,9 +625,34 @@ void MixtureGBDT::ShuffleModels(int start_iter, int end_iter) {
   Log::Warning("MixtureGBDT::ShuffleModels is not supported");
 }
 
+double MixtureGBDT::InitialNoiseScale(const Dataset* data) const {
+  const auto* labels = data->metadata().label();
+  if (!labels || data->num_data() == 0) return 1.0;
+  const auto* weights = data->metadata().weights();
+  double mean = 0.0, mass = 0.0;
+  for (data_size_t i = 0; i < data->num_data(); ++i) {
+    const double w = weights ? weights[i] : 1.0;
+    mean += w * labels[i];
+    mass += w;
+  }
+  if (mass <= 0.0) Log::Fatal("Mixture training requires positive total row weight");
+  mean /= mass;
+  double scale = 0.0;
+  for (data_size_t i = 0; i < data->num_data(); ++i) {
+    const double w = weights ? weights[i] : 1.0;
+    scale += w * ComputePointwiseLoss(labels[i], mean);
+  }
+  return std::max(scale / mass, kMixtureEpsilon);
+}
+
 void MixtureGBDT::ResetTrainingData(const Dataset* train_data,
                                     const ObjectiveFunction* objective_function,
                                     const std::vector<const Metric*>& training_metrics) {
+  CHECK_NOTNULL(train_data);
+  if (train_data->metadata().init_score()) {
+    Log::Fatal("MixtureGBDT does not support init_score");
+  }
+  const double scale = InitialNoiseScale(train_data);
   train_data_ = train_data;
   objective_function_ = objective_function;
   training_metrics_ = training_metrics;
@@ -832,37 +670,23 @@ void MixtureGBDT::ResetTrainingData(const Dataset* train_data,
   expert_score_ptrs_.assign(num_experts_, nullptr);
   expert_pred_sm_.resize(nk);
   gate_proba_.resize(nk);
-  gate_proba_no_bias_.assign(nk, 1.0 / num_experts_);
   yhat_.resize(num_data_);
   gradients_.resize(num_data_);
   hessians_.resize(num_data_);
 
-  // Reset expert bias for loss-free load balancing
-  std::fill(expert_bias_.begin(), expert_bias_.end(), 0.0);
-
-  // Monotonicity baseline is invalidated when retraining on new data.
-  if (use_expert_choice_) {
-    expert_capacity_ = ExpertCapacity(*config_, num_data_);
-    affinity_scores_.resize(nk);
-    expert_selection_mask_.resize(nk);
-  }
+  expert_variance_.assign(num_experts_, scale);
   forward_fresh_ = false;
 
   InitResponsibilities();
-  UpdateExpertLoad();
 }
 
 void MixtureGBDT::CheckResetConfig(const Config* config) const {
   ValidateMixtureConfig(*config);
-  if (config->mixture_expert_capacity_factor != config_->mixture_expert_capacity_factor ||
-      config->mixture_init != config_->mixture_init || config->objective != config_->objective) {
-    Log::Fatal("Cannot change mixture_init, objective or "
-               "mixture_expert_capacity_factor after initialization. Create a new Booster.");
+  if (config->mixture_init != config_->mixture_init || config->objective != config_->objective) {
+    Log::Fatal("Cannot change mixture_init or objective after initialization. Create a new Booster.");
   }
   if (config->mixture_num_experts != num_experts_ ||
-      config->mixture_gate_type != config_->mixture_gate_type ||
-      config->mixture_routing_mode != config_->mixture_routing_mode ||
-      config->mixture_r_smoothing != config_->mixture_r_smoothing ||
+      (config->mixture_smoothing_lambda > 0.0) != use_markov_ ||
       config->mixture_refit_every_n != config_->mixture_refit_every_n) {
     Log::Fatal("Cannot change the mixture architecture during training");
   }
@@ -873,14 +697,7 @@ void MixtureGBDT::ResetConfig(const Config* config) {
   forward_fresh_ = false;
   config_ = std::unique_ptr<Config>(new Config(*config));
 
-  // Rebuild the derived expert / gate configs with the same transformations
-  // Init applies, instead of handing experts the RAW user config. Passing
-  // `config` straight through re-enabled per-expert bagging (which Init
-  // disables deliberately — bagging_fraction<1 overwrites MStepExperts'
-  // SetBaggingData restriction and reintroduces the degenerate-histogram
-  // crash of issue #16) and wiped the per-expert symmetry-breaking seeds and
-  // per-expert hyperparameter overrides. The gate conversely received the
-  // STALE gate_config_, ignoring whatever the caller just changed.
+  // Keep the same sampling and seed rules as Init.
   expert_config_ = std::unique_ptr<Config>(new Config(*config_));
   expert_config_->bagging_fraction = 1.0;
   expert_config_->bagging_freq = 0;
@@ -889,29 +706,9 @@ void MixtureGBDT::ResetConfig(const Config* config) {
   if (expert_config_->use_quantized_grad) {
     expert_config_->quant_train_renew_leaf = true;
   }
-  const bool per_max_depth = !config_->mixture_expert_max_depths.empty();
-  const bool per_num_leaves = !config_->mixture_expert_num_leaves.empty();
-  const bool per_min_data = !config_->mixture_expert_min_data_in_leaf.empty();
-  const bool per_min_gain = !config_->mixture_expert_min_gain_to_split.empty();
-  const bool per_extra_trees = !config_->mixture_expert_extra_trees.empty();
   for (int k = 0; k < num_experts_; ++k) {
     expert_configs_[k] = std::unique_ptr<Config>(new Config(*expert_config_));
     expert_configs_[k]->seed = config_->seed + k + 1;
-    if (per_max_depth && k < static_cast<int>(config_->mixture_expert_max_depths.size())) {
-      expert_configs_[k]->max_depth = config_->mixture_expert_max_depths[k];
-    }
-    if (per_num_leaves && k < static_cast<int>(config_->mixture_expert_num_leaves.size())) {
-      expert_configs_[k]->num_leaves = config_->mixture_expert_num_leaves[k];
-    }
-    if (per_min_data && k < static_cast<int>(config_->mixture_expert_min_data_in_leaf.size())) {
-      expert_configs_[k]->min_data_in_leaf = config_->mixture_expert_min_data_in_leaf[k];
-    }
-    if (per_min_gain && k < static_cast<int>(config_->mixture_expert_min_gain_to_split.size())) {
-      expert_configs_[k]->min_gain_to_split = config_->mixture_expert_min_gain_to_split[k];
-    }
-    if (per_extra_trees && k < static_cast<int>(config_->mixture_expert_extra_trees.size())) {
-      expert_configs_[k]->extra_trees = (config_->mixture_expert_extra_trees[k] != 0);
-    }
     experts_[k]->ResetConfig(expert_configs_[k].get());
   }
 
@@ -1076,7 +873,7 @@ int MixtureGBDT::NumberOfTotalModel() const {
 
 int MixtureGBDT::NumModelPerIteration() const {
   // One tree per expert per iteration, plus gate trees
-  return num_experts_ + (config_->mixture_gate_type == "none" ? 0 :
+  return num_experts_ + (gate_iters_per_round_ == 0 ? 0 :
                          gate_iters_per_round_ * gate_->NumModelPerIteration());
 }
 

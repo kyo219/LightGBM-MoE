@@ -12,37 +12,23 @@ import lightgbm_moe as lgb
 
 ROUNDS = 32
 BASE = {"num_experts": 2, "init": "interaction", "gate_num_leaves": 4, "gate_learning_rate": 0.2}
-CHOICE = {"routing_mode": "expert_choice"}
 CASES = {
     "num_experts": ({}, 3),
     "init": ({}, "projected_interaction"),
-    "e_step_mode": ({}, "loss_only"),
-    "load_balance_alpha": ({}, 0.5),
-    "r_smoothing": ({"smoothing_lambda": 0.3, "r_smoothing": "markov"}, "ema"),
-    "smoothing_lambda": ({"r_smoothing": "ema", "smoothing_lambda": 0.1}, 0.3),
+    "smoothing_lambda": ({}, 0.3),
     "warmup_iters": ({}, 12),
     "refit_every_n": ({}, 10),
     "gate_num_leaves": ({}, 8),
     "gate_learning_rate": ({}, 0.1),
     "gate_lambda_l2": ({}, 5.0),
-    "expert_max_depths": ({}, [1, 3]),
-    "expert_num_leaves": ({}, [4, 8]),
-    "expert_min_data_in_leaf": ({}, [50, 10]),
-    "expert_min_gain_to_split": ({}, [10.0, 0.0]),
-    "expert_extra_trees": ({}, [1, 0]),
     "hard_m_step": ({}, False),
-    "gate_type": ({}, "none"),
     "gate_mse_weight": ({}, 1.0),
-    "routing_mode": ({}, "expert_choice"),
-    "expert_capacity_factor": (CHOICE, 1.5),
-    "expert_choice_hard": (CHOICE, True),
     "gate_temperature_init": ({}, 2.0),
     "gate_temperature_final": ({}, 0.5),
 }
 EXTRA = [
     ("init", {}, mode)
     for mode in (
-        "uniform",
         "quantile",
         "random",
         "balanced_kmeans",
@@ -51,11 +37,6 @@ EXTRA = [
         "gmm_features",
     )
 ] + [
-    ("r_smoothing", {}, "markov"),
-    ("r_smoothing", {}, "ema"),
-    ("e_step_mode", {}, "gate_only"),
-    ("e_step_mode", CHOICE, "loss_only"),
-    ("e_step_mode", CHOICE, "gate_only"),
     ("warmup_iters", {}, ROUNDS),
     ("gate_mse_weight", {"init": "projected_interaction"}, 1.0),
 ]
@@ -98,7 +79,7 @@ def fit(x, y, seed, options, *, rounds=ROUNDS, weights=None, reset=None):
 def train(x, y, seed, options, *, gap, rounds=ROUNDS):
     cut = int(len(x) * 0.8)
     model = fit(x[: cut - gap], y[: cut - gap], seed, options, rounds=rounds)
-    pred = model.predict_markov(x[cut:]) if options.get("r_smoothing") == "markov" else model.predict(x[cut:])
+    pred = model.predict_markov(x[cut:]) if options.get("smoothing_lambda") else model.predict(x[cut:])
     r = model.get_responsibilities()
     assert np.isfinite(pred).all()
     assert np.isfinite(r).all()
@@ -126,11 +107,7 @@ def study(task, seed):
                 if name == "init":
                     value = "interaction"
             base = {} if context == "defaults" else {**BASE, **parents}
-            if name == "gate_type":
-                base.pop("gate_learning_rate", None)  # Inherit the same rate for the trained gate.
             changed = {**base, name: value}
-            if context == "extra" and name == "r_smoothing":
-                changed["smoothing_lambda"] = 0.3
             a, before, leaves_a, _ = fit(base)
             b, after, leaves_b, error = fit(changed)
             yield (
@@ -173,14 +150,13 @@ def checks():
     x = rng.normal(size=(2000, 6))
     y = 3 * np.sign(x[:, 0] + x[:, 3]) * x[:, 1] + x[:, 2] + rng.normal(scale=0.5, size=len(x))
 
-    for parents, change in [({}, {"init": "uniform"}), (CHOICE, {"expert_capacity_factor": 0.5})]:
-        try:
-            fit(x, y, seed, {**BASE, **parents}, rounds=12, reset=change)
-        except lgb.basic.LightGBMError as exc:
-            if "Cannot change" not in str(exc):
-                raise
-        else:
-            raise AssertionError(f"Unexpected reset accepted for {change}")
+    try:
+        fit(x, y, seed, BASE, rounds=12, reset={"init": "random"})
+    except lgb.basic.LightGBMError as exc:
+        if "Cannot change" not in str(exc):
+            raise
+    else:
+        raise AssertionError("Unexpected initialization reset")
 
     w = np.ones(len(y))
     w[::5] = 0
@@ -190,15 +166,10 @@ def checks():
         a, b = [fit(x, labels, seed, BASE, rounds=rounds, weights=w) for labels in (y, other)]
         print("zero weights", rounds, "max delta", abs(a.predict(x[w > 0]) - b.predict(x[w > 0])).max())
 
-    for scale, hard in [(1, True), (1, False), (100, True), (100, False)]:
-        options = {
-            **BASE,
-            **CHOICE,
-            "expert_choice_hard": hard,
-            "expert_capacity_factor": 2,
-        }
-        r = fit(x, scale * y, seed, options, rounds=6).get_responsibilities()
-        print("scale", scale, "hard", hard, "invalid sums", (abs(r.sum(axis=1) - 1) > 1e-6).sum())
+    for scale in (1, 100):
+        r = fit(x, scale * y, seed, BASE, rounds=6).get_responsibilities()
+        np.testing.assert_allclose(r.sum(axis=1), 1.0)
+        print("scale", scale, "invalid sums", (abs(r.sum(axis=1) - 1) > 1e-6).sum())
 
     for k in (2, 3, 4):
         options = {**BASE, "init": "projected_interaction", "num_experts": k}
@@ -209,9 +180,8 @@ def checks():
     print(next(line for line in lines if line.startswith("mixture_gate_temperature=")))
 
     x, y = data("oblique", 401)
-    for settings in ({}, CHOICE):
-        preds = [train(x, y * scale, 401, {**BASE, **settings}, gap=0)[0] / scale for scale in (1, 100)]
-        print("target scaled x100", settings, "max delta after undoing scale", abs(preds[0] - preds[1]).max())
+    preds = [train(x, y * scale, 401, BASE, gap=0)[0] / scale for scale in (1, 100)]
+    print("target scaled x100 max delta after undoing scale", abs(preds[0] - preds[1]).max())
 
 
 if __name__ == "__main__":

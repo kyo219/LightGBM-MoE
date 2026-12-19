@@ -40,10 +40,9 @@ def fit(data, stop=False, rounds=30, **options):
     )
 
 
-@pytest.mark.parametrize("gate", ["gbdt", "none"])
-def test_training_rmse_matches_prediction(data, gate):
+def test_training_rmse_matches_prediction(data):
     x, y = data
-    model = fit(data, mixture_gate_type=gate)
+    model = fit(data)
     actual = np.sqrt(np.mean((model.predict(x[:400]) - y[:400]) ** 2))
     assert model.best_score["train"]["rmse"] == pytest.approx(actual)
 
@@ -65,15 +64,9 @@ def test_custom_objective_is_rejected(data):
         fit(data, objective=lambda preds, dataset: (np.zeros_like(preds), np.ones_like(preds)))
 
 
-def test_reject_misspelled_gate(data):
-    with pytest.raises((LightGBMError, ValueError), match="mixture_gate_type"):
-        fit(data, mixture_gate_type="gbtd")
-
-
-@pytest.mark.parametrize("gate", ["gbdt", "none"])
-def test_tree_count(data, gate):
-    model = fit(data, rounds=10, mixture_gate_type=gate)
-    assert model.num_model_per_iteration() == (6 if gate == "gbdt" else 3)
+def test_tree_count(data):
+    model = fit(data, rounds=10)
+    assert model.num_model_per_iteration() == 6
     assert model.num_trees() == model.current_iteration() * model.num_model_per_iteration()
 
 
@@ -191,24 +184,25 @@ def test_cli_checkpoint(data, tmp_path, patience):
 
 def test_training_surface_and_legacy_leaf_reuse(data):
     native = {k for k in lgb.basic._ConfigAliases._get_all_param_aliases() if k.startswith("mixture_")}
-    assert len(native) == 24
+    assert len(native) == 12
     retired = (
         "refit_leaves refit_decay_rate refit_l2_reg refit_trigger elbo_drop_threshold elbo_plateau_threshold "
         "elbo_window elbo_min_iter_for_plateau regrow_oldest_trees regrow_per_fire regrow_min_remaining "
         "regrow_mode gate_entropy_lambda diversity_lambda expert_dropout_rate dropout_schedule dropout_rate_min "
         "dropout_rate_max expert_choice_boost balance_factor gate_iters_per_round e_step_alpha estimate_variance "
-        "e_step_loss gate_max_depth expert_choice_score"
+        "e_step_loss gate_max_depth expert_choice_score e_step_mode load_balance_alpha gate_type "
+        "routing_mode expert_choice_hard expert_capacity_factor expert_max_depths expert_num_leaves "
+        "expert_min_data_in_leaf expert_min_gain_to_split expert_extra_trees r_smoothing"
     ).split()
-    assert len(retired) == 26
+    assert len(retired) == 38
     assert native.isdisjoint({"mixture_" + name for name in retired})
     for name in retired:
         key = "mixture_" + name
         with pytest.raises(LightGBMError, match=key):
             fit(data, **{key: 0})
     for key, mode in [
-        ("mixture_gate_type", "leaf_reuse"),
         ("mixture_init", "tree_hierarchical"),
-        ("mixture_r_smoothing", "momentum"),
+        ("mixture_init", "uniform"),
     ]:
         with pytest.raises(LightGBMError, match=key):
             fit(data, **{key: mode})
@@ -216,14 +210,14 @@ def test_training_surface_and_legacy_leaf_reuse(data):
     saved = model.model_to_string()
     assert "mixture_enable=" not in saved
     assert all(f"mixture_{name}=" not in saved for name in retired)
-    legacy = model.model_to_string().replace("mixture_gate_type=gbdt\n", "mixture_gate_type=leaf_reuse\n")
+    legacy = saved.replace("mixture\n", "mixture\nmixture_gate_type=leaf_reuse\n", 1)
     restored = lgb.Booster(model_str=legacy)
     np.testing.assert_allclose(restored.predict(data[0]), model.predict(data[0]))
 
 
 @pytest.mark.parametrize(
     ("key", "value"),
-    [("mixture_init", "uniform"), ("mixture_expert_capacity_factor", 0.5), ("mixture_expert_num_leaves", [3])],
+    [("mixture_init", "random"), ("mixture_gate_num_leaves", 131073)],
 )
 def test_invalid_dynamic_changes_are_rejected(data, key, value):
     x, y = data
@@ -241,33 +235,46 @@ def test_temperature_reaches_configured_endpoint(data):
     assert "mixture_gate_temperature=0.5\n" in m.model_to_string()
 
 
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"mixture_gate_num_leaves": 131073},
-        {"mixture_expert_num_leaves": [1, 2, 3]},
-        {"mixture_expert_extra_trees": [0, 1, 2]},
-        {"mixture_expert_min_data_in_leaf": [1, -1, 2]},
-        {"mixture_expert_min_gain_to_split": [0, -1, 0]},
-        {"mixture_smoothing_lambda": 0.1},
-        {"mixture_r_smoothing": "ema"},
-        {"mixture_r_smoothing": "markov"},
-        {"mixture_gate_type": "none", "mixture_gate_num_leaves": 6},
-        {"mixture_gate_type": "none", "mixture_e_step_mode": "gate_only"},
-        {"mixture_routing_mode": "expert_choice", "mixture_load_balance_alpha": 0.1},
-        {"mixture_expert_choice_hard": True},
-        {"mixture_expert_capacity_factor": 1.5},
-    ],
-)
-def test_inactive_settings_are_rejected(data, options):
-    with pytest.raises(LightGBMError, match="mixture_"):
-        fit(data, **options)
-
-
-@pytest.mark.parametrize("mode", ["em", "gate_only", "loss_only"])
-def test_all_selected_expert_choice_uses_token_scores(data, mode):
+def test_legacy_bias_is_inference_only(data):
+    model = fit(data)
     x, _ = data
-    opts = {"mixture_e_step_mode": mode, "mixture_num_experts": 2}
-    token = fit(data, **opts)
-    choice = fit(data, **opts, mixture_routing_mode="expert_choice", mixture_expert_capacity_factor=2)
-    np.testing.assert_allclose(token.predict(x), choice.predict(x), atol=1e-9)
+    text = model.model_to_string()
+    assert "mixture_expert_bias=0,0,0" in text
+    legacy = text.replace("mixture_expert_bias=0,0,0", "mixture_expert_bias=0,1,0")
+    biased = lgb.Booster(model_str=legacy)
+    p = model.predict_regime_proba(x) * np.exp([0, 1, 0])
+    np.testing.assert_allclose(biased.predict_regime_proba(x), p / p.sum(axis=1, keepdims=True))
+    restored = lgb.Booster(model_str=biased.model_to_string())
+    np.testing.assert_allclose(biased.predict(x), restored.predict(x))
+
+
+def test_quantile_posterior_accounts_for_each_experts_noise_scale(data):
+    x, y = data
+    tau = 0.8
+    model = lgb.Booster(
+        {
+            "boosting": "mixture",
+            "objective": "quantile",
+            "alpha": tau,
+            "mixture_warmup_iters": 1,
+            "mixture_init": "quantile",
+            "num_threads": 1,
+            "verbosity": -1,
+        },
+        lgb.Dataset(x, label=y),
+    )
+
+    def pinball():
+        diff = y[:, None] - model.predict_expert_pred(x)
+        return np.maximum(tau * diff, (tau - 1) * diff)
+
+    model.update()
+    loss = pinball()
+    model.update()
+    weights = model.get_responsibilities()
+    scale = (weights * loss).sum(axis=0) / weights.sum(axis=0)
+    assert not np.isclose(*scale)
+    expected = (model.predict_regime_proba(x) + 1e-12) * np.exp(-pinball() / scale) / scale
+    expected /= expected.sum(axis=1, keepdims=True)
+    model.update()
+    np.testing.assert_allclose(model.get_responsibilities(), expected, rtol=1e-6)

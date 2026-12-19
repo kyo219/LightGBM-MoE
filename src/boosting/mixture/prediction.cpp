@@ -76,13 +76,8 @@ void MixtureGBDT::Softmax(const double* scores, int n, double* probs) const {
   }
 }
 
-// Both score updaters use class-major buffers. Only the E-step needs an
-// additional bias-free prior. Leaf statistics are targets, never predictions.
-void MixtureGBDT::RouteBatch(const double* raw, data_size_t rows,
-                             double* probabilities, double* prior) const {
-  const bool biased = std::any_of(expert_bias_.begin(), expert_bias_.end(),
-                                  [](double b) { return b != 0.0; });
-  const double inv_t = 1.0 / std::max(gate_temperature_, kMixtureEpsilon);
+// Both score updaters use class-major buffers.
+void MixtureGBDT::RouteBatch(const double* raw, data_size_t rows, double* probabilities) const {
   #pragma omp parallel num_threads(OMP_NUM_THREADS())
   {
     std::vector<double> scores(num_experts_);
@@ -93,16 +88,9 @@ void MixtureGBDT::RouteBatch(const double* raw, data_size_t rows,
         scores[k] = raw[static_cast<size_t>(k) * rows + i];
       }
       ComputeGateProbForInference(scores.data(), probabilities + offset);
-      if (prior && biased) {
-        for (double& score : scores) score *= inv_t;
-        Softmax(scores.data(), num_experts_, prior + offset);
-      } else if (prior) {
-        std::copy_n(probabilities + offset, num_experts_, prior + offset);
-      }
     }
   }
   ApplyMarkovSmoothing(rows, probabilities);
-  if (prior) ApplyMarkovSmoothing(rows, prior);
 }
 
 void MixtureGBDT::Forward() {
@@ -121,7 +109,7 @@ void MixtureGBDT::Forward() {
 
   int64_t gate_raw_len;
   const double* gate_raw = gate_->GetTrainingScore(&gate_raw_len);
-  RouteBatch(gate_raw, num_data_, gate_proba_.data(), gate_proba_no_bias_.data());
+  RouteBatch(gate_raw, num_data_, gate_proba_.data());
 
   // Snapshot expert predictions and compute yhat in one pass. Keeping these
   // as separate loops reread the full N x K snapshot immediately after
@@ -157,7 +145,7 @@ void MixtureGBDT::ForwardValid(int valid_idx) {
   int64_t out_len;
   gate_->GetPredictAt(data_idx, gate_raw.data(), &out_len);
 
-  RouteBatch(gate_raw.data(), num_valid, gate_proba.data(), nullptr);
+  RouteBatch(gate_raw.data(), num_valid, gate_proba.data());
 
   // Only one N-sized expert scratch is needed: validation metrics consume
   // yhat, never the full N x K expert matrix. Fetch one expert at a time and

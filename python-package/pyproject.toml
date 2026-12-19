@@ -235,10 +235,6 @@ raises-extend-require-match-for = ["*Exception", "*Error"]
     # (flake8-print) report printing
     "T201"
 ]
-"python-package/lightgbm_moe/pruning.py" = [
-    # (flake8-print) report printing
-    "T201"
-]
 "tests/*" = [
     # (flake8-bugbear) Found useless expression
     "B018",

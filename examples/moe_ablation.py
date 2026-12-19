@@ -12,12 +12,9 @@ VARIANTS = {
     "single": {},
     "ensemble": {},
     "moe": {},
-    "previous_study": {"mixture_init": "uniform", "mixture_num_experts": 3, "mixture_gate_num_leaves": 2},
     "quantile": {"mixture_init": "quantile"},
     "gmm_features": {"mixture_init": "gmm_features"},
     "soft": {"mixture_hard_m_step": False},
-    "balance": {"mixture_load_balance_alpha": 0.1},
-    "expert_choice": {"mixture_routing_mode": "expert_choice"},
     "refit": {"mixture_refit_every_n": 10},
     "predictive": {"mixture_gate_mse_weight": 1.0},
 }

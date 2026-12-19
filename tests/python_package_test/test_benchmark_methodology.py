@@ -39,7 +39,7 @@ pytest.importorskip("scipy")
 _EXAMPLES = os.path.join(os.path.dirname(__file__), "..", "..", "examples")
 sys.path.insert(0, _EXAMPLES)
 
-import benchmark as bm  # noqa: E402
+import benchmark_data as bm  # noqa: E402
 
 _CACHE = os.path.join(_EXAMPLES, "data_cache")
 
@@ -202,17 +202,24 @@ def test_categorical_stats_distinguish_boolean_values():
     assert result["best"]["p_value"] < 0.05
 
 
-@pytest.mark.parametrize("expert_choice", [False, True])
-def test_winning_trial_keeps_native_expert_settings(monkeypatch, expert_choice):
-    import optuna
+def test_benchmark_reserves_tail_for_routing_and_single_model(monkeypatch):
+    import benchmark
 
-    trained = []
-    monkeypatch.setattr(bm, "evaluate_cv", lambda x, y, params, *args, **kwargs: trained.append(params) or 1.0)
-    make_objective = bm.create_objective_moe_expert_choice if expert_choice else bm.create_objective_moe
-    study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=42))
-    study.optimize(make_objective(None, None, bm.BenchmarkConfig(), per_expert=True), n_trials=1)
-    params = study.best_trial.user_attrs["training_params"]
-    assert params == trained[0]
-    assert len(list(bm._expert_settings(params))) == params["mixture_num_experts"]
-    assert (params.get("mixture_routing_mode") == "expert_choice") == expert_choice
-    assert "max_depth_0" not in params
+    x, y, r = bm.generate_synthetic_data(n_samples=500)
+    train = benchmark.study._train_with_es
+    sizes = []
+
+    def checked_train(params, xt, yt, rounds):
+        sizes.append(len(yt))
+        np.testing.assert_array_equal(xt, x[: len(yt)])
+        return train(params, xt, yt, rounds)
+
+    monkeypatch.setattr(benchmark.study, "_train_with_es", checked_train)
+    config = bm.BenchmarkConfig(n_trials=1, n_splits=2, num_boost_round=8)
+    results = benchmark.run_benchmark("test", x, y, r, config)
+    assert max(sizes) == 400 - benchmark.study.CV_GAP
+    assert sizes.count(max(sizes)) == 2
+    d = results["analysis_moe"]
+    np.testing.assert_array_equal(d["regime_true"], r[400:])
+    assert d["moe_rmse"] == pytest.approx(results["MoE"]["rmse"])
+    assert d["routing_delta"] == pytest.approx(d["fixed_rmse"] - d["moe_rmse"])

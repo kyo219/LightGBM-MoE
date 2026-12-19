@@ -197,7 +197,7 @@ class MixtureGBDT : public GBDTBase {
   /*!
    * \brief Predict with previous gate probabilities (for Markov mode time-series inference)
    * \param features Original feature values
-   * \param prev_proba Previous gate probabilities (size K), nullptr for uniform
+   * \param prev_proba Previous raw gate probabilities (size K), nullptr for the first row
    * \param output Output prediction
    */
   void PredictWithPrevProba(const double* features, const double* prev_proba, double* output) const;
@@ -205,7 +205,7 @@ class MixtureGBDT : public GBDTBase {
   /*!
    * \brief Get gate probabilities with previous proba (for Markov mode)
    * \param features Original feature values
-   * \param prev_proba Previous gate probabilities (size K), nullptr for uniform
+   * \param prev_proba Previous raw gate probabilities (size K), nullptr for the first row
    * \param output Output array of size K for probabilities
    */
   void PredictRegimeProbaWithPrevProba(const double* features, const double* prev_proba, double* output) const;
@@ -219,7 +219,6 @@ class MixtureGBDT : public GBDTBase {
   struct BestModel {
     int iteration;
     double temperature;
-    std::vector<double> bias;
     std::vector<double> variance;
     std::vector<GBDT::Forest> forests;
   };
@@ -230,7 +229,7 @@ class MixtureGBDT : public GBDTBase {
   std::string SaveMixtureHeader() const;
 
   /*!
-   * \brief Initialize expert responsibilities (uniform, kmeans, etc.)
+   * \brief Initialize expert responsibilities
    */
   void InitResponsibilities();
 
@@ -256,7 +255,7 @@ class MixtureGBDT : public GBDTBase {
    * \brief Forward pass: compute expert predictions and gate probabilities
    */
   void Forward();
-  void RouteBatch(const double* raw, data_size_t rows, double* probabilities, double* prior) const;
+  void RouteBatch(const double* raw, data_size_t rows, double* probabilities) const;
 
   /*!
    * \brief E-step: update responsibilities based on expert fit and gate probability
@@ -271,6 +270,7 @@ class MixtureGBDT : public GBDTBase {
    * MoE EM (Jordan-Jacobs).
    */
   void UpdateExpertVariances();
+  double InitialNoiseScale(const Dataset* data) const;
 
   /*!
    * \brief Compute training-set marginal log-likelihood (ELBO):
@@ -279,11 +279,6 @@ class MixtureGBDT : public GBDTBase {
    * are estimated.
    */
   double ComputeMarginalLogLikelihood() const;
-
-  /*!
-   * \brief Apply time-series smoothing to responsibilities (EMA or Markov)
-   */
-  void SmoothResponsibilities();
 
   /*!
    * \brief M-step for experts: update with responsibility-weighted gradients
@@ -312,12 +307,7 @@ class MixtureGBDT : public GBDTBase {
    * \brief Apply softmax to gate raw scores using the inference-time pipeline:
    * `softmax((gate_raw + expert_bias_) / gate_temperature_)`.
    *
-   * Forward()/ForwardValid() apply bias and temperature when computing the
-   * routing distribution at training/validation time, so any model trained
-   * with load-balancing bias or
-   * temperature annealing (`mixture_gate_temperature_*`) produces a routing
-   * that depends on those scalars. Predict* paths must apply the same
-   * transformation or test-time routing silently diverges from training.
+   * Only legacy models carry nonzero expert biases.
    */
   void ComputeGateProbForInference(const double* gate_raw, double* gate_prob) const;
 
@@ -371,26 +361,8 @@ class MixtureGBDT : public GBDTBase {
    *  mixture_hard_m_step=true. */
   std::vector<int> best_expert_scratch_;
 
-  /*! \brief (score, index) ranking scratch for expert-choice routing's
-   *  top-C selection. Sized lazily; fully overwritten per expert. */
-  std::vector<std::pair<double, data_size_t>> expert_choice_rank_scratch_;
-
-  /*! \brief Gate probabilities (N x K). For "gbdt" gate type this is
-   *  softmax((z + expert_bias_) / T) — i.e. the bias-included routing used
-   *  for forward yhat, validation metrics, and inference. */
+  // Shared by the training prediction, E-step and gate update.
   std::vector<double> gate_proba_;
-
-  /*! \brief Bias-free gate probabilities (N x K): softmax(z / T) without
-   *  expert_bias_ added. Read by the E-step and likelihood
-   *  calculation so that the load-balancing bias acts only on the
-   *  routing decision (forward pass + inference), not on the probabilistic
-   *  model that defines responsibilities. Without this split, the soft-CE
-   *  target r in MStepGate would be computed from a bias-included prior, so
-   *  the gate would still have to learn to undo the bias each iter — partly
-   *  defeating the DeepSeek "Auxiliary-Loss-Free Load Balancing" design that
-   *  PR #25 aimed to implement on the gradient side.
-   */
-  std::vector<double> gate_proba_no_bias_;
 
   /*! \brief Combined prediction yhat (N) */
   std::vector<double> yhat_;
@@ -456,7 +428,7 @@ class MixtureGBDT : public GBDTBase {
    * Interpretation depends on e_step_loss_type_:
    *   - "l2"      → variance σ_k² (Gaussian likelihood)
    *   - "l1"      → Laplace scale b_k
-   *   - "quantile"→ pseudo-scale carrying the same role as σ_k² (no proper density)
+   *   - "quantile"→ asymmetric Laplace scale (weighted pinball loss)
    *
    * Updated each iter from responsibility-weighted residuals.
    * Initialized to the marginal label
@@ -473,20 +445,8 @@ class MixtureGBDT : public GBDTBase {
   /*! \brief Whether Markov mode is enabled */
   bool use_markov_;
 
-
-  // Loss-free load balancing members
-  /*! \brief Expert bias for load balancing (size K) */
+  // Restore learned logit offsets when scoring legacy models.
   std::vector<double> expert_bias_;
-
-  /*! \brief Expert load from previous iteration (size K), used for auxiliary loss */
-  std::vector<double> expert_load_;
-  std::vector<double> expert_load_thread_scratch_;
-
-  /*! \brief Update expert bias based on recent load */
-  void UpdateExpertBias();
-
-  /*! \brief Update expert load from current responsibilities */
-  void UpdateExpertLoad();
 
   // Sparse activation buffers (#10) — held as members so the pointers passed
   // to GBDT::SetBaggingData remain valid for the entire lifetime of each
@@ -498,29 +458,6 @@ class MixtureGBDT : public GBDTBase {
   std::vector<data_size_t> all_data_indices_;
 
 
-  // Expert Choice Routing members
-  /*! \brief Expert capacity (samples per expert) */
-  int expert_capacity_;
-
-  /*! \brief Whether to use expert choice routing */
-  bool use_expert_choice_;
-
-  /*! \brief Affinity scores for expert choice (N x K, sample-major) */
-  std::vector<double> affinity_scores_;
-
-  /*! \brief Selection mask for expert choice (N x K, sample-major) */
-  std::vector<int> expert_selection_mask_;
-
-  /*!
-   * \brief Each expert selects top-C samples
-   */
-  void SelectTopSamplesPerExpert();
-
-  /*!
-   * \brief Convert selection mask to soft responsibilities
-   */
-  void ConvertSelectionToResponsibilities();
-
   /*!
    * \brief Compute current gate temperature based on MoE iteration progress
    * \param moe_iter Current iteration within MoE phase
@@ -528,19 +465,6 @@ class MixtureGBDT : public GBDTBase {
    * \return Current temperature value
    */
   double ComputeTemperature(int moe_iter, int total_moe_iters) const;
-
-  /*!
-   * \brief If `responsibilities_` is essentially uniform after Init, inject a
-   * deterministic per-(sample, expert) perturbation so EM has something to grip
-   * on. Without this, uniform r is a fixed point of the EM iteration: every
-   * expert sees the same gradient → every expert builds the same tree → r
-   * stays uniform forever. The trap was empirically confirmed in
-   * `examples/em_init_sensitivity.py` (uniform-init final entropy stayed
-   * pinned at log(K)).
-   * No-op when r is already non-uniform — non-uniform inits (gmm, kmeans,
-   * quantile, etc.) reach the early-return without modification.
-   */
-  void BreakUniformSymmetryIfNeeded();
 
   /*!
    * \brief Forward pass for validation data: compute expert predictions and gate probabilities

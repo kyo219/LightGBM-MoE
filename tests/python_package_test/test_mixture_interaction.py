@@ -87,11 +87,12 @@ def test_holdout_routing_adds_value_and_survives_save_load():
     np.testing.assert_allclose(pred, loaded.predict(test))
 
 
-def test_interaction_requires_a_warmup_round():
+@pytest.mark.parametrize("init", ["auto", "interaction", "kmeans_features", "quantile", "random"])
+def test_initial_assignments_require_a_warmup_round(init):
     x = np.random.default_rng(18).normal(size=(200, 2))
     with pytest.raises(lgb.basic.LightGBMError, match="mixture_warmup_iters"):
         lgb.Booster(
-            {"boosting": "mixture", "mixture_init": "interaction", "mixture_warmup_iters": 0, "num_threads": 1},
+            {"boosting": "mixture", "mixture_init": init, "mixture_warmup_iters": 0, "num_threads": 1},
             lgb.Dataset(x, label=x[:, 0]),
         )
 
@@ -114,8 +115,7 @@ def test_projected_split_recovers_oblique_boundary(direction):
 
 @pytest.mark.parametrize("temperature", [1.0, 1.7])
 def test_predictive_gate_newton_step(temperature):
-    # Four repeated inputs. After warmup, the CE-only target equals the
-    # prior. Only the mixture residual can move the gate appreciably.
+    # Four repeated inputs let us check both terms of the gate gradient.
     x = np.tile([[-1.0, -1], [-1, 1], [1, -1], [1, 1]], (100, 1))
     y = 3 * x[:, 0] * x[:, 1]
     weights = np.where(x[:, 0] > 0, 2.0, 1.0)
@@ -124,7 +124,6 @@ def test_predictive_gate_newton_step(temperature):
         y,
         weights=weights,
         mixture_gate_mse_weight=1.0,
-        mixture_e_step_mode="gate_only",
         mixture_warmup_iters=1,
         mixture_gate_temperature_init=temperature,
         mixture_gate_temperature_final=temperature,
@@ -151,9 +150,7 @@ def test_predictive_gate_newton_step(temperature):
     "options",
     [
         {"objective": "regression_l1"},
-        {"mixture_r_smoothing": "markov"},
-        {"mixture_gate_type": "leaf_reuse"},
-        {"mixture_gate_type": "none"},
+        {"mixture_smoothing_lambda": 0.3},
         {"mixture_refit_every_n": 1},
     ],
 )
@@ -215,7 +212,7 @@ def test_projected_split_sparse_with_zero_weight_outliers():
 
 @pytest.mark.parametrize(
     "options",
-    [{}, {"mixture_gate_mse_weight": 1}, {"mixture_refit_every_n": 2}, {"mixture_routing_mode": "expert_choice"}],
+    [{}, {"mixture_gate_mse_weight": 1}, {"mixture_refit_every_n": 2}],
 )
 def test_zero_weight_labels_do_not_change_predictions(options):
     rng = np.random.default_rng(407)
@@ -232,18 +229,11 @@ def test_zero_weight_labels_do_not_change_predictions(options):
     np.testing.assert_allclose(a.predict(x), b.predict(x), atol=1e-10)
 
 
-@pytest.mark.parametrize("hard", [True, False])
-@pytest.mark.parametrize("capacity", [0.5, 2.0])
-def test_extreme_expert_choice_preserves_probability_mass(hard, capacity):
+@pytest.mark.parametrize("scale", [1, 100])
+def test_extreme_residuals_preserve_probability_mass(scale):
     x = np.random.default_rng(407).normal(size=(2000, 6))
-    y = 100 * (3 * np.sign(x[:, 0] + x[:, 3]) * x[:, 1] + x[:, 2])
-    m = _model(
-        x,
-        y,
-        mixture_routing_mode="expert_choice",
-        mixture_expert_choice_hard=hard,
-        mixture_expert_capacity_factor=capacity,
-    )
+    y = scale * (3 * np.sign(x[:, 0] + x[:, 3]) * x[:, 1] + x[:, 2])
+    m = _model(x, y)
     for _ in range(8):
         m.update()
         r = m.get_responsibilities()

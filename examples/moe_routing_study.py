@@ -13,12 +13,12 @@ import lightgbm_moe as lgb
 
 BUDGET = 720
 SEEDS = range(101, 111)
-METHODS = ("single", "ensemble", "uniform", "kmeans_features", "interaction")
+METHODS = ("single", "ensemble", "projected_interaction", "kmeans_features", "interaction")
 
 
 def generate(task, seed):
     if task in ("vix", "gdp", "synthetic"):
-        import benchmark
+        import benchmark_data as benchmark
 
         if task == "synthetic":
             return benchmark.generate_synthetic_data(seed=seed)
@@ -199,10 +199,6 @@ def diagnostic():
         x, y, g = generate("switch", seed)
         for method, k, rounds, ordered in [
             ("single", 1, 90, False),
-            ("uniform", 3, 30, False),
-            ("uniform", 3, 90, False),
-            ("uniform", 2, 45, False),
-            ("uniform", 2, 45, True),
             ("kmeans_features", 2, 45, False),
             ("interaction", 3, 30, False),
             ("interaction", 2, 45, False),

@@ -237,7 +237,6 @@ def build_matrix(cfg: BenchConfig) -> list[tuple[str, str, dict]]:
         "mixture_num_experts": cfg.n_experts,
         "mixture_warmup_iters": 5,
         "mixture_hard_m_step": True,
-        "mixture_gate_type": "gbdt",
     }
 
     # 3. MoE float grad

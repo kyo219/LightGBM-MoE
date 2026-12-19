@@ -68,7 +68,7 @@ def base_params() -> dict:
         "boosting": "mixture",
         "mixture_num_experts": 2,
         # Wrong init: random partition that ignores the actual regime structure.
-        # ``uniform`` would be broken by the symmetry breaker; ``random`` lands
+        # ``random`` lands
         # on a non-uniform but mostly-wrong assignment, which is the harder
         # case the refit fix is meant to address.
         "mixture_init": "random",

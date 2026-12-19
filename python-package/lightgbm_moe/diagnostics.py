@@ -1,5 +1,5 @@
 # coding: utf-8
-"""MoE Regime Diagnostics — label-free diagnostics for mixture-of-experts models."""
+"""Evaluate the contribution of input-dependent routing on held-out data."""
 
 import numpy as np
 
@@ -7,7 +7,10 @@ import numpy as np
 def diagnose_moe(model, X, y, print_report=True):
     """Diagnose whether a trained MoE model is functioning as an effective switching model.
 
-    All metrics are computed without regime ground-truth labels.
+    Use rows outside training and model selection. Keep sequence models in
+    chronological order. The fixed baseline applies the mean gate probabilities
+    on X to every row with the same experts. This isolates row-dependent
+    routing. Compare an independently trained single model separately.
 
     Parameters
     ----------
@@ -28,14 +31,15 @@ def diagnose_moe(model, X, y, print_report=True):
     """
     y = np.asarray(y, dtype=np.float64)
 
-    regime_proba = model.predict_regime_proba(X)
-    expert_preds = model.predict_expert_pred(X)
-    # The MoE combined prediction is exactly sum_k gate_prob_k * expert_pred_k
-    # (MixtureGBDT::Predict); deriving it from the two arrays above avoids a
-    # third full inference pass over the gate + all expert forests.
+    # Sequence prediction also handles unsmoothed models.
+    regime_proba = np.asarray(model.predict_regime_proba_markov(X), dtype=np.float64)
+    expert_preds = np.asarray(model.predict_expert_pred(X), dtype=np.float64)
+    if y.ndim != 1 or not y.size or len(y) != len(expert_preds):
+        raise ValueError("Expected one target per row and at least one row")
+    if not (np.isfinite(y).all() and np.isfinite(expert_preds).all() and np.isfinite(regime_proba).all()):
+        raise ValueError("Targets, expert predictions and gate probabilities must be finite")
     moe_preds = np.einsum("ij,ij->i", regime_proba, expert_preds)
-    # argmax of gate probabilities — identical to predict_regime(X),
-    # without a redundant prediction pass.
+    # Use the same gate as the evaluated prediction, including sequence smoothing.
     regime_pred = np.argmax(regime_proba, axis=1)
     K = regime_proba.shape[1]
 
@@ -83,36 +87,37 @@ def diagnose_moe(model, X, y, print_report=True):
     moe_rmse = float(np.sqrt(np.mean((moe_preds - y) ** 2)))
     expert_rmses = np.sqrt(np.mean(se_all, axis=0)).tolist()
     best_single_rmse = min(expert_rmses)
-    routing_gain = (best_single_rmse - moe_rmse) / (best_single_rmse + eps) * 100
+    weights = regime_proba.mean(axis=0)
+    fixed_rmse = float(np.sqrt(np.mean((expert_preds @ weights - y) ** 2)))
+    uniform_rmse = float(np.sqrt(np.mean((expert_preds.mean(axis=1) - y) ** 2)))
+    routing_delta = fixed_rmse - moe_rmse
+    if np.isclose(moe_rmse, fixed_rmse, rtol=1e-12, atol=0):
+        routing_delta = 0.0
+    routing_gain = 100 * routing_delta / fixed_rmse if fixed_rmse else None
 
-    # =========================================================================
-    # [4] Expert Correlation
-    # =========================================================================
-    if K > 1:
-        corr_matrix = np.corrcoef(expert_preds, rowvar=False)
-        corrs = corr_matrix[np.triu_indices(K, k=1)]
+    # Constant columns have undefined correlation. Correlation and hard
+    # utilization describe the fit but cannot establish the value of routing.
+    varying = np.ptp(expert_preds, axis=0) > 0
+    if varying.sum() >= 2:
+        corr_matrix = np.corrcoef(expert_preds[:, varying], rowvar=False)
+        corrs = corr_matrix[np.triu_indices(len(corr_matrix), k=1)]
         expert_corr_max = float(np.max(corrs))
         expert_corr_min = float(np.min(corrs))
     else:
-        expert_corr_max = expert_corr_min = 0.0
-    expert_collapsed = expert_corr_max > 0.99
-
-    # =========================================================================
-    # [5] Expert Utilization
-    # =========================================================================
-    utilization = (np.bincount(regime_pred, minlength=K) / max(len(regime_pred), 1)).tolist()
+        expert_corr_max = expert_corr_min = None
+    expert_collapsed = bool(np.all(expert_preds == expert_preds[:, :1]))
+    utilization = (np.bincount(regime_pred, minlength=K) / len(y)).tolist()
     utilization_min = min(utilization)
-    any_underutilized = utilization_min < 0.05
-
-    # =========================================================================
-    # [6] Verdict
-    # =========================================================================
-    if expert_collapsed or utilization_min < 0.01 or specialization_rate < 0.3:
-        verdict = "Not Switching (Collapsed)"
-    elif specialization_rate > 0.6 and confidence_ratio > 0.5 and routing_gain > 1.0 and not expert_collapsed:
-        verdict = "Effective Switching"
+    if expert_collapsed or np.all(regime_proba == regime_proba[:1]):
+        routing_delta = 0.0
+        routing_gain = 0.0 if fixed_rmse else None
+        verdict = "Identical expert predictions" if expert_collapsed else "Constant gate"
+    elif routing_delta > 0:
+        verdict = "Routing lowered RMSE"
+    elif routing_delta < 0:
+        verdict = "Routing raised RMSE"
     else:
-        verdict = "Weak Switching"
+        verdict = "No RMSE change"
 
     result = {
         "K": K,
@@ -126,13 +131,16 @@ def diagnose_moe(model, X, y, print_report=True):
         "moe_rmse": moe_rmse,
         "expert_rmses": expert_rmses,
         "best_single_rmse": best_single_rmse,
+        "fixed_rmse": fixed_rmse,
+        "uniform_rmse": uniform_rmse,
+        "routing_delta": routing_delta,
         "routing_gain": routing_gain,
+        "mean_gate_weights": weights.tolist(),
         "expert_corr_max": expert_corr_max,
         "expert_corr_min": expert_corr_min,
         "expert_collapsed": expert_collapsed,
         "utilization": utilization,
         "utilization_min": utilization_min,
-        "any_underutilized": any_underutilized,
         "verdict": verdict,
     }
 
@@ -165,11 +173,18 @@ def _print_report(r):
     print(f"    MoE RMSE           : {r['moe_rmse']:.4f}")
     expert_strs = "  ".join(f"E{k}={r['expert_rmses'][k]:.4f}" for k in range(K))
     print(f"    Expert RMSEs       : {expert_strs}")
-    print(f"    Routing gain       : {r['routing_gain']:+.1f}%")
+    print(f"    Fixed weights RMSE : {r['fixed_rmse']:.4f}")
+    print(f"    Equal weights RMSE : {r['uniform_rmse']:.4f}")
+    print(f"    RMSE reduction     : {r['routing_delta']:+.4f}")
+    if r["routing_gain"] is not None:
+        print(f"    Routing gain       : {r['routing_gain']:+.1f}%")
 
     print()
     print("[4] Expert Correlation")
-    print(f"    Pairwise corr      : {r['expert_corr_max']:.2f} (max)  {r['expert_corr_min']:.2f} (min)")
+    if r["expert_corr_max"] is not None:
+        print(f"    Pairwise corr      : {r['expert_corr_max']:.2f} (max)  {r['expert_corr_min']:.2f} (min)")
+    else:
+        print("    Pairwise correlation undefined")
     print(f"    Collapsed          : {'Yes' if r['expert_collapsed'] else 'No'}")
 
     print()
@@ -178,10 +193,4 @@ def _print_report(r):
     print(f"    {util_strs}")
 
     print()
-    if r["verdict"] == "Effective Switching":
-        print(f"Verdict: {r['verdict']} ✓")
-    elif r["verdict"] == "Not Switching (Collapsed)":
-        print(f"Verdict: {r['verdict']} ✗")
-    else:
-        print(f"Verdict: {r['verdict']} ~")
-    print()
+    print(f"Verdict: {r['verdict']}")

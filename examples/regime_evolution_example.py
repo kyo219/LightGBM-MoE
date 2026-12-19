@@ -73,7 +73,6 @@ def run_timeseries():
         "verbose": -1,
         "mixture_init": "kmeans_features",
         "mixture_warmup_iters": 5,
-        "mixture_r_smoothing": "markov",
         "mixture_smoothing_lambda": 0.3,
         "learning_rate": 0.05,
     }

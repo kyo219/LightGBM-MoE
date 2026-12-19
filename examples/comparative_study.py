@@ -82,7 +82,7 @@ if _PKG_DIR and not os.path.abspath(lgb.__file__).startswith(os.path.abspath(_PK
     raise SystemExit(f"LGBM_MOE_PACKAGE_DIR={_PKG_DIR} requested but lightgbm_moe resolved to {lgb.__file__}")
 
 sys.path.insert(0, os.path.dirname(__file__))
-from benchmark import (  # noqa: E402
+from benchmark_data import (  # noqa: E402
     OPENML_CONTROL_DATASETS,
     BenchmarkConfig,
     generate_fred_gdp_data,

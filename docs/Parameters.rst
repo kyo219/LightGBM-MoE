@@ -1414,13 +1414,11 @@ Mixture-of-Experts Parameters
 
    -  each expert is a separate GBDT that specializes in different regimes
 
--  ``mixture_init`` :raw-html:`<a id="mixture_init" title="Permalink to this parameter" href="#mixture_init">&#x1F517;&#xFE0E;</a>`, default = ``auto``, type = enum, options: ``auto``, ``uniform``, ``interaction``, ``projected_interaction``, ``quantile``, ``random``, ``balanced_kmeans``, ``kmeans_features``, ``gmm``, ``gmm_features``
+-  ``mixture_init`` :raw-html:`<a id="mixture_init" title="Permalink to this parameter" href="#mixture_init">&#x1F517;&#xFE0E;</a>`, default = ``auto``, type = enum, options: ``auto``, ``interaction``, ``projected_interaction``, ``quantile``, ``random``, ``balanced_kmeans``, ``kmeans_features``, ``gmm``, ``gmm_features``
 
    -  initialization method for expert responsibilities
 
    -  ``auto``: use projected_interaction with 2 to 32 numeric features without missing bins, otherwise kmeans_features
-
-   -  ``uniform``: equal responsibility perturbed by row index
 
    -  ``interaction``: find numeric thresholds where the fitted slope of another binned feature changes (quadratic in feature count)
 
@@ -1438,57 +1436,19 @@ Mixture-of-Experts Parameters
 
    -  ``gmm_features``: GMM on binned features only (recommended when the regime is a function of X)
 
--  ``mixture_e_step_mode`` :raw-html:`<a id="mixture_e_step_mode" title="Permalink to this parameter" href="#mixture_e_step_mode">&#x1F517;&#xFE0E;</a>`, default = ``em``, type = enum, options: ``em``, ``loss_only``, ``gate_only``
-
-   -  score for both token_choice and expert_choice. Noise scales are estimated per expert from weighted residuals
-
-   -  ``em``: use both gate probability and expert loss (standard EM)
-
-   -  ``loss_only``: use only expert loss, ignore gate probability (simpler, more intuitive)
-
-   -  ``gate_only``: use only gate probability, ignore expert loss (diagnostic)
-
--  ``mixture_load_balance_alpha`` :raw-html:`<a id="mixture_load_balance_alpha" title="Permalink to this parameter" href="#mixture_load_balance_alpha">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_load_balance_alpha <= 10.0``
-
-   -  coefficient for auxiliary load balancing in E-step
-
-   -  adds penalty term to prevent expert collapse while maintaining EM structure
-
-   -  token_choice only. Subtracts load_balance_alpha * log(load_k * K) from each score
-
-   -  higher values enforce stronger load balancing
-
-   -  0.0 means no load balancing (default, may cause Expert Collapse)
-
-   -  recommended range: 0.1-1.0 for Token Choice routing
-
--  ``mixture_r_smoothing`` :raw-html:`<a id="mixture_r_smoothing" title="Permalink to this parameter" href="#mixture_r_smoothing">&#x1F517;&#xFE0E;</a>`, default = ``none``, type = enum, options: ``none``, ``ema``, ``markov``
-
-   -  time-series smoothing method for responsibilities
-
-   -  ``none``: no smoothing
-
-   -  ``ema``: exponential moving average (assumes row order is time order)
-
-   -  ``markov``: use previous gate probabilities for blending
-
 -  ``mixture_smoothing_lambda`` :raw-html:`<a id="mixture_smoothing_lambda" title="Permalink to this parameter" href="#mixture_smoothing_lambda">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_smoothing_lambda <= 1.0``
 
-   -  smoothing coefficient for responsibility/gate smoothing (used by EMA, Markov modes)
+   -  blend current and previous raw gate probabilities on rows in chronological order
 
-   -  r[i] = (1-lambda)*r[i] + lambda*r[i-1]
+   -  0 disables smoothing. Positive values require sequence prediction with predict_markov
 
-   -  use zero with none and a positive value with ema or markov
-
--  ``mixture_warmup_iters`` :raw-html:`<a id="mixture_warmup_iters" title="Permalink to this parameter" href="#mixture_warmup_iters">&#x1F517;&#xFE0E;</a>`, default = ``5``, type = int, constraints: ``mixture_warmup_iters >= 0``
+-  ``mixture_warmup_iters`` :raw-html:`<a id="mixture_warmup_iters" title="Permalink to this parameter" href="#mixture_warmup_iters">&#x1F517;&#xFE0E;</a>`, default = ``5``, type = int, constraints: ``mixture_warmup_iters >= 1``
 
    -  number of warmup iterations before E-step begins
 
    -  during warmup, experts train with initial responsibilities
 
    -  this allows experts to differentiate before competitive EM begins
-
-   -  0 means no warmup (may cause expert collapse)
 
 -  ``mixture_refit_every_n`` :raw-html:`<a id="mixture_refit_every_n" title="Permalink to this parameter" href="#mixture_refit_every_n">&#x1F517;&#xFE0E;</a>`, default = ``0``, type = int, constraints: ``mixture_refit_every_n >= 0``
 
@@ -1508,99 +1468,17 @@ Mixture-of-Experts Parameters
 
    -  L2 regularization for gate GBDT
 
--  ``mixture_expert_max_depths`` :raw-html:`<a id="mixture_expert_max_depths" title="Permalink to this parameter" href="#mixture_expert_max_depths">&#x1F517;&#xFE0E;</a>`, default = ``""``, type = int
-
-   -  per-expert max_depth values (comma-separated list)
-
-   -  if empty, all experts use the global max_depth setting
-
-   -  if provided, must have exactly mixture_num_experts values
-
-   -  example: "3,5,7" for 3 experts with different depths
-
--  ``mixture_expert_num_leaves`` :raw-html:`<a id="mixture_expert_num_leaves" title="Permalink to this parameter" href="#mixture_expert_num_leaves">&#x1F517;&#xFE0E;</a>`, default = ``""``, type = int
-
-   -  per-expert num_leaves values (comma-separated list)
-
-   -  if empty, all experts use the global num_leaves setting
-
-   -  if provided, must have exactly mixture_num_experts values
-
--  ``mixture_expert_min_data_in_leaf`` :raw-html:`<a id="mixture_expert_min_data_in_leaf" title="Permalink to this parameter" href="#mixture_expert_min_data_in_leaf">&#x1F517;&#xFE0E;</a>`, default = ``""``, type = int
-
-   -  per-expert min_data_in_leaf values (comma-separated list)
-
-   -  if empty, all experts use the global min_data_in_leaf setting
-
-   -  if provided, must have exactly mixture_num_experts values
-
-   -  example: "20,5,1" for coarse-to-fine experts
-
--  ``mixture_expert_min_gain_to_split`` :raw-html:`<a id="mixture_expert_min_gain_to_split" title="Permalink to this parameter" href="#mixture_expert_min_gain_to_split">&#x1F517;&#xFE0E;</a>`, default = ``""``, type = double
-
-   -  per-expert min_gain_to_split values (comma-separated list)
-
-   -  if empty, all experts use the global min_gain_to_split setting
-
-   -  if provided, must have exactly mixture_num_experts values
-
-   -  example: "0.1,0.01,0.0" for conservative-to-aggressive experts
-
--  ``mixture_expert_extra_trees`` :raw-html:`<a id="mixture_expert_extra_trees" title="Permalink to this parameter" href="#mixture_expert_extra_trees">&#x1F517;&#xFE0E;</a>`, default = ``""``, type = int
-
-   -  per-expert extra_trees setting (comma-separated list of 0 or 1)
-
-   -  if empty, all experts use the global extra_trees setting
-
-   -  if provided, must have exactly mixture_num_experts values
-
-   -  example: "0,1,0,1" to enable extra_trees for experts 1 and 3 only
-
-   -  useful for mixing precise trees with randomized trees
-
 -  ``mixture_hard_m_step`` :raw-html:`<a id="mixture_hard_m_step" title="Permalink to this parameter" href="#mixture_hard_m_step">&#x1F517;&#xFE0E;</a>`, default = ``true``, type = bool
 
    -  restrict split search to rows with maximum responsibility for this expert when enough are available
 
    -  gradients still use soft weights. Small expert groups fall back to all rows
 
--  ``mixture_gate_type`` :raw-html:`<a id="mixture_gate_type" title="Permalink to this parameter" href="#mixture_gate_type">&#x1F517;&#xFE0E;</a>`, default = ``gbdt``, type = enum, options: ``gbdt``, ``none``
-
-   -  gate model type for Mixture-of-Experts routing
-
-   -  ``gbdt``: full multiclass GBDT gate, trained every iteration (default)
-
-   -  ``none``: experimental baseline with input-independent routing and loss-only E-step
-
 -  ``mixture_gate_mse_weight`` :raw-html:`<a id="mixture_gate_mse_weight" title="Permalink to this parameter" href="#mixture_gate_mse_weight">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``mixture_gate_mse_weight >= 0.0``
 
    -  weight of the normalized squared mixture prediction error added to gate cross-entropy after warmup
 
-   -  zero preserves the original gate. Positive values require L2 regression, a GBDT gate and no Markov smoothing or leaf refit
-
--  ``mixture_routing_mode`` :raw-html:`<a id="mixture_routing_mode" title="Permalink to this parameter" href="#mixture_routing_mode">&#x1F517;&#xFE0E;</a>`, default = ``token_choice``, type = enum, options: ``token_choice``, ``expert_choice``
-
-   -  routing strategy for Mixture-of-Experts
-
-   -  ``token_choice``: each sample selects experts (default, standard EM-based)
-
-   -  ``expert_choice``: each expert selects samples (better load balance, but experimental)
-
--  ``mixture_expert_capacity_factor`` :raw-html:`<a id="mixture_expert_capacity_factor" title="Permalink to this parameter" href="#mixture_expert_capacity_factor">&#x1F517;&#xFE0E;</a>`, default = ``1.0``, type = double, constraints: ``0.0 < mixture_expert_capacity_factor <= 3.0``
-
-   -  capacity multiplier for expert_choice routing
-
-   -  each expert ranks positive-weight rows and selects up to (N/K) * capacity_factor samples
-
-   -  1.0 gives equal selection capacity. Selection may overlap at any capacity
-
--  ``mixture_expert_choice_hard`` :raw-html:`<a id="mixture_expert_choice_hard" title="Permalink to this parameter" href="#mixture_expert_choice_hard">&#x1F517;&#xFE0E;</a>`, default = ``false``, type = bool
-
-   -  use hard routing (non-selected samples get zero weight)
-
-   -  when true, only selected experts receive responsibility for a covered row
-
-   -  uncovered rows use the unconstrained affinity distribution
+   -  zero preserves the original gate. Positive values require L2 regression without gate smoothing or leaf refit
 
 -  ``mixture_gate_temperature_init`` :raw-html:`<a id="mixture_gate_temperature_init" title="Permalink to this parameter" href="#mixture_gate_temperature_init">&#x1F517;&#xFE0E;</a>`, default = ``1.0``, type = double, constraints: ``mixture_gate_temperature_init > 0.0``
 

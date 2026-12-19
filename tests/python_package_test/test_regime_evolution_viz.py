@@ -186,16 +186,15 @@ class TestDerivedMetrics:
 class TestModeResolution:
     def test_explicit_mode_overrides_auto(self):
         rec = RegimeEvolutionRecorder(mode="tabular")
-        assert rec._resolve_mode({"mixture_r_smoothing": "markov"}) == "tabular"
+        assert rec._resolve_mode({"mixture_smoothing_lambda": 0.3}) == "tabular"
 
     def test_auto_picks_timeseries_for_markov(self):
         rec = RegimeEvolutionRecorder(mode="auto")
-        assert rec._resolve_mode({"mixture_r_smoothing": "markov"}) == "timeseries"
-        assert rec._resolve_mode({"mixture_r_smoothing": "ema"}) == "timeseries"
+        assert rec._resolve_mode({"mixture_smoothing_lambda": 0.3}) == "timeseries"
 
     def test_auto_picks_tabular_otherwise(self):
         rec = RegimeEvolutionRecorder(mode="auto")
-        assert rec._resolve_mode({"mixture_r_smoothing": "none"}) == "tabular"
+        assert rec._resolve_mode({"mixture_smoothing_lambda": 0.0}) == "tabular"
         assert rec._resolve_mode({}) == "tabular"
 
     def test_time_axis_array_pushes_to_timeseries(self):
@@ -223,7 +222,7 @@ def trained_recorder():
         X,
         y,
         rec,
-        params={"mixture_r_smoothing": "markov", "mixture_smoothing_lambda": 0.3},
+        params={"mixture_smoothing_lambda": 0.3},
         num_boost_round=20,
     )
     return rec, y

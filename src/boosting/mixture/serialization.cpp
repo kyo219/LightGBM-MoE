@@ -36,13 +36,12 @@ std::string MixtureGBDT::SaveMixtureHeader() const {
   // Mixture header
   ss << "mixture\n";
   ss << "mixture_num_experts=" << num_experts_ << "\n";
-  ss << "mixture_gate_type=" << config_->mixture_gate_type << "\n";
+  if (gate_iters_per_round_ == 0) ss << "mixture_gate_type=none\n";
   // Preserve tree offsets when resaving a legacy model with multiple gate steps.
   if (gate_iters_per_round_ > 1) {
     ss << "mixture_gate_iters_per_round=" << gate_iters_per_round_ << "\n";
   }
-  ss << "mixture_e_step_mode=" << config_->mixture_e_step_mode << "\n";
-  ss << "mixture_r_smoothing=" << config_->mixture_r_smoothing << "\n";
+  if (use_markov_) ss << "mixture_r_smoothing=markov\n";
   ss << "mixture_smoothing_lambda=" << config_->mixture_smoothing_lambda << "\n";
 
   // Runtime-trained scalars used by the inference-time gate softmax. Without
@@ -345,35 +344,15 @@ bool MixtureGBDT::LoadModelFromString(const char* buffer, size_t len) {
   config_ = std::unique_ptr<Config>(new Config());
   config_->mixture_num_experts = num_experts_;
 
-  // Restore training-time mixture parameters into the freshly-default config.
-  // Without this block, every save/load round-trip silently snapped these
-  // back to defaults — and `lgb.train` performs that round-trip *internally*
-  // at the end of training (engine.py: `booster.model_from_string(model_to_string())`),
-  // so even users who never explicitly save/load were affected.
-  //
-  // The most user-visible symptom was Markov inference: training with
-  // `mixture_r_smoothing=markov` set `use_markov_=true` during fitting, but
-  // after the post-train round-trip the loaded booster had `use_markov_=false`
-  // and `mixture_smoothing_lambda=0`. `predict_markov()` then silently no-ops
-  // (line 3341 / 3376 guards on `use_markov_`), and Python's
-  // `predict_regime_proba_markov` no-ops too because it reads `lambda=0` /
-  // `smoothing="none"` out of the loaded params dict. Test-set predictions
-  // diverged from validation behaviour without any error or warning.
-  if (params.count("mixture_r_smoothing")) {
-    config_->mixture_r_smoothing = params["mixture_r_smoothing"];
-  }
+  // Older EMA models carry a nonzero coefficient for training only.
+  use_markov_ = params.count("mixture_r_smoothing") && params.at("mixture_r_smoothing") == "markov";
   if (params.count("mixture_smoothing_lambda")) {
     try {
       config_->mixture_smoothing_lambda =
           std::stod(params["mixture_smoothing_lambda"]);
     } catch (...) { /* keep default */ }
   }
-  if (params.count("mixture_e_step_mode")) {
-    config_->mixture_e_step_mode = params["mixture_e_step_mode"];
-  }
-  // Re-derive smoothing-mode flags from the restored config (mirrors Init()
-  // line ~266). These flags are not serialized themselves; they are computed.
-  use_markov_ = (config_->mixture_r_smoothing == "markov");
+  if (!use_markov_) config_->mixture_smoothing_lambda = 0;
 
   // Initialize experts
   experts_.clear();
@@ -393,9 +372,7 @@ bool MixtureGBDT::LoadModelFromString(const char* buffer, size_t len) {
     return false;
   }
 
-  config_->mixture_gate_type = params.count("mixture_gate_type")
-      ? params["mixture_gate_type"]
-      : (gate_->NumberOfTotalModel() == 0 ? "none" : "gbdt");
+  if (gate_->NumberOfTotalModel() == 0) gate_iters_per_round_ = 0;
 
   // Set feature info from first expert
   if (!experts_.empty()) {

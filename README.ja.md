@@ -71,14 +71,14 @@ expert_preds = model.predict_expert_pred(X_test)    # 各 expert の予測 (N, K
 
 ## 使い方の目安
 
-MoE 固有の[24項目](docs/moe/parameter-review.ja.md)のうち、標準の探索対象は `mixture_num_experts`、`mixture_init`、`mixture_gate_num_leaves`、`mixture_gate_mse_weight` の4つです。初期値は順に 2、`auto`、4、0 です。ゲートは既定で全体の学習率を引き継ぎます。
+MoE 固有の[12項目](docs/moe/design-review.ja.md)のうち、標準の探索対象は `mixture_num_experts`、`mixture_init`、`mixture_gate_num_leaves`、`mixture_gate_mse_weight` の4つです。初期値は順に 2、`auto`、4、0 です。ゲートは既定で全体の学習率を引き継ぎます。
 
 `auto` は欠損用ビンのない数値特徴量が2〜32列なら `projected_interaction`、それ以外は `kmeans_features` を使います。32列は計算量を抑えるための目安です。
 
 ゲートの確率は入力から推定した各専門家の重みです。学習時に正解ラベルを使って求める責務とは区別してください。レジーム番号の意味は学習ごとに変わります。
 
-- 時系列は古い順に並べ、最後の期間は最終評価用に残します。`select_num_experts` は訓練期間を順に伸ばす交差検証で K とラウンド数を選びます。`gap` は予測期間に応じて指定してください。
-- 時間的な連続性を仮定する場合は `mixture_r_smoothing="ema"` と `mixture_smoothing_lambda` を検討します。EMA は学習時の責務に作用します。
+- 時系列は古い順に並べ、最後の期間は最終評価用に残します。`select_num_experts` は単体（K=1）とMoE（K=2〜4）を比較します。[再学習](docs/moe/migration.md#python)には選ばれた `params` を使います。`gap` は予測期間に応じて指定してください。
+- 状態が持続する場合は、過去の特徴量を加えたモデルと、`mixture_smoothing_lambda` を正にして `predict_markov` で時系列順に予測するモデルを比較してください。
 - ゲートが入力を使い分けているか、`predict_regime_proba` と各専門家の出力を検証データで確認してください。単体の LightGBM と複数シードの平均も同じデータで比較します。
 
 ある特徴量の効き方が別の特徴量の値によって変わる場合は、`mixture_num_experts=2` と `mixture_init="interaction"` を試せます。訓練データで回帰の傾きが変わる境界を探します。探索コストは特徴量数の二乗に比例します。
@@ -99,9 +99,8 @@ MoE 固有の[24項目](docs/moe/parameter-review.ja.md)のうち、標準の探
 |---|---|
 | 主要パラメータ (MoE core, Gate, Smoothing, Prediction APIs) | [docs/moe/parameters.md](docs/moe/parameters.md) |
 | Optuna 探索テンプレート | [docs/moe/optuna-recipes.md](docs/moe/optuna-recipes.md) |
-| Per-expert ハイパーパラメータと role-based レシピ | [docs/moe/per-expert-hp.md](docs/moe/per-expert-hp.md) |
-| Expert Choice routing | [docs/moe/advanced-routing.md](docs/moe/advanced-routing.md) |
-| Expert collapse 防止 と `diagnose_moe` | [docs/moe/advanced-collapse.md](docs/moe/advanced-collapse.md) |
+| 24項目を目的から見直した結果 | [docs/moe/design-review.ja.md](docs/moe/design-review.ja.md) |
+| 固定比率との比較と `diagnose_moe` | [docs/moe/advanced-collapse.md](docs/moe/advanced-collapse.md) |
 | MoE コンポーネントの SHAP 分析 | [docs/moe/shap.md](docs/moe/shap.md) |
 | `int8` と `use_quantized_grad` 互換性 (8 軸マトリクス) | [docs/moe/int8-compat.md](docs/moe/int8-compat.md) |
 | アーキテクチャと EM ループ詳細 | [docs/moe/architecture.md](docs/moe/architecture.md) |

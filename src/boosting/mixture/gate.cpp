@@ -19,19 +19,7 @@ namespace LightGBM {
 void MixtureGBDT::MStepGate() {
   // Soft cross-entropy against the full responsibility distribution r_ik.
   //
-  // The gate produces raw logits z_ik. At routing time those are combined
-  // with `expert_bias_` (load-balancing nudge) and `gate_temperature_`
-  // (annealing) before softmax: routing_prob = softmax((z + b) / T).
-  //
-  // Design choices in the gradient below:
-  //
-  //  (a) Gradient is computed against `softmax(z / T)` *without* bias. We
-  //      want the gate's own logits to fit r directly; if bias enters the
-  //      training target, the gate would spend capacity each iter undoing
-  //      the bias the load-balancer just added (DeepSeek "Auxiliary-Loss-Free
-  //      Load Balancing" applies bias only to the routing decision, never
-  //      to the gate's training target).
-  //
+  // The gate learns the full posteriors, including on rare regimes.
   //  (b) Chain rule through the temperature: with logit `u = z / T` and
   //      `p = softmax(u)`, the cross-entropy loss against target r has
   //          dL/dz = (1/T)(p − r),    d²L/dz² = (1/T²) p(1 − p).
@@ -55,7 +43,7 @@ void MixtureGBDT::MStepGate() {
   score_t* gate_grad = gate_grad_scratch_.data();
   score_t* gate_hess = gate_hess_scratch_.data();
   int64_t gate_raw_len;
-  const double* gate_raw_no_bias = gate_->GetTrainingScore(&gate_raw_len);
+  const double* gate_raw = gate_->GetTrainingScore(&gate_raw_len);
 
   const double T = std::max(gate_temperature_, kMixtureEpsilon);
   const double inv_T = 1.0 / T;
@@ -86,10 +74,6 @@ void MixtureGBDT::MStepGate() {
     if (sse > 0) scale = config_->mixture_gate_mse_weight * mass / sse;
   }
 
-  if (predictive) {
-    // Unlike CE this term includes the latest balancing bias.
-    RouteBatch(gate_raw_no_bias, num_data_, gate_proba_.data(), nullptr);
-  }
   const bool reuse_forward_prob = !use_markov_;
   #pragma omp parallel num_threads(OMP_NUM_THREADS())
   {
@@ -110,11 +94,11 @@ void MixtureGBDT::MStepGate() {
         // Forward() already computed softmax(z/T), and neither expert
         // training nor the E-step mutates gate logits. Markov mode cannot
         // reuse it because that buffer was subsequently time-smoothed.
-        p = gate_proba_no_bias_.data()
+        p = gate_proba_.data()
             + static_cast<size_t>(i) * num_experts_;
       } else {
         for (int k = 0; k < num_experts_; ++k) {
-          scores[k] = gate_raw_no_bias[k * num_data_ + i] * inv_T;
+          scores[k] = gate_raw[k * num_data_ + i] * inv_T;
         }
         Softmax(scores, num_experts_, p_scratch);
         p = p_scratch;

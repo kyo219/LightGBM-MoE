@@ -3,7 +3,7 @@
 Hypotheses we're trying to discriminate:
 
     A. EM is healthy: GMM init was already near a local optimum, so EM
-       polished it. From a *bad* init (uniform / random) EM should still find
+       polished it. From a *bad* init (random) EM should still find
        a comparable solution — same final RMSE, similar regime structure
        (high pairwise ARI between final argmaxes after label permutation).
     B. EM is weak: bad inits stay bad — final RMSE degrades sharply,
@@ -26,7 +26,7 @@ Side-by-side regime tapes are written to
 Reading the output:
   * If RMSE rows are within ~1% of each other AND pairwise ARI is mostly
     high (>0.7) → hypothesis A. EM converges to the same neighborhood.
-  * If uniform/random RMSE is much worse than kmeans/gmm → hypothesis B.
+  * If random RMSE is much worse than kmeans/gmm → hypothesis B.
   * If RMSE is similar but ARI is low → either A with lots of label
     symmetry, or C (EM doesn't really care which clustering it picks).
 """
@@ -160,7 +160,7 @@ def train_one(X, y, init_scheme, n_rounds=120, seed=42):
 
 
 def main():
-    INITS = ["uniform", "random", "quantile", "kmeans_features", "gmm"]
+    INITS = ["projected_interaction", "random", "quantile", "kmeans_features", "gmm"]
     X, y, true_regime = make_data()
 
     print("Training with each init scheme...")

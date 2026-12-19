@@ -291,10 +291,6 @@ void MixtureGBDT::InitResponsibilities() {
   }
   const bool projected = init == "projected_interaction";
   if (projected || init == "interaction") {
-    if (config_->mixture_warmup_iters == 0) {
-      Log::Fatal("Interaction initialization needs mixture_warmup_iters >= 1 "
-                 "so the first E-step does not overwrite its partition");
-    }
     if (!InitByInteraction(*train_data_, num_experts_, std::max(2, config_->min_data_in_leaf),
                            projected, &responsibilities_)) {
       Log::Warning("No supported interaction split. Starting with equal responsibilities.");
@@ -392,22 +388,7 @@ void MixtureGBDT::InitResponsibilities() {
               "(regime discovery in X-space)");
     InitResponsibilitiesGMM(labels, /*include_label=*/false);
 
-  } else {
-    // Default: uniform initialization
-    // All experts start with equal responsibility (1/K).
-    // BreakUniformSymmetryIfNeeded perturbs this assignment by row index.
-    Log::Info("MixtureGBDT: Using uniform initialization");
-
-    const double uniform_r = 1.0 / num_experts_;
-    for (data_size_t i = 0; i < num_data_; ++i) {
-      for (int k = 0; k < num_experts_; ++k) {
-        responsibilities_[i * num_experts_ + k] = uniform_r;
-      }
-    }
   }
-
-  // Uniform responsibilities are an EM fixed point. Interaction methods return earlier.
-  BreakUniformSymmetryIfNeeded();
 }
 
 namespace {
@@ -1035,50 +1016,5 @@ void MixtureGBDT::InitResponsibilitiesGMM(const label_t* labels,
   }
 }
 
-
-void MixtureGBDT::BreakUniformSymmetryIfNeeded() {
-  // Detect: every responsibility row is essentially uniform (within tol).
-  // Catches `mixture_init=uniform` and any pathological init that happens to
-  // land near uniform (rare but possible with degenerate features).
-  const double uniform = 1.0 / num_experts_;
-  const double tol = 1e-6;
-  bool is_uniform = true;
-  for (data_size_t i = 0; i < num_data_ && is_uniform; ++i) {
-    for (int k = 0; k < num_experts_; ++k) {
-      if (std::abs(responsibilities_[i * num_experts_ + k] - uniform) > tol) {
-        is_uniform = false;
-        break;
-      }
-    }
-  }
-  if (!is_uniform) return;
-
-  // Inject a deterministic, expert-distinct, sample-varying perturbation.
-  // Sinusoidal because it's bounded, smooth, and gives every (i, k) pair a
-  // different displacement (no two experts collide on any sample). Magnitude
-  // ε=0.05 is small enough to remain a valid stochastic distribution after
-  // renormalization but large enough that downstream gradients see different
-  // weights per expert — the only thing the EM fixed-point loop required.
-  const double epsilon = 0.05;
-  const double n_inv = 2.0 * M_PI / std::max<data_size_t>(num_data_, 1);
-  for (data_size_t i = 0; i < num_data_; ++i) {
-    double sum = 0.0;
-    for (int k = 0; k < num_experts_; ++k) {
-      const double phase = n_inv * static_cast<double>(i) * (k + 1);
-      const double v = std::max(0.0, uniform + epsilon * std::sin(phase));
-      responsibilities_[i * num_experts_ + k] = v;
-      sum += v;
-    }
-    const double inv_sum = 1.0 / std::max(sum, kMixtureEpsilon);
-    for (int k = 0; k < num_experts_; ++k) {
-      responsibilities_[i * num_experts_ + k] *= inv_sum;
-    }
-  }
-  Log::Info("MixtureGBDT: detected uniform r_init; applied deterministic "
-            "symmetry-breaking perturbation (eps=%.2f). Without this, EM is "
-            "stuck at the uniform fixed point — verified empirically in "
-            "examples/em_init_sensitivity.py.",
-            epsilon);
-}
 
 }  // namespace LightGBM

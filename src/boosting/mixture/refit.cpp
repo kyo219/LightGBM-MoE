@@ -62,9 +62,7 @@ void MixtureGBDT::RefitExpertsAndGate() {
   };
 
   auto make_gate_callback = [this]() -> GradHessCb {
-    // Same body shape as MStepGate (mixture_gbdt.cpp:~2720). Bias-free
-    // softmax target: the gate's trees fit logits z directly; the
-    // load-balancing bias is a routing-only nudge applied at inference.
+    // Fit the same temperature-scaled soft targets as MStepGate.
     const auto* weights = train_data_->metadata().weights();
     const double T_local = std::max(gate_temperature_, kMixtureEpsilon);
     const double inv_T = 1.0 / T_local;
@@ -119,7 +117,7 @@ void MixtureGBDT::RefitExpertsAndGate() {
     experts_[k]->RefitLeavesByGradients(cb, l2_reg, decay);
   }
 
-  if (config_->mixture_gate_type == "gbdt" && gate_->NumberOfTotalModel() > 0) {
+  if (gate_->NumberOfTotalModel() > 0) {
     auto cb = make_gate_callback();
     gate_->RefitLeavesByGradients(cb, l2_reg, decay);
   }

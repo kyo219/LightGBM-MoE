@@ -1160,10 +1160,9 @@ struct Config {
   int mixture_num_experts = 2;
 
   // type = enum
-  // options = auto, uniform, interaction, projected_interaction, quantile, random, balanced_kmeans, kmeans_features, gmm, gmm_features
+  // options = auto, interaction, projected_interaction, quantile, random, balanced_kmeans, kmeans_features, gmm, gmm_features
   // desc = initialization method for expert responsibilities
   // desc = ``auto``: use projected_interaction with 2 to 32 numeric features without missing bins, otherwise kmeans_features
-  // desc = ``uniform``: equal responsibility perturbed by row index
   // desc = ``interaction``: find numeric thresholds where the fitted slope of another binned feature changes (quadratic in feature count)
   // desc = ``projected_interaction``: refine a slope split with a second numeric feature, scoring slope changes across two training folds
   // desc = ``quantile``: assign samples to experts based on label quantiles
@@ -1174,44 +1173,16 @@ struct Config {
   // desc = ``gmm_features``: GMM on binned features only (recommended when the regime is a function of X)
   std::string mixture_init = "auto";
 
-  // type = enum
-  // options = em, loss_only, gate_only
-  // desc = score for both token_choice and expert_choice. Noise scales are estimated per expert from weighted residuals
-  // desc = ``em``: use both gate probability and expert loss (standard EM)
-  // desc = ``loss_only``: use only expert loss, ignore gate probability (simpler, more intuitive)
-  // desc = ``gate_only``: use only gate probability, ignore expert loss (diagnostic)
-  std::string mixture_e_step_mode = "em";
-
-  // check = >=0.0
-  // check = <=10.0
-  // desc = coefficient for auxiliary load balancing in E-step
-  // desc = adds penalty term to prevent expert collapse while maintaining EM structure
-  // desc = token_choice only. Subtracts load_balance_alpha * log(load_k * K) from each score
-  // desc = higher values enforce stronger load balancing
-  // desc = 0.0 means no load balancing (default, may cause Expert Collapse)
-  // desc = recommended range: 0.1-1.0 for Token Choice routing
-  double mixture_load_balance_alpha = 0.0;
-
-  // type = enum
-  // options = none, ema, markov
-  // desc = time-series smoothing method for responsibilities
-  // desc = ``none``: no smoothing
-  // desc = ``ema``: exponential moving average (assumes row order is time order)
-  // desc = ``markov``: use previous gate probabilities for blending
-  std::string mixture_r_smoothing = "none";
-
   // check = >=0.0
   // check = <=1.0
-  // desc = smoothing coefficient for responsibility/gate smoothing (used by EMA, Markov modes)
-  // desc = r[i] = (1-lambda)*r[i] + lambda*r[i-1]
-  // desc = use zero with none and a positive value with ema or markov
+  // desc = blend current and previous raw gate probabilities on rows in chronological order
+  // desc = 0 disables smoothing. Positive values require sequence prediction with predict_markov
   double mixture_smoothing_lambda = 0.0;
 
-  // check = >=0
+  // check = >=1
   // desc = number of warmup iterations before E-step begins
   // desc = during warmup, experts train with initial responsibilities
   // desc = this allows experts to differentiate before competitive EM begins
-  // desc = 0 means no warmup (may cause expert collapse)
   int mixture_warmup_iters = 5;
 
   // check = >=0
@@ -1231,75 +1202,14 @@ struct Config {
   // check = >=0.0
   double mixture_gate_lambda_l2 = 1.0;
 
-  // default = ""
-  // desc = per-expert max_depth values (comma-separated list)
-  // desc = if empty, all experts use the global max_depth setting
-  // desc = if provided, must have exactly mixture_num_experts values
-  // desc = example: "3,5,7" for 3 experts with different depths
-  std::vector<int> mixture_expert_max_depths;
-
-  // default = ""
-  // desc = per-expert num_leaves values (comma-separated list)
-  // desc = if empty, all experts use the global num_leaves setting
-  // desc = if provided, must have exactly mixture_num_experts values
-  std::vector<int> mixture_expert_num_leaves;
-
-  // default = ""
-  // desc = per-expert min_data_in_leaf values (comma-separated list)
-  // desc = if empty, all experts use the global min_data_in_leaf setting
-  // desc = if provided, must have exactly mixture_num_experts values
-  // desc = example: "20,5,1" for coarse-to-fine experts
-  std::vector<int> mixture_expert_min_data_in_leaf;
-
-  // default = ""
-  // desc = per-expert min_gain_to_split values (comma-separated list)
-  // desc = if empty, all experts use the global min_gain_to_split setting
-  // desc = if provided, must have exactly mixture_num_experts values
-  // desc = example: "0.1,0.01,0.0" for conservative-to-aggressive experts
-  std::vector<double> mixture_expert_min_gain_to_split;
-
-  // default = ""
-  // desc = per-expert extra_trees setting (comma-separated list of 0 or 1)
-  // desc = if empty, all experts use the global extra_trees setting
-  // desc = if provided, must have exactly mixture_num_experts values
-  // desc = example: "0,1,0,1" to enable extra_trees for experts 1 and 3 only
-  // desc = useful for mixing precise trees with randomized trees
-  std::vector<int> mixture_expert_extra_trees;
-
   // desc = restrict split search to rows with maximum responsibility for this expert when enough are available
   // desc = gradients still use soft weights. Small expert groups fall back to all rows
   bool mixture_hard_m_step = true;
 
-  // type = enum
-  // options = gbdt, none
-  // desc = gate model type for Mixture-of-Experts routing
-  // desc = ``gbdt``: full multiclass GBDT gate, trained every iteration (default)
-  // desc = ``none``: experimental baseline with input-independent routing and loss-only E-step
-  std::string mixture_gate_type = "gbdt";
-
   // check = >=0.0
   // desc = weight of the normalized squared mixture prediction error added to gate cross-entropy after warmup
-  // desc = zero preserves the original gate. Positive values require L2 regression, a GBDT gate and no Markov smoothing or leaf refit
+  // desc = zero preserves the original gate. Positive values require L2 regression without gate smoothing or leaf refit
   double mixture_gate_mse_weight = 0.0;
-
-  // type = enum
-  // options = token_choice, expert_choice
-  // desc = routing strategy for Mixture-of-Experts
-  // desc = ``token_choice``: each sample selects experts (default, standard EM-based)
-  // desc = ``expert_choice``: each expert selects samples (better load balance, but experimental)
-  std::string mixture_routing_mode = "token_choice";
-
-  // check = >0.0
-  // check = <=3.0
-  // desc = capacity multiplier for expert_choice routing
-  // desc = each expert ranks positive-weight rows and selects up to (N/K) * capacity_factor samples
-  // desc = 1.0 gives equal selection capacity. Selection may overlap at any capacity
-  double mixture_expert_capacity_factor = 1.0;
-
-  // desc = use hard routing (non-selected samples get zero weight)
-  // desc = when true, only selected experts receive responsibility for a covered row
-  // desc = uncovered rows use the unconstrained affinity distribution
-  bool mixture_expert_choice_hard = false;
 
   // Gate temperature annealing
   // check = >0.0
