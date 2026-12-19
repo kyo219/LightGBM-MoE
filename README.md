@@ -13,7 +13,7 @@ LightGBM-MoE
 
 LightGBM-MoE is a fork of [Microsoft LightGBM](https://github.com/microsoft/LightGBM) that learns how to weight several regression models for each input. The experts and the gate are gradient-boosted trees implemented in C++. One possible use is estimating emissions when the effect of a sensor reading depends on operating conditions.
 
-**Start with a single LightGBM baseline.** The mixture improved RMSE on two of [six public datasets](#evaluation-and-limitations). Try it when information available at prediction time can identify a change in the relationship between inputs and the target.
+**Start with a single LightGBM baseline.** The mixture reduced RMSE by more than 1% on one of [six public datasets](#evaluation-and-limitations). Try it when information available at prediction time can identify a change in the relationship between inputs and the target.
 
 ```
 ŷ(x) = Σₖ gₖ(x) · fₖ(x)
@@ -90,26 +90,26 @@ For boundaries involving two inputs, try `mixture_init="projected_interaction"`.
 
 ## Evaluation and limitations
 
-**Single GBDT had lower RMSE on four datasets and the mixture on two.** The mixture reduced RMSE by about 1% on gas turbine NOx and airfoil noise. Both resampling intervals include zero. Electricity demand and concrete strength favored the single model by larger margins.
+**Using a ±1% practical tie range, MoE won once, tied twice and lost three times.** Airfoil noise improved by 2.48%, with a resampling interval that includes zero. RMSE rose by 7.49% on concrete strength for unseen recipes.
 
 | UCI task and test setting | Single | Pair | MoE (K=2) | vs single |
 |---|---:|---:|---:|---:|
-| Bike rentals, 24 hours ahead | 87.18 | 88.35 | 87.34 | +0.18% |
-| Electricity demand, 1 hour ahead | 1,121.16 | 1,086.94 | 1,187.02 | +5.87% |
-| Gas turbine NOx, later years | 9.991 | 9.964 | **9.855** | −1.36% |
-| Concrete strength, unseen recipes | 5.448 | 5.729 | 6.065 | +11.33% |
-| Airfoil noise, unseen tunnel conditions | 2.454 | 2.484 | **2.422** | −1.28% |
-| Power plant output, full load | 3.180 | 3.300 | 3.308 | +4.03% |
+| Bike rentals, 24 hours ahead | 87.18 | 88.35 | 87.17 | −0.01% |
+| Electricity demand, 1 hour ahead | 1,121.16 | 1,086.94 | 1,153.93 | +2.92% |
+| Gas turbine NOx, later years | 9.991 | 9.964 | 9.972 | −0.19% |
+| Concrete strength, unseen recipes | 5.448 | 5.729 | 5.856 | +7.49% |
+| Airfoil noise, unseen tunnel conditions | 2.454 | 2.484 | **2.393** | −2.48% |
+| Power plant output, full load | 3.180 | 3.300 | 3.267 | +2.72% |
 
 Each row reports RMSE pooled over outer test folds. Lower is better. Negative changes indicate improvement. Time-based tasks use later periods for testing. Repeated measurements with the same conditions stay together. Each method searches eight settings at six capacity limits up to 4,096 total leaves, including the gate. Runtime varies.
 
-Input-dependent weights beat a constant blend of the same experts using mean training weights on all six tasks. Across datasets, **median RMSE was 2.11% higher than single GBDT**. In separate synthetic controls, MoE reduced RMSE by 35.62% when inputs revealed a slope reversal and increased it by 1.15% when the switch was hidden.
+Input-dependent weights beat a constant blend of the same experts using mean training weights on all six tasks. Across datasets, **median RMSE was 1.35% higher than single GBDT**. In separate synthetic controls, MoE reduced RMSE by 36.07% when inputs revealed a slope reversal and increased it by 0.71% when the switch was hidden.
 
-![RMSE changes against single GBDT and fixed blending, with paired resampling intervals](bench_results/regression_v3/comparison.svg)
+![RMSE changes against single GBDT and fixed blending, with paired resampling intervals](bench_results/regression_v4/comparison.svg)
 
-K=2 now uses one gate tree per round. At 64 rounds, RMSE matched the previous implementation on all 26 test folds and median model size fell by 17.8% across paired comparisons. Alternating expert updates and fitting a shared baseline had mixed results across tasks and budgets. [Experiments (Japanese)](docs/moe/benchmark-results.ja.md) · [Model format and migration](docs/moe/migration.md#two-expert-gates)
+For K=2 squared-error regression the gate now learns faster during warmup. RMSE fell on five of these six tasks versus the previous release branch build. On three additional datasets held out during design, the median change was 0.00%. [Gate experiments (Japanese)](docs/moe/benchmark-results.ja.md) · [Reproduce the old schedule](docs/moe/migration.md#gate-warmup)
 
-[Prespecified protocol (Japanese)](docs/moe/benchmark-protocol.ja.md) · [Analysis and limitations (Japanese)](docs/moe/benchmark-results.ja.md) · [Results CSV](bench_results/regression_v3/raw/summary.csv)
+[Prespecified protocol (Japanese)](docs/moe/benchmark-protocol.ja.md) · [Analysis and limitations (Japanese)](docs/moe/benchmark-results.ja.md) · [Results CSV](bench_results/regression_v4/raw/summary.csv)
 
 ### Reproduce the comparison
 

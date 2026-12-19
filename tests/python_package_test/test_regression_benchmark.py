@@ -47,9 +47,9 @@ def test_corrupted_file_fails_before_parsing(tmp_path, monkeypatch):
         tasks.archive("bike")
 
 
-@pytest.mark.parametrize("name", tasks.SOURCES)
+@pytest.mark.parametrize("name", [*tasks.SOURCES, *tasks.AUDIT])
 def test_cached_protocol(name):
-    if not (tasks.CACHE / (tasks.SOURCES[name][0].split("/")[0] + ".zip")).exists():
+    if not (tasks.CACHE / ((tasks.SOURCES | tasks.AUDIT)[name][0].split("/")[0] + ".zip")).exists():
         pytest.skip("UCI cache not present")
     if name in ("concrete", "plant"):
         pytest.importorskip("xlrd" if name == "concrete" else "openpyxl")
@@ -58,6 +58,9 @@ def test_cached_protocol(name):
         data.x.shape
         == {
             "plant": (9568, 4),
+            "abalone": (4177, 9),
+            "wine": (6497, 12),
+            "yacht": (308, 6),
             "concrete": (1030, 8),
             "airfoil": (1503, 5),
             "bike": (16553, 7),

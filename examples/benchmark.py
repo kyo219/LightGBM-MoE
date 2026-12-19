@@ -10,7 +10,7 @@ from pathlib import Path
 from time import perf_counter
 
 import numpy as np
-from benchmark_tasks import CONTROLS, SOURCES, TASKS, archive, control, load
+from benchmark_tasks import AUDIT, CONTROLS, SOURCES, TASKS, archive, control, load
 
 import lightgbm_moe as lgb
 
@@ -199,14 +199,14 @@ def evaluate(name, fold, folder, center=False):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--download", action="store_true", help="Download missing UCI archives, verify hashes and exit")
-    p.add_argument("--tasks", nargs="+", choices=TASKS, default=TASKS)
+    p.add_argument("--tasks", nargs="+", choices=(*TASKS, *AUDIT), default=TASKS)
     p.add_argument("--jobs", type=int, default=1, help="Concurrent folds, one CPU thread per fit")
     p.add_argument("--center", action="store_true", help="Exploratory run with per-fit target centering")
     p.add_argument("--output", type=Path, default=Path("benchmark-output"))
     args = p.parse_args()
     if args.download:
         for name in args.tasks:
-            if name in SOURCES:
+            if name in SOURCES or name in AUDIT:
                 with archive(name, download=True):
                     print(f"{name} verified")
         return

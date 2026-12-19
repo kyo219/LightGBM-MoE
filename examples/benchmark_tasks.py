@@ -28,12 +28,18 @@ SOURCES = {
     "airfoil": ("291/airfoil+self+noise", "5c7767ba53ad827d3f48ba1eb9434117f4892df8f10bc4c99e118a9e8a7ae07c"),
     "plant": ("294/combined+cycle+power+plant", "cc7b2a4977c0a44e8221c91d9a7e5746b3c68186cff7e5c61c70af6432b98c7a"),
 }
+# Kept out of the original six-task aggregate and its default CLI.
+AUDIT = {
+    "abalone": ("1/abalone", "755a6a67c5b266961a3f149ea13be2cfb6e6c727e48cee3c83bc0b4526210ee4"),
+    "wine": ("186/wine+quality", "3ed56667f4b828242bd732d7d1dd7f2861e54432239d7fa63877014cbb0304d4"),
+    "yacht": ("243/yacht+hydrodynamics", "aa52b68f88c4bb552187a53ef4c5753fa178f6a36035a3771c5bc04e078487ac"),
+}
 CONTROLS = ("switch", "rare", "smooth", "hidden", "null")
 TASKS = (*SOURCES, *CONTROLS)
 
 
 def archive(name, download=False):
-    source, expected = SOURCES[name]
+    source, expected = (AUDIT if name in AUDIT else SOURCES)[name]
     path = CACHE / (source.split("/")[0] + ".zip")
     if path.exists():
         data = path.read_bytes()
@@ -124,6 +130,42 @@ def demand(stamps, counts, bike):
     return Task(x, counts[keep], splits, naive)
 
 
+def load_grouped(name, z):
+    if name == "abalone":
+        a = np.loadtxt(z.open("abalone.data"), dtype=str, delimiter=",")
+        values = np.column_stack([a[:, 0] == "M", a[:, 0] == "F", a[:, 1:].astype(float)])
+        return grouped(values, values[:, :-1])
+    if name == "wine":
+        batches = []
+        for color in ("red", "white"):
+            a = np.loadtxt(z.open(f"winequality-{color}.csv"), delimiter=";", skiprows=1)
+            batches.append(np.column_stack([np.full(len(a), color == "white"), a]))
+        values = np.vstack(batches)
+        return grouped(values, values[:, :-1])
+    if name == "yacht":
+        a = np.loadtxt(z.open("yacht_hydrodynamics.data"))
+        return grouped(a, a[:, :5])
+    if name == "airfoil":
+        a = np.loadtxt(z.open("airfoil_self_noise.dat"))
+        return grouped(a, a[:, 1:4])
+    if name == "concrete":
+        import xlrd
+
+        sheet = xlrd.open_workbook(file_contents=z.read("Concrete_Data.xls")).sheet_by_index(0)
+        a = np.array([sheet.row_values(i) for i in range(1, sheet.nrows)], dtype=float)
+        return grouped(a, a[:, :7])
+    if name == "plant":
+        import openpyxl
+
+        book = openpyxl.load_workbook(io.BytesIO(z.read("CCPP/Folds5x2_pp.xlsx")), read_only=True)
+        try:
+            a = np.array(list(book.worksheets[0].iter_rows(min_row=2, values_only=True)), dtype=float)
+        finally:
+            book.close()
+        return grouped(a, a[:, :-1])
+    raise ValueError(name)
+
+
 def load(name):
     with archive(name) as z:
         if name == "bike":
@@ -140,25 +182,7 @@ def load(name):
             edges = np.cumsum([len(a) for a in years])[1:]
             splits = rolling(np.arange(len(values)), edges, 1, 1500, 168)
             return Task(values[:, :9], values[:, 10], splits, {})
-        if name == "airfoil":
-            a = np.loadtxt(z.open("airfoil_self_noise.dat"))
-            return grouped(a, a[:, 1:4])
-        if name == "concrete":
-            import xlrd
-
-            sheet = xlrd.open_workbook(file_contents=z.read("Concrete_Data.xls")).sheet_by_index(0)
-            a = np.array([sheet.row_values(i) for i in range(1, sheet.nrows)], dtype=float)
-            return grouped(a, a[:, :7])
-        if name == "plant":
-            import openpyxl
-
-            book = openpyxl.load_workbook(io.BytesIO(z.read("CCPP/Folds5x2_pp.xlsx")), read_only=True)
-            try:
-                a = np.array(list(book.worksheets[0].iter_rows(min_row=2, values_only=True)), dtype=float)
-            finally:
-                book.close()
-            return grouped(a, a[:, :-1])
-    raise ValueError(name)
+        return load_grouped(name, z)
 
 
 def control(name, seed):
