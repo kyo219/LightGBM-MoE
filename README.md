@@ -4,9 +4,20 @@
 
 **English** · [日本語](README.ja.md)  |  [Four-way comparison](#four-way-comparison) · [Quick start](#quick-start) · [Reproduce the results](#reproduce-the-results) · [API](docs/moe/parameters.md)
 
-**LightGBM-MoE learns how to combine regression models when operating conditions change.** This fork of [Microsoft LightGBM](https://github.com/microsoft/LightGBM) implements a mixture of experts (MoE) for regression. A gate reads each input and chooses how much weight to give each expert’s prediction. Both the experts and the gate use gradient-boosted trees implemented in C++.
+**LightGBM-MoE combines regression models when the relationship between inputs and outputs varies across regimes.** This fork of [Microsoft LightGBM](https://github.com/microsoft/LightGBM) implements a mixture of experts (MoE) for regression. A gate reads each input and chooses how much weight to give each expert’s prediction. Both the experts and the gate use gradient-boosted trees implemented in C++.
 
 **Can your inputs reveal the current regime at prediction time?** In a controlled experiment, we kept every target and switch time identical. Hiding the cue changed which model had the lowest error, from LightGBM-MoE to Markov switching regression.
+
+With your own training and test data, you can fit two experts and inspect their weights for each prediction. The [quick start](#quick-start) includes installation steps and a runnable example with synthetic data.
+
+```python
+import lightgbm_moe as lgb
+
+params = {"boosting": "mixture", "objective": "regression", "mixture_num_experts": 2}
+model = lgb.train(params, lgb.Dataset(X_train, label=y_train))
+pred = model.predict(X_test)
+weights = model.predict_regime_proba(X_test)  # (n_samples, 2)
+```
 
 ## A compressor comes under load
 
@@ -125,6 +136,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 
 ```bash
+git submodule update --init --recursive
 python -m pip install ./python-package pandas numba matplotlib
 python examples/benchmark_switching.py --download
 python examples/benchmark_switching.py --jobs 4

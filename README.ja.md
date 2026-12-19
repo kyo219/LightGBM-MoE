@@ -4,9 +4,20 @@
 
 [English](README.md) · **日本語**  |  [4方式の比較](#4方式の比較) · [クイックスタート](#クイックスタート) · [評価の再現](#評価の再現) · [設定とAPI](docs/moe/parameters.md)
 
-**LightGBM-MoE は、運転状態によって入力と出力の関係が変わる回帰問題のための [LightGBM](https://github.com/microsoft/LightGBM) 拡張です。** 複数の回帰モデル（専門家）を学習し、各モデルの予測を混ぜる比率を入力ごとに変える仕組みを Mixture of Experts（MoE）と呼びます。専門家も、比率を決めるゲートも、C++ で実装した勾配ブースティング木です。
+**LightGBM-MoE は、状態によって入力と出力の関係が変わる回帰問題のための [LightGBM](https://github.com/microsoft/LightGBM) 拡張です。** 複数の回帰モデル（専門家）を学習し、各モデルの予測を混ぜる比率を入力ごとに変える仕組みを Mixture of Experts（MoE）と呼びます。専門家も、比率を決めるゲートも、C++ で実装した勾配ブースティング木です。
 
-試す目安は、**予測時の入力に、今の状態を見分ける手掛かりがあるかどうか**です。 合成実験では、正解も切替時刻もそのままで手掛かりだけを隠すと、最も誤差が小さい方式が MoE からマルコフ切替回帰に変わりました。
+試す目安は、**予測時の入力に、今の状態を見分ける手掛かりがあるかどうか**です。合成実験では、正解も切替時刻もそのままで手掛かりだけを隠すと、最も誤差が小さい方式が MoE からマルコフ切替回帰に変わりました。
+
+手元のデータで専門家を2つ使う例です。`weights` の各行には、その予測で各専門家に与えた重みが入ります。[クイックスタート](#クイックスタート)にはインストール手順と合成データで動く例があります。
+
+```python
+import lightgbm_moe as lgb
+
+params = {"boosting": "mixture", "objective": "regression", "mixture_num_experts": 2}
+model = lgb.train(params, lgb.Dataset(X_train, label=y_train))
+pred = model.predict(X_test)
+weights = model.predict_regime_proba(X_test)  # (n_samples, 2)
+```
 
 ## 圧縮機の負荷が変わる瞬間
 
@@ -125,6 +136,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
 
 ```bash
+git submodule update --init --recursive
 python -m pip install ./python-package pandas numba matplotlib
 python examples/benchmark_switching.py --download
 python examples/benchmark_switching.py --jobs 4
