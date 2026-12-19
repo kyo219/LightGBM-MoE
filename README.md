@@ -88,6 +88,24 @@ When the effect of one feature changes with another feature, try `mixture_num_ex
 
 For boundaries involving two inputs, try `mixture_init="projected_interaction"`. Compare `mixture_gate_mse_weight` values of 0 and 1 on validation data. The latter adds squared prediction error to the gate loss. The [boundary and gate study (Japanese)](docs/moe/predictive-routing.ja.md) found gains and regressions depending on the data.
 
+## Forecasting across regime changes
+
+On a train compressor, average pressure changes switch from negative to positive under load. We withheld the valve signal and predicted the pressure change over the next reading (about 10 seconds). The table shows pooled one-step test RMSE. Lower is better. Units differ across tasks.
+
+| Task | Markov switching regression | LightGBM | LightGBM pair | LightGBM-MoE |
+|---|---:|---:|---:|---:|
+| Compressor, pressure history | 0.03796 | 0.03435 | 0.03363 | **0.03275** |
+| Same compressor with motor current | 0.03608 | 0.03470 | 0.03314 | **0.03312** |
+| Office CO₂ change | 40.36 | 40.88 | 39.65 | **36.58** |
+| Real GNP growth | **1.140** | 1.156 | 1.158 | 1.161 |
+| Synthetic, observable switch | 1.487 | 1.394 | 1.346 | **0.772** |
+| Synthetic, same switches with cue hidden | **1.486** | 2.251 | 2.296 | 2.311 |
+| Synthetic, no switches | **0.496** | 0.522 | 0.520 | 0.527 |
+
+Hiding the regime cue changed which model won on identical synthetic outcomes. Adding motor current reduced MoE RMSE by 29% on the 146 load transitions, while overall RMSE nearly tied the pair. The office gate matched occupancy at chance level.
+
+[Protocol and transition results (Japanese)](docs/moe/switching-results.ja.md) · [Compressor forecasts](bench_results/switching_v1/cycle.png) · [Summary CSV](bench_results/switching_v1/summary.csv)
+
 ## Evaluation and limitations
 
 **Using a ±1% practical tie range, MoE won once, tied twice and lost three times.** Airfoil noise improved by 2.48%, with a resampling interval that includes zero. RMSE rose by 7.49% on concrete strength for unseen recipes.
