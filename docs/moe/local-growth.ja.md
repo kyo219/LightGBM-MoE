@@ -1,5 +1,7 @@
 # 木を増やしても残る誤差に、専門家を追加する
 
+学習から採否判定、保存まで通すには [`fit_adaptive` の例と再探索の検証](rediscovery.ja.md)へ。このページでは個々の候補と停止規則を検証した過程を説明する。
+
 **実験用のPython実装**。初期の専門家は0人。全体に共通する関係を通常のLightGBMで学習し、残差の中に繰り返し現れる関係を探す。専門家を追加するたびに全体の残差を更新する。既存の木や専門家は残す。担当領域は重なってもよい。
 
 [実装](../../python-package/lightgbm_moe/local_growth.py) · [テスト](../../tests/python_package_test/test_mixture_local_growth.py) · [実験計画と追試の区別](../../bench_results/local_growth/plan.ja.md) · [条件別の集計](../../bench_results/local_growth/summary.csv)

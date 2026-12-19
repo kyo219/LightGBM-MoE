@@ -19,6 +19,8 @@ pred = model.predict(X_test)
 weights = model.predict_regime_proba(X_test)  # (n_samples, 2)
 ```
 
+**Can training discover a region the initial split missed?** The experimental [adaptive regression example](docs/moe/adaptive.md) starts with 16 shared trees and zero experts. It searches the residuals again after each update and can fall back to a shared model. The [frozen-gate comparison](docs/moe/rediscovery.ja.md) shows where this helped and where it failed on real data.
+
 ## A compressor comes under load
 
 We forecast the pressure change over the next 9–10 seconds on a train's air compressor. In the [MetroPT-3 test windows](docs/moe/switching-protocol.ja.md), pressure **fell by 0.020 bar** per reading on average when unloaded and **rose by 0.115 bar** under load. We reserved the valve signal that records load for evaluation.

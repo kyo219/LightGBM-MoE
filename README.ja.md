@@ -19,6 +19,8 @@ pred = model.predict(X_test)
 weights = model.predict_regime_proba(X_test)  # (n_samples, 2)
 ```
 
+**初期分割で見逃した領域を、学習途中で発見できるか。** 実験用の [`fit_adaptive`](docs/moe/rediscovery.ja.md) は通常木16本、専門家0人から始めます。更新ごとに残差を調べ、確認用データで効果が残れば専門家を採用します。[既存MoEの初期化の検証](docs/moe/em-audit.ja.md)と、初回のゲートを固定した対照との比較、実測での失敗例をまとめました。
+
 ## 圧縮機の負荷が変わる瞬間
 
 鉄道車両の空気圧縮機で、次の9〜10秒間の圧力変化を予測します。[MetroPT-3](docs/moe/switching-protocol.ja.md) の評価期間では、圧力は無負荷時に平均 **0.020 bar 低下**し、負荷時に平均 **0.115 bar 上昇**しました。負荷を記録した弁の信号は評価専用です。
