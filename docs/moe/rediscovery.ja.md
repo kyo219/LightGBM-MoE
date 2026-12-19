@@ -85,7 +85,9 @@ weights = [expert.weight(X_test) for expert in loaded.experts]
 - 各段階で通常木24本、全体リッジ、停止と局所補正を比較する。局所候補の採用には[検証での安定性](local-growth.ja.md)も必要。採用するたびに残差を更新し、最大10段進む。再探索の対象は次の候補で、過去の木や専門家は固定される。特徴ペアの探索量は列数の2乗に比例する。
 - 新候補は残差と特徴の共分散の変化から得た局所線形効果を出発点にする。効果を全行で計算し、効果とゲートの積が残差に近づくよう5葉の木24本でゲートを学ぶ。重みを0〜1に収め、重みを掛けた設計行列で係数を再推定する。推論に正解ラベルや最初のしきい値は使わない。
 - 独立した確認行で局所候補ありと全体のみの両経路をそれぞれ短縮する。局所の確認MSEが全体比で1%超下がり、両半分の悪化がそれぞれ1%以内なら採用する。専門家が一度も選ばれない場合は両経路が一致するので再学習を省く。
-- 初回固定は `freeze_gates=True`、多変量ゲート付き線形補正を除く場合は `learned_gate=False`。全体のみの対照は `fit(X_train, y_train, X_valid, y_valid, local=False).checkpoint(X_check, y_check)`。既存の `boosting="mixture"` は変わらない。
+- 初回固定は `freeze_gates=True`、多変量ゲート付き線形補正を除く場合は `learned_gate=False`。全体のみの対照は `fit(X_train, y_train, X_valid, y_valid, local=False).checkpoint(X_check, y_check)`。既存の `boosting="mixture"` のAPIと既定の学習方式は変わらない。
+
+既存MoEのテストをLinuxで実行した際、K-means++で同じ入力を複数回選び、担当が空の専門家が発生するケースが見つかった。中心を選ぶときに入力の差を取ってから標準化し、同じ入力どうしの距離が厳密に0になるよう修正した。この初期化は `fit_adaptive` では使わない。
 
 ## 再現
 
