@@ -1,5 +1,7 @@
 # MoE migration guide
 
+For new numeric regression models, use [`fit_experts`](residual.md) with separate validation and calibration rows. Keep existing native models on `Booster` when serving them. The notes below cover the native mixture APIs and file formats.
+
 Rebuild the Python extension and native library together. The early-stopping callback uses a new native checkpoint API. Saved prediction models still use the mixture text format. Older headers may lack the gate type, which is inferred from the presence of gate trees.
 
 ## Gate warmup

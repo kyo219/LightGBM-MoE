@@ -141,6 +141,34 @@ def plot(summary, filename):
     plt.close(fig)
 
 
+def independent_baselines(folder):
+    # Pair each held-out score with the same split used for the MoE comparison.
+    def load(name):
+        return pd.read_csv(folder / name, keep_default_na=False)
+
+    baseline = load("split.csv")
+    raw = pd.concat([load("folds.csv"), load("confirm.csv")], ignore_index=True)
+    chosen = pd.concat([raw[~raw.task.isin(SYNTHETIC)], load("replicate.csv")])
+    keys = ["task", "fold", "test"]
+    if (
+        not baseline.set_index(keys)
+        .index.sort_values()
+        .equals(chosen.set_index(keys).index.sort_values())
+    ):
+        raise ValueError("The independent baseline splits do not match")
+    paired = chosen.merge(baseline, on=keys, validate="one_to_one")
+    methods = ["single", "ordinary", "fixed", "reference", "moe", "shared", "residual"]
+    if not np.isfinite(paired[methods]).all().all():
+        raise ValueError("Invalid baseline scores")
+    square = paired[methods].pow(2).mul(paired.test, axis=0)
+    result = np.sqrt(
+        square.groupby(paired.task).sum().div(paired.groupby("task").test.sum(), axis=0)
+    )
+    for method in ("single", "ordinary", "fixed"):
+        result[method + "_pct"] = (result.residual / result[method] - 1) * 100
+    result.to_csv(folder / "split_summary.csv", float_format="%.10g")
+
+
 def report(folder):
     def read(name, start, output):
         rows = pd.read_csv(folder / name, keep_default_na=False)
@@ -156,6 +184,8 @@ def report(folder):
         [measured[measured.set == "development"], final], ignore_index=True
     )
     plot(combined, folder / "comparison.png")
+    if (folder / "split.csv").exists():
+        independent_baselines(folder)
     for label, data in (
         ("Original suite", first),
         ("Night", second),

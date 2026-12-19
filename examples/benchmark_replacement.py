@@ -69,11 +69,11 @@ def dataset(task, fold):
     return x, y, parts
 
 
-def tuned_moe(x, y, valid, labels):
+def tuned_model(x, y, valid, labels, *, method="moe"):
     best = None
     for config in benchmark.GRID:
-        cost = benchmark.cost("moe", config[0])
-        model = benchmark.models("moe", config, x, y, 4096 // cost)[0]
+        cost = benchmark.cost(method, config[0])
+        model = benchmark.models(method, config, x, y, 4096 // cost)[0]
         prev = 0
         for cap in benchmark.CHECKPOINTS:
             rounds = cap // cost
@@ -110,7 +110,7 @@ def trial(job):
     predictions = {}
     predictions["reference"], row["reference_rounds"] = reference(x, y, a, v, t)
     start = perf_counter()
-    native, n, cap, config = tuned_moe(x[a], y[a], x[v], y[v])
+    native, n, cap, config = tuned_model(x[a], y[a], x[v], y[v])
     row["moe_fit_s"] = perf_counter() - start
     row["moe_cap"] = cap
     row["leaves"], row["rate"], row["minimum"] = config

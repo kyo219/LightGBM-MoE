@@ -1,5 +1,7 @@
 # MoE Parameter Reference
 
+For numeric prediction, start with [residual experts](residual.md). The settings below apply to the native probabilistic mixture.
+
 All 12 MoE settings for `boosting='mixture'`. For a curated quick-start config, see [the README](../../README.md). For Optuna search templates, see [optuna-recipes.md](optuna-recipes.md).
 
 ## Core settings
