@@ -458,7 +458,7 @@ class TestAutoKSelection:
         }
         _, result = lgb.select_num_experts(params, lgb.Dataset(x, label=y), nfold=2, verbose=False)
         assert result["leaf_budget"] == 400
-        assert [d["round_limit"] for d in result["details"]] == [50, 20, 13, 10]
+        assert [d["round_limit"] for d in result["details"]] == [50, 22, 13, 10]
         for d in result["details"]:
             assert d["best_iteration"] <= d["round_limit"]
             assert d["leaves_per_round"] * d["round_limit"] <= result["leaf_budget"]
@@ -479,7 +479,7 @@ class TestAutoKSelection:
         k, result = lgb.select_num_experts(params, data, [3, 2, 1], nfold=2, num_boost_round=60, verbose=False)
         assert k == 1
         assert result["leaf_budget"] == 240
-        assert [d["round_limit"] for d in result["details"]] == [10, 15, 60]
+        assert [d["round_limit"] for d in result["details"]] == [10, 20, 60]
         assert all("early_stopping_rounds" not in d["params"] for d in result["details"])
 
     def test_refit_preserves_temperature_and_predictions_of_selected_prefix(self):
@@ -495,7 +495,7 @@ class TestAutoKSelection:
             "mixture_gate_temperature_final": 0.5,
         }
         _, results = lgb.select_num_experts(
-            params, lgb.Dataset(x, label=y), [2], num_boost_round=226, nfold=3, verbose=False
+            params, lgb.Dataset(x, label=y), [2], num_boost_round=213, nfold=3, verbose=False
         )
         best = results["details"][0]
         n = best["best_iteration"]

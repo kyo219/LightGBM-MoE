@@ -35,7 +35,10 @@ void MixtureGBDT::MStepGate() {
   // Earlier versions of this code collapsed r_i to a one-hot via argmax
   // before computing CE, which discarded the soft routing signal: that fix
   // landed in PR #23 (Jordan-Jacobs soft EM) — kept here.
-  const size_t nk = static_cast<size_t>(num_data_) * num_experts_;
+  // For K=2, the second gradient is the negative of the first with
+  // identical curvature. Retain the original Newton scale for z.
+  const int outputs = GateOutputs();
+  const size_t nk = static_cast<size_t>(num_data_) * outputs;
   if (gate_grad_scratch_.size() != nk) {
     gate_grad_scratch_.resize(nk);
     gate_hess_scratch_.resize(nk);
@@ -77,16 +80,7 @@ void MixtureGBDT::MStepGate() {
   const bool reuse_forward_prob = !use_markov_;
   #pragma omp parallel num_threads(OMP_NUM_THREADS())
   {
-    double scores_buf[64];
-    double p_buf[64];
-    std::vector<double> heap_buf;
-    double* scores = scores_buf;
-    double* p_scratch = p_buf;
-    if (num_experts_ > 64) {
-      heap_buf.resize(2 * static_cast<size_t>(num_experts_));
-      scores = heap_buf.data();
-      p_scratch = heap_buf.data() + num_experts_;
-    }
+    std::vector<double> scratch(use_markov_ ? num_experts_ : 0);
     #pragma omp for schedule(static)
     for (data_size_t i = 0; i < num_data_; ++i) {
       const double* p;
@@ -97,11 +91,8 @@ void MixtureGBDT::MStepGate() {
         p = gate_proba_.data()
             + static_cast<size_t>(i) * num_experts_;
       } else {
-        for (int k = 0; k < num_experts_; ++k) {
-          scores[k] = gate_raw[k * num_data_ + i] * inv_T;
-        }
-        Softmax(scores, num_experts_, p_scratch);
-        p = p_scratch;
+        ComputeGateProbForInference(gate_raw + i, scratch.data(), num_data_);
+        p = scratch.data();
       }
 
       const double* q = gate_proba_.data() + static_cast<size_t>(i) * num_experts_;
@@ -109,7 +100,7 @@ void MixtureGBDT::MStepGate() {
       if (predictive) {
         for (int k = 0; k < num_experts_; ++k) mean += q[k] * expert_score_ptrs_[k][i];
       }
-      for (int k = 0; k < num_experts_; ++k) {
+      for (int k = 0; k < outputs; ++k) {
         const size_t idx = static_cast<size_t>(i)
                            + static_cast<size_t>(k) * num_data_;
         const double r = responsibilities_[

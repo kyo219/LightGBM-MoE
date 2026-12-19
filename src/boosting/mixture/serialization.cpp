@@ -82,7 +82,7 @@ bool MixtureGBDT::SaveModelToFile(int start_iteration, int num_iterations,
   // Stream components one at a time. Building the aggregate string here
   // doubled peak memory for large models and copied every byte once more.
   file << SaveMixtureHeader();
-  file << "[gate_model]\n";
+  file << (binary_gate_ ? "[binary_gate_model]\n" : "[gate_model]\n");
   file << gate_->SaveModelToString(
       gate_start, gate_num, feature_importance_type);
   file << "\n";
@@ -116,7 +116,7 @@ std::string MixtureGBDT::SaveModelToString(int start_iteration, int num_iteratio
   // ss.str(); appending component strings scoped one at a time keeps the
   // peak at ~one model plus a single component.
   std::string result = SaveMixtureHeader();
-  result += "[gate_model]\n";
+  result += binary_gate_ ? "[binary_gate_model]\n" : "[gate_model]\n";
   {
     std::string gate_str =
         gate_->SaveModelToString(gate_start, gate_num, feature_importance_type);
@@ -172,7 +172,8 @@ bool MixtureGBDT::LoadModelFromString(const char* buffer, size_t len) {
   std::unordered_map<std::string, std::string> params;
   while (next_line(&line)) {
     line = Common::Trim(line);
-    if (line.empty() || line[0] == '[') {
+    if (line.empty()) continue;
+    if (line[0] == '[') {
       break;
     }
     size_t eq_pos = line.find('=');
@@ -286,13 +287,15 @@ bool MixtureGBDT::LoadModelFromString(const char* buffer, size_t len) {
     return pos;
   };
 
-  const char* gate_marker = find_marker(cursor, "[gate_model]");
-  if (gate_marker == nullptr) {
-    Log::Fatal("Invalid mixture model format: [gate_model] section not found");
-    return false;
+  // A distinct marker prevents older readers treating a single output as K.
+  binary_gate_ = line == "[binary_gate_model]";
+  if (binary_gate_ && num_experts_ != 2) {
+    Log::Fatal("A binary gate requires exactly two experts");
   }
-  const char* gate_begin =
-      skip_marker_line(gate_marker, std::strlen("[gate_model]"));
+  if (!binary_gate_ && line != "[gate_model]") {
+    Log::Fatal("Invalid mixture model format: gate section not found");
+  }
+  const char* gate_begin = cursor;
 
   const char* expert0_marker = find_marker(gate_begin, "[expert_model_0]");
   if (expert0_marker == nullptr) {
@@ -372,6 +375,9 @@ bool MixtureGBDT::LoadModelFromString(const char* buffer, size_t len) {
     return false;
   }
 
+  if (gate_->NumModelPerIteration() != GateOutputs()) {
+    Log::Fatal("Gate output count does not match mixture model header");
+  }
   if (gate_->NumberOfTotalModel() == 0) gate_iters_per_round_ = 0;
 
   // Set feature info from first expert

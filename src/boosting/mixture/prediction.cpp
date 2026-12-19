@@ -32,28 +32,13 @@ const PredictionEarlyStopInstance& NoEarlyStopInstance() {
 
 }  // namespace
 
-void MixtureGBDT::ComputeGateProbForInference(const double* gate_raw,
-                                              double* gate_prob) const {
-  // Mirror Forward()/ForwardValid(): apply per-expert bias and temperature
-  // before softmax so inference and validation use the same routing.
-  double scores_buf[64];
-  double* scores;
-  if (num_experts_ <= 64) {
-    scores = scores_buf;
-  } else {
-    // Inference calls this once per row. Keep one capacity per prediction
-    // worker instead of crossing a sharp malloc/free cliff at K=65.
-    static thread_local std::vector<double> scores_heap;
-    if (scores_heap.size() < static_cast<size_t>(num_experts_)) {
-      scores_heap.resize(num_experts_);
-    }
-    scores = scores_heap.data();
-  }
+void MixtureGBDT::ComputeGateProbForInference(const double* raw, double* probabilities,
+                                              size_t stride) const {
   const double inv_T = 1.0 / std::max(gate_temperature_, kMixtureEpsilon);
   for (int k = 0; k < num_experts_; ++k) {
-    scores[k] = (gate_raw[k] + expert_bias_[k]) * inv_T;
+    probabilities[k] = (GateLogit(raw, k, stride) + expert_bias_[k]) * inv_T;
   }
-  Softmax(scores, num_experts_, gate_prob);
+  Softmax(probabilities, num_experts_, probabilities);
 }
 
 void MixtureGBDT::Softmax(const double* scores, int n, double* probs) const {
@@ -78,17 +63,9 @@ void MixtureGBDT::Softmax(const double* scores, int n, double* probs) const {
 
 // Both score updaters use class-major buffers.
 void MixtureGBDT::RouteBatch(const double* raw, data_size_t rows, double* probabilities) const {
-  #pragma omp parallel num_threads(OMP_NUM_THREADS())
-  {
-    std::vector<double> scores(num_experts_);
-    #pragma omp for schedule(static)
-    for (data_size_t i = 0; i < rows; ++i) {
-      const size_t offset = static_cast<size_t>(i) * num_experts_;
-      for (int k = 0; k < num_experts_; ++k) {
-        scores[k] = raw[static_cast<size_t>(k) * rows + i];
-      }
-      ComputeGateProbForInference(scores.data(), probabilities + offset);
-    }
+  #pragma omp parallel for num_threads(OMP_NUM_THREADS()) schedule(static)
+  for (data_size_t i = 0; i < rows; ++i) {
+    ComputeGateProbForInference(raw + i, probabilities + static_cast<size_t>(i) * num_experts_, rows);
   }
   ApplyMarkovSmoothing(rows, probabilities);
 }
@@ -140,7 +117,7 @@ void MixtureGBDT::ForwardValid(int valid_idx) {
 
   // Get gate raw predictions on validation data (class-major order).
   // Persistent per-valid-set scratch — no zero-copy accessor exists for
-  // valid scores, but at least the N_valid x K allocation is hoisted.
+  // valid scores. Binary gates only need one score per row.
   std::vector<double>& gate_raw = gate_raw_valid_[valid_idx];
   int64_t out_len;
   gate_->GetPredictAt(data_idx, gate_raw.data(), &out_len);
@@ -278,7 +255,7 @@ void MixtureGBDT::PredictRegime(const double* features, int* output) const {
   int best_k = 0;
   double best_score = gate_raw[0] + expert_bias_[0];
   for (int k = 1; k < num_experts_; ++k) {
-    const double score = gate_raw[k] + expert_bias_[k];
+    const double score = GateLogit(gate_raw, k) + expert_bias_[k];
     if (score > best_score) {
       best_score = score;
       best_k = k;

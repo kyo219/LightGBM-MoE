@@ -13,7 +13,7 @@ Enable MoE with `boosting="mixture"`. Start with K and keep the remaining defaul
 | `mixture_init` | `auto` | Choose an initialization by eligible feature count |
 | `mixture_warmup_iters` | 5 | Rounds using the initial responsibilities, at least one |
 | `mixture_hard_m_step` | true | [Reduce the weights of other rows](architecture.md#expert-updates) as the assigned count grows. At sufficient support only assigned rows enter split search |
-| `mixture_gate_num_leaves` | 4 | Maximum leaves per gate tree, up to 131072. Depth is `max(3, ceil(log2(leaves)))` |
+| `mixture_gate_num_leaves` | 4 | Maximum leaves per gate tree, up to 131072. Each round fits one gate tree for K=2 and K gate trees for K≥3. Depth is `max(3, ceil(log2(leaves)))` |
 | `mixture_gate_learning_rate` | 0.0 | Inherit `learning_rate` at zero, override with a positive rate |
 | `mixture_gate_mse_weight` | 0.0 | Add squared mixture error to gate cross-entropy after warmup. Compare 0 and 1 on validation data. Requires regression, GBDT gate, no Markov smoothing or leaf refit. |
 | `mixture_gate_lambda_l2` | 1.0 | L2 regularization for gate leaves |

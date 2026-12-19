@@ -294,7 +294,15 @@ class MixtureGBDT : public GBDTBase {
    *
    * Only legacy models carry nonzero expert biases.
    */
-  void ComputeGateProbForInference(const double* gate_raw, double* gate_prob) const;
+  void ComputeGateProbForInference(const double* raw, double* probabilities, size_t stride = 1) const;
+  // New binary gates learn only the first of the symmetric logits (z, -z).
+  // Keep both outputs when reading older two-tree models.
+  bool binary_gate_ = false;
+  int GateOutputs() const { return binary_gate_ ? 1 : num_experts_; }
+  double GateLogit(const double* raw, int k, size_t stride = 1) const {
+    return binary_gate_ && k == 1 ? -raw[0] : raw[k * stride];
+  }
+  void ConfigureGate();
 
   /*! \brief Number of experts (K) */
   int num_experts_;
@@ -302,7 +310,7 @@ class MixtureGBDT : public GBDTBase {
   /*! \brief Expert GBDTs */
   std::vector<std::unique_ptr<GBDT>> experts_;
 
-  /*! \brief Gate GBDT (multiclass with K classes) */
+  /*! \brief Gate GBDT with one or K outputs */
   std::unique_ptr<GBDT> gate_;
 
   /*! \brief Base config for experts (shared settings) */
@@ -493,7 +501,7 @@ class MixtureGBDT : public GBDTBase {
 
   /*! \brief Gate raw-score scratch for validation (class-major:
    *  [k * num_valid + i]). Persistent so ForwardValid doesn't allocate a
-   *  fresh N_valid x K buffer every iteration per valid set. (Unlike the
+   *  fresh N_valid x GateOutputs() buffer every iteration per valid set. (Unlike the
    *  training path there is no zero-copy accessor for valid scores, so the
    *  GetPredictAt copy itself remains.) */
   std::vector<std::vector<double>> gate_raw_valid_;

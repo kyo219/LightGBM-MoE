@@ -80,23 +80,11 @@ void MixtureGBDT::RefitExpertsAndGate() {
 
       #pragma omp parallel num_threads(OMP_NUM_THREADS())
       {
-        double scores_buf[64];
-        double p_buf[64];
-        std::vector<double> heap_buf;
-        double* scores = scores_buf;
-        double* p = p_buf;
-        if (num_experts_ > 64) {
-          heap_buf.resize(2 * static_cast<size_t>(num_experts_));
-          scores = heap_buf.data();
-          p = heap_buf.data() + num_experts_;
-        }
+        std::vector<double> p(num_experts_);
         #pragma omp for schedule(static)
         for (data_size_t i = 0; i < num_data_; ++i) {
-          for (int k = 0; k < num_experts_; ++k) {
-            scores[k] = gate_raw[k * num_data_ + i] * inv_T;
-          }
-          Softmax(scores, num_experts_, p);
-          for (int k = 0; k < num_experts_; ++k) {
+          ComputeGateProbForInference(gate_raw + i, p.data(), num_data_);
+          for (int k = 0; k < GateOutputs(); ++k) {
             const size_t idx = static_cast<size_t>(i)
                                + static_cast<size_t>(k) * num_data_;
             const double r = responsibilities_[

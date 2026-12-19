@@ -47,7 +47,13 @@ def _round_limits(base, candidates, rounds):
     if leaves < 2 or gate < 2:
         raise ValueError("Tree leaf limits must be at least 2")
     budget = leaves * rounds
-    costs = [leaves if k == 1 else int(k) * (leaves + gate) for k in candidates]
+
+    def round_cost(k):
+        if k == 1:
+            return leaves
+        return 2 * leaves + gate if k == 2 else int(k) * (leaves + gate)
+
+    costs = [round_cost(k) for k in candidates]
     if budget < max(costs):
         minimum = (max(costs) + leaves - 1) // leaves
         raise ValueError(f"Increase num_boost_round to at least {minimum} to fit one round for every K")
@@ -92,7 +98,7 @@ def select_num_experts(
     results["details"][i]["best_iteration"], where i indexes the winning K.
     num_boost_round is the single-GBDT budget. Each mixture receives as
     many complete rounds as fit under that leaf cap, counting all gate
-    trees. This bounds leaf capacity, not elapsed time or actual tree size.
+    trees (one for K=2, K for K>=3). Runtime and actual tree size can vary.
     The returned params adjust the final temperature to reproduce the
     chosen prefix. Use them together with best_iteration.
     """

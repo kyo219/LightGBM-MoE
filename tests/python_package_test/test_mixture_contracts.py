@@ -328,7 +328,7 @@ def test_initial_constant_agrees_with_single_gbdt(objective):
     np.testing.assert_allclose(mix.predict(x), single.predict(x))
     if objective == "regression":
         np.testing.assert_allclose(mix.predict(x), np.average(y, weights=weights))
-    assert mix.num_trees() == 7 * 4
+    assert mix.num_trees() == 7 * 3
 
 
 def test_initial_score_disable_rollback_and_validation(data):
@@ -385,3 +385,61 @@ def test_first_expert_tree_shrinks_only_the_residual(average):
     np.testing.assert_allclose(model.predict(x), expected)
     np.testing.assert_allclose(model.predict_expert_pred(x), np.column_stack([expected, expected]))
     assert model.best_score["valid"]["rmse"] == pytest.approx(np.sqrt(np.mean((expected - y - 7) ** 2)))
+
+
+@pytest.mark.parametrize("smoothing", [0.0, 0.35])
+def test_binary_gate_predictions(data, tmp_path, smoothing):
+    from scipy.sparse import csr_matrix
+
+    x, y = data
+    model = fit(
+        data,
+        rounds=12,
+        mixture_num_experts=2,
+        mixture_gate_temperature_init=1.5,
+        mixture_gate_temperature_final=1.5,
+        mixture_refit_every_n=2,
+        mixture_smoothing_lambda=smoothing,
+    )
+    model.save_model(tmp_path / "binary.txt")
+    restored = lgb.Booster(model_file=tmp_path / "binary.txt")
+    assert restored.num_model_per_iteration() == 3
+    gate = restored.get_gate_booster()
+    assert gate.num_trees() == 12
+    z = gate.predict(x, raw_score=True)
+    assert z.shape == (len(x),)
+    p = 1 / (1 + np.exp(-2 * z / 1.5))
+    proba = np.column_stack([p, 1 - p])
+    np.testing.assert_allclose(restored.predict_regime_proba(x), proba, atol=1e-14)
+    np.testing.assert_array_equal(restored.predict_regime(x), proba.argmax(axis=1))
+    prediction = (proba * restored.predict_expert_pred(x)).sum(axis=1)
+    np.testing.assert_allclose(model.predict(x), prediction, atol=1e-14)
+    np.testing.assert_allclose(restored.predict(csr_matrix(x)), prediction, atol=1e-14)
+    if smoothing:
+        np.testing.assert_allclose(restored.predict_markov(x), model.predict_markov(x))
+    valid = restored.predict_markov(x[400:]) if smoothing else prediction[400:]
+    actual = np.sqrt(np.mean((valid + y[400:]) ** 2))
+    assert model.best_score["valid"]["rmse"] == pytest.approx(actual)
+
+
+def test_legacy_two_output_gate_preserved(data):
+    x, y = data
+    compact = fit(data, rounds=5, mixture_num_experts=2).model_to_string()
+    with pytest.raises(LightGBMError, match="Gate output count"):
+        lgb.Booster(model_str=compact.replace("[binary_gate_model]", "[gate_model]"))
+    # An imbalanced prior makes these logits asymmetric. Neither may be discarded.
+    gate = lgb.train(
+        {"objective": "multiclass", "num_class": 2, "num_threads": 1, "verbose": -1},
+        lgb.Dataset(x, label=(y > 1).astype(int)),
+        num_boost_round=5,
+    )
+    header, rest = compact.split("[binary_gate_model]\n")
+    experts = rest[rest.index("[expert_model_0]") :]
+    legacy = lgb.Booster(model_str=header + "[gate_model]\n" + gate.model_to_string() + "\n" + experts)
+    saved = legacy.model_to_string()
+    assert "[gate_model]" in saved
+    restored = lgb.Booster(model_str=saved)
+    assert restored.num_model_per_iteration() == 4
+    assert restored.get_gate_booster().num_trees() == 10
+    np.testing.assert_allclose(restored.predict_regime_proba(x), gate.predict(x))
+    np.testing.assert_allclose(restored.predict(x), (gate.predict(x) * restored.predict_expert_pred(x)).sum(axis=1))

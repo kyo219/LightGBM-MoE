@@ -96,6 +96,20 @@ MixtureGBDT::MixtureGBDT()
       es_first_metric_only_(false) {
 }
 
+void MixtureGBDT::ConfigureGate() {
+  gate_config_ = std::unique_ptr<Config>(new Config(*config_));
+  gate_config_->objective = binary_gate_ ? "regression" : "multiclass";
+  gate_config_->num_class = GateOutputs();
+  gate_config_->max_depth = GateDepth(config_->mixture_gate_num_leaves);
+  gate_config_->num_leaves = config_->mixture_gate_num_leaves;
+  gate_config_->learning_rate = config_->mixture_gate_learning_rate > 0
+      ? config_->mixture_gate_learning_rate : config_->learning_rate;
+  gate_config_->lambda_l2 = config_->mixture_gate_lambda_l2;
+  if (gate_config_->use_quantized_grad) {
+    gate_config_->quant_train_renew_leaf = true;
+  }
+}
+
 void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
                        const ObjectiveFunction* objective_function,
                        const std::vector<const Metric*>& training_metrics) {
@@ -161,18 +175,8 @@ void MixtureGBDT::Init(const Config* config, const Dataset* train_data,
               "on experts (mitigates RMSE regression with hard M-step sparse activation)");
   }
 
-  // Create gate config (multiclass classification)
-  gate_config_ = std::unique_ptr<Config>(new Config(*config));
-  gate_config_->objective = "multiclass";
-  gate_config_->num_class = num_experts_;
-  gate_config_->max_depth = GateDepth(config_->mixture_gate_num_leaves);
-  gate_config_->num_leaves = config_->mixture_gate_num_leaves;
-  gate_config_->learning_rate = config_->mixture_gate_learning_rate > 0
-      ? config_->mixture_gate_learning_rate : config_->learning_rate;
-  gate_config_->lambda_l2 = config_->mixture_gate_lambda_l2;
-  if (gate_config_->use_quantized_grad) {
-    gate_config_->quant_train_renew_leaf = true;
-  }
+  binary_gate_ = num_experts_ == 2;
+  ConfigureGate();
 
   // Gate temperature annealing
   gate_temperature_ = config_->mixture_gate_temperature_init;
@@ -721,17 +725,7 @@ void MixtureGBDT::ResetConfig(const Config* config) {
     experts_[k]->ResetConfig(expert_configs_[k].get());
   }
 
-  gate_config_ = std::unique_ptr<Config>(new Config(*config_));
-  gate_config_->objective = "multiclass";
-  gate_config_->num_class = num_experts_;
-  gate_config_->max_depth = GateDepth(config_->mixture_gate_num_leaves);
-  gate_config_->num_leaves = config_->mixture_gate_num_leaves;
-  gate_config_->learning_rate = config_->mixture_gate_learning_rate > 0
-      ? config_->mixture_gate_learning_rate : config_->learning_rate;
-  gate_config_->lambda_l2 = config_->mixture_gate_lambda_l2;
-  if (gate_config_->use_quantized_grad) {
-    gate_config_->quant_train_renew_leaf = true;
-  }
+  ConfigureGate();
   gate_->ResetConfig(gate_config_.get());
 
   // Model state changed shape of derived params; force a fresh Forward.
@@ -757,7 +751,7 @@ void MixtureGBDT::AddValidDataset(const Dataset* valid_data,
   // consumed one expert at a time, so their scratch is N rather than N*K.
   expert_pred_valid_.emplace_back(num_valid, 0.0);
   gate_proba_valid_.emplace_back(nk_valid, 0.0);
-  gate_raw_valid_.emplace_back(nk_valid, 0.0);
+  gate_raw_valid_.emplace_back(static_cast<size_t>(num_valid) * GateOutputs(), 0.0);
   yhat_valid_.emplace_back(num_valid, 0.0);
 
   // Add validation data to each expert and gate (they will manage their own ScoreUpdaters)

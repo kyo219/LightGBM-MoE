@@ -1,6 +1,6 @@
 # How the regression mixture learns
 
-Each expert is a separate regression GBDT. They share tree settings and learn different functions through their training weights and subsets. A multiclass GBDT computes `g = softmax(z / T)` from the inputs. The final prediction is the sum of the expert predictions weighted by their gate probabilities.
+Each expert is a separate regression GBDT. They share tree settings and learn different functions through their training weights and subsets. A GBDT gate computes `g = softmax(z / T)` from the inputs. The final prediction is the sum of the expert predictions weighted by their gate probabilities.
 
 ## Training assignments
 
@@ -24,6 +24,8 @@ The first tree stores the full starting score plus its shrunken residual update.
 Each expert fits one tree to the gradients and Hessians of its own objective, weighted by responsibility. With `mixture_hard_m_step=true` a row counts toward every expert tied for maximum responsibility if its sample weight is positive. For each expert let `n` be that count and `m = max(2 * min_data_in_leaf, 16)`. Assigned rows retain their responsibility weights. Multiply the remaining rows’ weights by `max(0, 1 − n/m)`. At or above `m` only assigned rows enter histogram construction. Below `m` all rows enter. This taper applies to both new trees and periodic leaf refits. The splits can still change abruptly at the threshold. With `false` all rows keep their full responsibility weights.
 
 ## Gate updates
+
+For K=2, a single tree per round produces the first logit u. The pair `(u, −u)` gives `g₀ = sigmoid(2u/T)` and `g₁ = 1 − g₀`. Two independent logits a and b give the same distribution when u = (a − b)/2. The two softmax gradients have opposite signs and the diagonal curvatures agree. Training uses the original first coordinate's gradient and curvature, preserving its learning rate and L2 scale. Independent random tree construction in older versions could break this symmetry. Older files therefore keep both scores. K≥3 fits one tree per output.
 
 The gate fits the entire responsibility distribution with soft cross-entropy. For `p = softmax(z/T)` the gradient and diagonal curvature approximation per unit row weight are
 

@@ -10,7 +10,7 @@ import lightgbm_moe as lgb
 model = lgb.train(params, train_data, num_boost_round=100)
 
 # Individual components
-gate_booster = model.get_gate_booster()           # Multiclass gate
+gate_booster = model.get_gate_booster()           # Gate scores
 expert_0_booster = model.get_expert_booster(0)    # Expert 0
 expert_1_booster = model.get_expert_booster(1)    # Expert 1
 
@@ -42,7 +42,7 @@ for name, booster in boosters.items():
     explainer = shap.TreeExplainer(shap_model)
     shap_values = explainer.shap_values(X)
 
-    # Gate has K outputs (multiclass) — handle 3D array
+    # Some gate models have one output per expert
     if shap_values.ndim == 3:
         shap_values = shap_values[:, :, 0]  # Use first class
 
@@ -56,13 +56,13 @@ for name, booster in boosters.items():
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `get_gate_booster()` | `Booster` | Standalone Gate model (K-class classifier) |
+| `get_gate_booster()` | `Booster` | Standalone gate with one or K raw outputs |
 | `get_expert_booster(k)` | `Booster` | Standalone Expert k model (regressor) |
 | `get_all_boosters()` | `dict[str, Booster]` | All components: `{'gate': ..., 'expert_0': ..., ...}` |
 
 ## Notes
 
-- **Gate model**: Multi-class classifier (K outputs). SHAP returns 3D array `(N, features, K)`. Use one class or average across classes.
+- **Gate model**: New two-expert gates explain the first logit z. Negate the SHAP contributions and base value for the second logit. For older gates and K≥3, inspect one output at a time. These are raw scores before temperature scaling and softmax.
 - **Expert models**: Regression models. SHAP returns 2D array `(N, features)`.
 - **Standard LightGBM required**: SHAP's `TreeExplainer` expects standard LightGBM Booster. The helper above converts via temporary file.
 

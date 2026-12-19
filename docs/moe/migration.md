@@ -2,6 +2,12 @@
 
 Rebuild the Python extension and native library together. The early-stopping callback uses a new native checkpoint API. Saved prediction models still use the mixture text format. Older headers may lack the gate type, which is inferred from the presence of gate trees.
 
+## Two-expert gates
+
+New K=2 models store a single gate tree per round in `[binary_gate_model]`. Use the updated native library and Python package to read them. The new reader preserves both outputs of old `[gate_model]` files, including when resaving. K≥3 keeps its existing format.
+
+`predict_regime_proba(X)` still returns two columns for K=2. The extracted gate's `predict(X, raw_score=True)` now returns a vector `z` of shape `(N,)` for new K=2 models. The two logits are `(z, -z)`. Read the full model's probabilities for routing. Check the extracted score shape when processing mixed archives. Retraining with feature subsampling or quantized gradients can produce different predictions from a two-tree gate.
+
 ## Moving from 50 to 12 MoE settings
 
 Old model files remain usable for prediction, including models trained with `leaf_reuse`. Remove retired keys from training configurations and saved search spaces even when set to zero or false. They now fail validation. All names in this section have the `mixture_` prefix.
@@ -58,7 +64,7 @@ See [initialization methods](parameters.md#initialization-methods) and the [four
 
 `select_num_experts` now compares ordinary GBDT (K=1) with K=2, 3 and 4 by default. To restrict the search to mixtures, pass `k_range=[2, 3, 4]`. K=1 is only a search result and is invalid as a native `mixture_num_experts` value. Use the returned training parameters. The placeholder `models` list is gone. Model selection uses expanding-window RMSE with a one-row gap by default. Remove `criterion` and `valid_sets`. Pass arguments after `k_range` by keyword. Keep the final evaluation period outside the search. Provide a fresh Dataset or retain its raw rows with `free_raw_data=False`.
 
-`num_boost_round` now sets a single-GBDT leaf budget. With expert leaf limit L (capped by `2**max_depth` for positive depth), gate leaf limit G and R rounds, `leaf_budget = R * L`. K=1 costs L per round. Mixtures cost `K * (L + G)` including K gate trees. Each candidate gets `round_limit = floor(leaf_budget / leaves_per_round)`. Increase R if any candidate cannot fit a complete round. With L=6, G=4 and R=133 the limits are 133, 39, 26 and 19. Actual leaf counts, runtime and memory can differ. Exact ties favor smaller K.
+`num_boost_round` now sets a single-GBDT leaf budget. With expert leaf limit L (capped by `2**max_depth` for positive depth), gate leaf limit G and R rounds, `leaf_budget = R * L`. K=1 costs L per round. K=2 costs `2 * L + G`. K≥3 costs `K * (L + G)` including K gate trees. Each candidate gets `round_limit = floor(leaf_budget / leaves_per_round)`. Increase R if any candidate cannot fit a complete round. With L=6, G=4 and R=133 the limits are 133, 49, 26 and 19. Actual leaf counts, runtime and memory can differ. Exact ties favor smaller K.
 
 Use `params` and `best_iteration` from the same result. The returned parameters omit early stopping and adjust the temperature endpoint so a shorter fit follows the selected prefix of the original schedule.
 

@@ -5479,11 +5479,10 @@ class Booster:
     @staticmethod
     def _slice_gate_section(model_str: str) -> str:
         """Slice the gate section out of an already-serialized MoE model string."""
-        # Find [gate_model] section
-        gate_marker = "[gate_model]"
+        gate_marker = "[binary_gate_model]" if "[binary_gate_model]\n" in model_str else "[gate_model]"
         gate_start = model_str.find(gate_marker)
         if gate_start == -1:
-            raise LightGBMError("Failed to find [gate_model] section in model string")
+            raise LightGBMError("Failed to find gate section in model string")
 
         gate_start += len(gate_marker)
         # Skip newline
@@ -5559,7 +5558,10 @@ class Booster:
         Returns
         -------
         gate_booster : Booster
-            A standalone Booster containing only the gate model.
+            A standalone Booster containing only the gate model. New two-expert
+            models return one raw score z per row, with logits (z, -z).
+            Older models and K >= 3 return K scores. Use predict_regime_proba
+            on the full mixture to include temperature and legacy biases.
 
         Raises
         ------
