@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/replacement.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/refinement.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where a shared regression misses a change in slope.** For numeric prediction, start with `fit_experts`. Its regression path starts with zero experts, searches residuals for a useful region and refits the shared and local coefficients whenever it adds a gate.
 
@@ -46,15 +46,15 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 Inspect accepted and discarded stages with `model.history`. Use `model.gate_weights(test)` for local activation, which can overlap. The first column of `parts` contains the shared prediction. The remaining columns contain the contributions of the retained experts.
 
-This API supports finite numeric features and unweighted, single-output regression. [API and migration](docs/moe/residual.md) · [Evaluation and limitations (Japanese)](docs/moe/replacement.ja.md) · [Frozen-gate comparison (Japanese)](docs/moe/rediscovery.ja.md)
+This API supports finite numeric features and unweighted, single-output regression. [API and migration](docs/moe/residual.md) · [Evaluation and limitations (Japanese)](docs/moe/refinement.ja.md) · [Frozen-gate comparison (Japanese)](docs/moe/rediscovery.ja.md)
 
 ## What does rescanning add?
 
-On 40 synthetic series with two overlapping effects, the first candidates all missed the weaker region. Searching the updated residuals recovered it in all 40. Test RMSE fell from 1.990 to 0.946 compared with keeping the original candidates and refitting every coefficient.
+On 40 new synthetic series with two overlapping effects, the first candidates all missed the weaker region. Searching the updated residuals recovered it in all 40. Test RMSE fell from 2.003 to 0.747 compared with keeping the original candidates and refitting every coefficient.
 
-![Paired region overlap and test error on 40 synthetic series](bench_results/replacement/gates.png)
+![Paired region overlap and test error on 40 synthetic series](bench_results/refinement/gates.png)
 
-For the [head-to-head comparison](docs/moe/replacement.ja.md), we pooled test RMSE within each condition. Residual experts beat both native mixture configurations in all 37 conditions shown, with a margin over 1% in 29. Of those, 15 conditions used new observations or seeds after the design was fixed. The two new measured conditions came from the same compressor. A tuned single LightGBM still won two of the 37. [Scores and controls](bench_results/replacement/split_summary.csv)
+In the [21-condition evaluation](docs/moe/refinement.ja.md), test RMSE improved by more than 1% over the previous version in 12 conditions. The other nine stayed within 1%. Most gains came from synthetic series. Of the five conditions drawn from new datasets and compressor windows, only heating load improved by more than 1%. The new method beat both native mixture configurations and a tuned single LightGBM in 20 conditions, losing to both on real estate valuation. [Scores](bench_results/refinement/summary.csv) · [Previous evaluation](docs/moe/replacement.ja.md)
 
 ## When you need regime probabilities
 
@@ -166,7 +166,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the [residual regression protocol](docs/moe/replacement.ja.md#再現) to reproduce the new comparison. The commands below run the native mixture benchmark.
+See the [residual regression protocol](docs/moe/refinement.ja.md#データと再現) to reproduce the new comparison. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 

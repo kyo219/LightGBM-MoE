@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [現行MoEとの比較](docs/moe/replacement.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [現行MoEとの比較](docs/moe/refinement.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
 
 **LightGBM-MoE は、入力によって予測の仕方が変わるデータのための回帰ライブラリです。** 数値の予測には `fit_experts` を使います。全体に共通する関係を学び、残差から局所的に傾きが変わる領域を探します。専門家を追加するたびに、それまでの専門家の係数もまとめて学び直します。
 
@@ -46,15 +46,15 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 `model.history` で採用と取り消し、`model.gate_weights(test)` で行ごとの担当の重みを確認できます。重みの合計が1になる制約はありません。`parts` の先頭列が共有部分で、続く列が各専門家の寄与です。
 
-対象は有限な数値行列と重みなし単一出力の回帰です。[検証結果と制約](docs/moe/replacement.ja.md) · [初回ゲート固定との比較](docs/moe/rediscovery.ja.md) · [保存と移行](docs/moe/residual.md)
+対象は有限な数値行列と重みなし単一出力の回帰です。[検証結果と制約](docs/moe/refinement.ja.md) · [初回ゲート固定との比較](docs/moe/rediscovery.ja.md) · [保存と移行](docs/moe/residual.md)
 
 ## 学習の途中で新しい領域を見つけられるか
 
-強弱2つの効果が重なる合成データ40系列を使いました。初回の候補が見逃した弱い領域を、更新後の残差から40系列すべてで見つけました。初回候補を固定して全係数を学び直す場合と比べ、テストRMSEは1.990から0.946に下がりました。
+強弱2つの効果が重なる新しい合成データ40系列で、初回の候補が見逃した弱い領域を、残差の再探索で40系列すべて拾えました。初回候補を固定して全係数を学び直す場合と比べ、テストRMSEは2.003から0.747に下がりました。
 
-![初回候補の固定と再探索を同じ40系列で比較した結果](bench_results/replacement/gates.png)
+![初回候補の固定と再探索を同じ40系列で比較した結果](bench_results/refinement/gates.png)
 
-[条件別のテストRMSE](docs/moe/replacement.ja.md)では、実測24条件と合成13条件の計37条件で従来MoEの両設定を上回りました。1%を超える改善は29条件。設計を固定した後に新しい観測か系列で評価したのは15条件で、うち実測2条件は同じ圧縮機です。調整済みの単体LightGBMには2条件で負けました。[比較表](bench_results/replacement/split_summary.csv)
+[最終評価の21条件](docs/moe/refinement.ja.md)では、前回版に比べてRMSEが1%超改善したのは12条件で、残り9条件は±1%以内でした。改善の多くは合成データで、追加した外部データと圧縮機の5条件では暖房負荷だけが1%超改善しました。従来MoEと調整済み単体LightGBMにはそれぞれ20勝1敗で、不動産価格で負けました。[比較表](bench_results/refinement/summary.csv) · [前回の検証](docs/moe/replacement.ja.md)
 
 ## 状態確率が必要な場合
 
@@ -166,7 +166,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ## 評価の再現
 
-新方式の再現には[回帰ベンチマークの手順](docs/moe/replacement.ja.md#再現)を使います。以下は従来の4方式比較です。
+新方式の再現には[回帰ベンチマークの手順](docs/moe/refinement.ja.md#データと再現)を使います。以下は従来の4方式比較です。
 
 この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
 

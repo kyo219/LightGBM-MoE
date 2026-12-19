@@ -10,8 +10,8 @@ import pytest
 from lightgbm_moe.residual import _stack
 
 
-def _data():
-    rng = np.random.default_rng(9503)
+def _data(seed=9503):
+    rng = np.random.default_rng(seed)
     x = rng.normal(size=(6000, 10))
     strong = x[:, :2].max(axis=1) > 1.8
     weak = x[:, 2:4].max(axis=1) > 1.8
@@ -188,3 +188,71 @@ def test_gated_path_pays_an_extra_penalty_only_when_selected():
     identical = np.ones((2, len(labels)))
     np.testing.assert_allclose(_stack(identical, labels), [0.5, 0.5])
     np.testing.assert_allclose(_stack(identical, labels, gated_index=1), [2 / 3, 1 / 3])
+
+
+def test_sparse_start_recovers_swapped_slope_and_gate_features():
+    # An ambiguous leading singular vector previously put the effect variable
+    # into the gate. The two marginal associations are both close to zero.
+    rng = np.random.default_rng(11010)
+    x = rng.normal(size=(6000, 7))
+    y = 3 * x[:, 1] + x[:, 2] + 0.5 * rng.normal(size=len(x))
+    y += 5 * (x[:, 0] * x[:, 4] < 0) * x[:, 5]
+    model = _fit(x, y)
+    test = x[5000:]
+    assert np.sqrt(np.mean((model.predict(test) - y[5000:]) ** 2)) < 0.85
+    active = test[:, 0] * test[:, 4] < 0
+    agreement = ((model.gate_weights(test) > 0.5) == active[:, None]).mean(axis=0)
+    assert np.maximum(agreement, 1 - agreement).max() > 0.95
+
+
+def test_short_rules_recover_both_tails_and_survive_reload(tmp_path):
+    x, y, strong, weak = _data(seed=13007)
+    model = _fit(x, y)
+    assert any(g.kind == "region" for g in model.gates)
+    gates = model.gate_weights(x[5000:]) > 0.5
+    for truth in (strong[5000:, None], weak[5000:, None]):
+        iou = (truth & gates).sum(axis=0) / (truth | gates).sum(axis=0)
+        assert iou.max() > 0.9
+    model.save_model(tmp_path / "regions.json")
+    restored = lgb.ExpertRegressor.load_model(tmp_path / "regions.json")
+    np.testing.assert_allclose(restored.gate_weights(x), model.gate_weights(x))
+    np.testing.assert_allclose(restored.contributions(x), model.contributions(x))
+
+
+@pytest.mark.parametrize("grow", [True, False])
+def test_shared_capacity_respects_leaf_limit(monkeypatch, grow):
+    from lightgbm_moe import residual
+
+    class Forest:
+        def __init__(self, name, limit):
+            self.name = name
+            self.limit = limit
+
+        def predict(self, x, *, num_iteration=None, num_threads=1):
+            if self.name == "deep":
+                n = num_iteration or self.current_iteration()
+                error = 1 - n / 80 if grow else n / 40
+            else:
+                error = 0.0 if self.name == "extra" else 1.0
+            return np.full(len(x), error)
+
+        def current_iteration(self):
+            return self.limit // 48
+
+        def model_to_string(self, *, num_iteration):
+            return Forest(self.name, 48 * num_iteration)
+
+    def forest(x, y, name, config):
+        return Forest(name, config[0])
+
+    monkeypatch.setattr(residual, "_forest", forest)
+    monkeypatch.setattr(residual, "Booster", lambda model_str: model_str)
+    x, y = np.ones((100, 1)), np.zeros(100)
+    trees, weights = residual._blend(x, y, x, y, {"ridge": np.ones(100)}, gated=False)
+    assert sum(weights.values()) == pytest.approx(1)
+    if grow:
+        assert list(trees) == ["deep"]
+        assert trees["deep"].current_iteration() == 3584 // 48
+    else:
+        assert list(trees) == ["extra"]
+    assert sum(tree.limit for tree in trees.values()) + 480 <= 4096

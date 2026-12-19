@@ -1,5 +1,7 @@
 # 残差から増やす専門家と現行MoEの比較
 
+このページはコミット `c2b375a4` の評価記録。[最新の実装と前回版との比較](refinement.ja.md)も参照。
+
 数値回帰の入口を [`lightgbm_moe.fit_experts`](residual.md) に切り替えた。現行MoEを初期化として使わず、線形回帰の残差から専門家を増やし、共有のLightGBMと組み合わせる。状態確率や既存の保存ファイルを使う場合は、引き続き `boosting="mixture"` と `Booster` を使う。
 
 **実測24条件と最終評価の合成13条件を並べると、37条件すべてで現行MoEの2設定よりテストRMSEが低かった。** 条件ごとにテスト全行の二乗誤差を合算して比較した。2設定の良い方に対して、改善率の中央値は6.61%、1%を超える改善は29条件。前の2版の検証を受けて改良したため、設計を固定してから初めて使った観測・系列での結果は分けた。
@@ -98,7 +100,7 @@ parts = loaded.contributions(X_test)
 
 [比較コード](../../examples/benchmark_replacement.py) · [集計と作図](../../examples/report_replacement.py) · [データと分割](benchmark-protocol.ja.md) · [コンプレッサーの出典](switching-protocol.ja.md)
 
-リポジトリ直下で実行する。初版は `2418fd99`、第2版は `bf84f0d1`、最終評価に使ったパッケージと手順は `f41b9372`。課題名 `null` を欠損として扱わないよう、CSVは `keep_default_na=False` で読む。
+この結果を再現する場合は `c2b375a4` を別の作業ツリーに展開し、その直下で実行する。初版は `2418fd99`、第2版は `bf84f0d1`、最終評価に使ったパッケージと手順は `f41b9372`。課題名 `null` を欠損として扱わないよう、CSVは `keep_default_na=False` で読む。
 
 ```bash
 git submodule update --init --recursive

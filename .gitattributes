@@ -35,6 +35,7 @@ bench_results/discovery/*.csv linguist-generated=true
 bench_results/em_audit/*.csv linguist-generated=true
 bench_results/local_growth/*.csv linguist-generated=true
 bench_results/replacement/**/*.csv linguist-generated=true
+bench_results/refinement/folds.csv linguist-generated=true
 
 # SCM syntax highlighting & preventing 3-way merges
 # (added automatically by 'pixi init')

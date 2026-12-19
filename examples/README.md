@@ -1,7 +1,7 @@
 Examples
 ========
 
-For LightGBM-MoE, start with the [residual regression example](../README.md#quick-start). See the [head-to-head comparison](../docs/moe/replacement.ja.md) for tasks, data splits and scoring. The examples below also cover upstream LightGBM.
+For LightGBM-MoE, start with the [residual regression example](../README.md#quick-start). See the [head-to-head comparison](../docs/moe/refinement.ja.md) for tasks, data splits and scoring. The examples below also cover upstream LightGBM.
 
 Comments in configuration files might be outdated. Actual information about parameters always can be found [here](https://github.com/lightgbm-org/LightGBM/blob/main/docs/Parameters.rst).
 
