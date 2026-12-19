@@ -31,8 +31,8 @@ def render(summary):
             svg.append(f'<rect x="14" y="{y - 17}" width="912" height="34" fill="#f2f6fa"/>')
         svg.append(f'<text x="22" y="{y + 5}">{text}</text>')
     for key, left, title, ticks in [
-        ("single", 204, "vs single GBDT", [-10, 0, 10, 20]),
-        ("fixed", 590, "vs fixed expert weights", [-50, -40, -30, -20, -10, 0]),
+        ("single", 204, "vs single GBDT", [-10, 0, 10, 20, 30]),
+        ("fixed", 590, "vs fixed expert weights", [-60, -50, -40, -30, -20, -10, 0]),
     ]:
 
         def x(value, start=left, domain=ticks):

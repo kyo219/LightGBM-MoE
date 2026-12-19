@@ -90,26 +90,26 @@ For boundaries involving two inputs, try `mixture_init="projected_interaction"`.
 
 ## Evaluation and limitations
 
-**Single GBDT had lower RMSE on four datasets and the mixture on two.** For gas turbine NOx estimation, the mixture reduced RMSE by 4.98% against a single GBDT and 4.72% against the average of two independently bagged GBDTs. The airfoil estimate was less conclusive. Its resampling interval includes zero.
+**Single GBDT had lower RMSE on four datasets and the mixture on two.** The mixture reduced RMSE by about 1% on gas turbine NOx and airfoil noise. Both resampling intervals include zero. Electricity demand and concrete strength favored the single model by larger margins.
 
 | UCI task and test setting | Single | Pair | MoE (K=2) | vs single |
 |---|---:|---:|---:|---:|
-| Bike rentals, 24 hours ahead | 87.18 | 88.35 | 88.51 | +1.53% |
-| Electricity demand, 1 hour ahead | 1,121.16 | 1,086.94 | 1,162.11 | +3.65% |
-| Gas turbine NOx, later years | 9.991 | 9.964 | **9.493** | −4.98% |
-| Concrete strength, unseen recipes | 5.448 | 5.729 | 5.992 | +9.99% |
-| Airfoil noise, unseen tunnel conditions | 2.454 | 2.484 | **2.408** | −1.88% |
-| Power plant output, full load | 3.180 | 3.300 | 3.323 | +4.50% |
+| Bike rentals, 24 hours ahead | 87.18 | 88.35 | 87.48 | +0.34% |
+| Electricity demand, 1 hour ahead | 1,121.16 | 1,086.94 | 1,198.14 | +6.87% |
+| Gas turbine NOx, later years | 9.991 | 9.964 | **9.884** | −1.06% |
+| Concrete strength, unseen recipes | 5.448 | 5.729 | 6.097 | +11.93% |
+| Airfoil noise, unseen tunnel conditions | 2.454 | 2.484 | **2.429** | −1.02% |
+| Power plant output, full load | 3.180 | 3.300 | 3.320 | +4.41% |
 
 Each row reports RMSE pooled over outer test folds. Lower is better. Negative changes indicate improvement. Time-based tasks use later periods for testing. Repeated measurements with the same conditions stay together. Each method searches eight settings at six capacity limits up to 4,096 total leaves, including the gate. Runtime varies.
 
-Input-dependent weights beat a constant blend of the same experts using mean training weights on all six tasks. Across datasets, **median RMSE was 2.59% higher than single GBDT**. In separate synthetic controls, MoE reduced RMSE by 35.33% when inputs revealed a slope reversal and increased it by 0.98% when the switch was hidden.
+Input-dependent weights beat a constant blend of the same experts using mean training weights on all six tasks. Across datasets, **median RMSE was 2.38% higher than single GBDT**. In separate synthetic controls, MoE reduced RMSE by 35.28% when inputs revealed a slope reversal and increased it by 0.50% when the switch was hidden.
 
-![RMSE changes against single GBDT and fixed blending, with paired resampling intervals](bench_results/regression_v1/comparison.svg)
+![RMSE changes against single GBDT and fixed blending, with paired resampling intervals](bench_results/regression_v2/comparison.svg)
 
-With few rounds and a large target mean, the mixture can underfit badly. In a [follow-up experiment](docs/moe/benchmark-results.ja.md#追加検証で見つかった初期値の影響), centering the training labels reduced the power plant error gap at 512 leaves from +337% to +9%. Centering hurt performance on some other tasks.
+Experts now share the regression objective's initial score. For squared error this is the weighted training mean. On power plant output at a 512-leaf cap, this reduced MoE RMSE from 16.69 to 4.18, compared with 3.82 for single GBDT. Set `boost_from_average=False` to reproduce the previous zero start. [See the fixed-round comparison](docs/moe/benchmark-results.ja.md#反復回数と葉数を分けて比較する).
 
-[Prespecified protocol (Japanese)](docs/moe/benchmark-protocol.ja.md) · [Analysis and limitations (Japanese)](docs/moe/benchmark-results.ja.md) · [Results CSV](bench_results/regression_v1/raw/summary.csv)
+[Prespecified protocol (Japanese)](docs/moe/benchmark-protocol.ja.md) · [Analysis and limitations (Japanese)](docs/moe/benchmark-results.ja.md) · [Results CSV](bench_results/regression_v2/raw/summary.csv)
 
 ### Reproduce the comparison
 
