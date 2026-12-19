@@ -65,7 +65,7 @@ def fit(x, y, seed, method, leaves, *, rate, k=2, gate_leaves=2, rounds=None, fr
             mixture_gate_num_leaves=gate_leaves,
             mixture_gate_learning_rate=rate,
         )
-        cost = k * (leaves + gate_leaves)
+        cost = k * leaves + (1 if k == 2 else k) * gate_leaves
         if frozen:
             params["mixture_warmup_iters"] = BUDGET
     elif members > 1:

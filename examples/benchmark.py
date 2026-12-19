@@ -22,7 +22,7 @@ FOLDS = {"bike": 4, "power": 4, "turbine": 3}
 
 
 def cost(method, leaves):
-    return {"single": leaves, "pair": 2 * leaves, "moe": 2 * (leaves + 4)}[method]
+    return {"single": leaves, "pair": 2 * leaves, "moe": 2 * leaves + 4}[method]
 
 
 def models(method, config, x, y, rounds):

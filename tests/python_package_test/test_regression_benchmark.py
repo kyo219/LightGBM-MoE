@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
 
 import benchmark as bench  # noqa: E402
+import benchmark_expert_updates as updates  # noqa: E402
 import benchmark_report as report  # noqa: E402
 import benchmark_tasks as tasks  # noqa: E402
 
@@ -85,7 +86,7 @@ def test_search_checks_caps_and_breaks_ties():
     scores[-1, -1] = 0.5
     assert bench.choose(scores, 512)[:2] == (1, 128)
     assert bench.choose(scores, 4096)[:2] == (0.5, 4096)
-    assert [bench.cost(m, 8) for m in bench.MODELS] == [8, 16, 24]
+    assert [bench.cost(m, 8) for m in bench.MODELS] == [8, 16, 20]
 
 
 @pytest.mark.parametrize("method", bench.MODELS)
@@ -141,3 +142,26 @@ def test_cli_uses_task_ids_for_report(monkeypatch, tmp_path):
         row = next(csv.DictReader(f))
     assert row["task"] == "null"
     assert row["folds"] == "1"
+
+
+def test_ablation_allocations_include_every_tree():
+    for cap in bench.CHECKPOINTS:
+        for leaves, _, _ in bench.GRID:
+            full = bench.cost("moe", leaves)
+            prefix, rounds = updates.allocation("prefix", leaves, cap)
+            assert prefix >= 1
+            assert rounds >= 1
+            assert cap - full < prefix * leaves + rounds * full <= cap
+            _, rounds = updates.allocation("alternate", leaves, cap)
+            used = min(rounds, 5) * full + max(rounds - 5, 0) * (leaves + 5)
+            assert used <= cap < used + (full if rounds < 5 else leaves + 5)
+
+
+def test_prefix_curve_retrains_residuals_for_each_checkpoint():
+    data = tasks.control("switch", 1801)
+    split = data.splits[0]
+    args = ("prefix", bench.GRID[0], data, split.train, split.test)
+    curve = list(updates.curve(*args, budgets=[128, 256]))
+    for cap, (error, _, _) in zip([128, 256], curve, strict=True):
+        fresh, _, _ = next(updates.curve(*args, budgets=[cap]))
+        np.testing.assert_allclose(error, fresh)

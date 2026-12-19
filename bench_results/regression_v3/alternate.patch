@@ -1,0 +1,19 @@
+--- a/src/boosting/gbdt.h
++++ b/src/boosting/gbdt.h
+@@ -226,0 +227,8 @@
++
++  void AppendEmptyExpertRound() {
++    CHECK_EQ(num_tree_per_iteration_, 1);
++    std::unique_ptr<Tree> tree(new Tree(2, false, false));
++    tree->AsConstantTree(0);
++    models_.push_back(std::move(tree));
++    ++iter_;
++  }
+--- a/src/boosting/mixture/expert.cpp
++++ b/src/boosting/mixture/expert.cpp
+@@ -112,0 +113,5 @@
++    const int age = iter_ - config_->mixture_warmup_iters;
++    if (age >= 0 && k != age % num_experts_) {
++      experts_[k]->AppendEmptyExpertRound();
++      continue;
++    }

@@ -46,7 +46,7 @@ def variants(task, legacy):
     yield "mse", {"gate_mse_weight": 1}
     yield "soft", {"hard_m_step": False}
     yield "refit", {"refit_every_n": 10}
-    yield "fixed", {"warmup_iters": 40}
+    yield "fixed", {}
     yield "three", {"num_experts": 3}
     yield "sharpen", {"gate_temperature_final": 0.5}
     if task == "persistent":
@@ -129,7 +129,11 @@ def run(task, seed, legacy):
         else:
             params["boosting"] = "mixture"
             params.update({"mixture_" + k: v for k, v in opts.items()})
-            cost = opts.get("num_experts", 2) * (6 if method == "no_gate" else 10)
+            k = opts.get("num_experts", 2)
+            gates = k if legacy or k > 2 else 1
+            cost = k * 6 + (0 if method == "no_gate" else gates * 4)
+            if method == "fixed":
+                params["mixture_warmup_iters"] = BUDGET // cost
         model = lgb.train(params, lgb.Dataset(x[:cut], label=y[:cut]), num_boost_round=BUDGET // cost)
         test = x[cut:]
         pred = model.predict_markov(test) if method == "markov" else model.predict(test)

@@ -82,7 +82,7 @@ def evaluate(x, y, family, cut, stop):
             if not single:
                 params["boosting"] = "mixture"
                 params.update({"mixture_" + key: value for key, value in FAMILIES[family].items()})
-                cost = 2 * (leaves + 4)
+                cost = 2 * leaves + 4
             limit = LEAVES // cost
             _, hist, elapsed = train(x, y, split - 1, params, limit, slice(split, end))
             search_s += elapsed

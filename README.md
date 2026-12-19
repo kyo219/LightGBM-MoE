@@ -94,22 +94,22 @@ For boundaries involving two inputs, try `mixture_init="projected_interaction"`.
 
 | UCI task and test setting | Single | Pair | MoE (K=2) | vs single |
 |---|---:|---:|---:|---:|
-| Bike rentals, 24 hours ahead | 87.18 | 88.35 | 87.48 | +0.34% |
-| Electricity demand, 1 hour ahead | 1,121.16 | 1,086.94 | 1,198.14 | +6.87% |
-| Gas turbine NOx, later years | 9.991 | 9.964 | **9.884** | −1.06% |
-| Concrete strength, unseen recipes | 5.448 | 5.729 | 6.097 | +11.93% |
-| Airfoil noise, unseen tunnel conditions | 2.454 | 2.484 | **2.429** | −1.02% |
-| Power plant output, full load | 3.180 | 3.300 | 3.320 | +4.41% |
+| Bike rentals, 24 hours ahead | 87.18 | 88.35 | 87.34 | +0.18% |
+| Electricity demand, 1 hour ahead | 1,121.16 | 1,086.94 | 1,187.02 | +5.87% |
+| Gas turbine NOx, later years | 9.991 | 9.964 | **9.855** | −1.36% |
+| Concrete strength, unseen recipes | 5.448 | 5.729 | 6.065 | +11.33% |
+| Airfoil noise, unseen tunnel conditions | 2.454 | 2.484 | **2.422** | −1.28% |
+| Power plant output, full load | 3.180 | 3.300 | 3.308 | +4.03% |
 
 Each row reports RMSE pooled over outer test folds. Lower is better. Negative changes indicate improvement. Time-based tasks use later periods for testing. Repeated measurements with the same conditions stay together. Each method searches eight settings at six capacity limits up to 4,096 total leaves, including the gate. Runtime varies.
 
-Input-dependent weights beat a constant blend of the same experts using mean training weights on all six tasks. Across datasets, **median RMSE was 2.38% higher than single GBDT**. In separate synthetic controls, MoE reduced RMSE by 35.28% when inputs revealed a slope reversal and increased it by 0.50% when the switch was hidden.
+Input-dependent weights beat a constant blend of the same experts using mean training weights on all six tasks. Across datasets, **median RMSE was 2.11% higher than single GBDT**. In separate synthetic controls, MoE reduced RMSE by 35.62% when inputs revealed a slope reversal and increased it by 1.15% when the switch was hidden.
 
-![RMSE changes against single GBDT and fixed blending, with paired resampling intervals](bench_results/regression_v2/comparison.svg)
+![RMSE changes against single GBDT and fixed blending, with paired resampling intervals](bench_results/regression_v3/comparison.svg)
 
-Experts now share the regression objective's initial score. For squared error this is the weighted training mean. On power plant output at a 512-leaf cap, this reduced MoE RMSE from 16.69 to 4.18, compared with 3.82 for single GBDT. Set `boost_from_average=False` to reproduce the previous zero start. [See the fixed-round comparison](docs/moe/benchmark-results.ja.md#反復回数と葉数を分けて比較する).
+K=2 now uses one gate tree per round. At 64 rounds, RMSE matched the previous implementation on all 26 test folds and median model size fell by 17.8% across paired comparisons. Alternating expert updates and fitting a shared baseline had mixed results across tasks and budgets. [Experiments (Japanese)](docs/moe/benchmark-results.ja.md) · [Model format and migration](docs/moe/migration.md#two-expert-gates)
 
-[Prespecified protocol (Japanese)](docs/moe/benchmark-protocol.ja.md) · [Analysis and limitations (Japanese)](docs/moe/benchmark-results.ja.md) · [Results CSV](bench_results/regression_v2/raw/summary.csv)
+[Prespecified protocol (Japanese)](docs/moe/benchmark-protocol.ja.md) · [Analysis and limitations (Japanese)](docs/moe/benchmark-results.ja.md) · [Results CSV](bench_results/regression_v3/raw/summary.csv)
 
 ### Reproduce the comparison
 

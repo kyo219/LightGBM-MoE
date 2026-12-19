@@ -27,7 +27,7 @@ def measure(data, split, method, average):
         "seed": 917,
     }
     train, test = split.train, split.test
-    rounds = (1, 21, 168) if method == "moe" else (1, 21, 63, 168, 504)
+    rounds = (1, 20, 168) if method == "moe" else (1, 20, 50, 168, 420)
     model = lgb.Booster({**params, "num_iterations": rounds[-1]}, lgb.Dataset(data.x[train], label=data.y[train]))
     previous = 0
     for count in rounds:
