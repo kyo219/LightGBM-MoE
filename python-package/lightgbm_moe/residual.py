@@ -132,6 +132,15 @@ def _joint(x, y, z, valid, labels, *, zv, growth_rows):
         path.append((total, beta))
         history.append({"gate": gate.kind, "growth_rmse": float(np.sqrt(loss))})
     end = min(range(len(path)), key=lambda i: path[i][0])
+    if end:
+        # A few large gains during growth may not survive the next window.
+        # Compare paired losses with the ungated basis on that window.
+        target = labels[growth_rows:]
+        ungated = offset + scale * (zv[growth_rows:] @ path[0][1])
+        chosen = offset + scale * (check[growth_rows:, : len(path[end][1])] @ path[end][1])
+        delta = (target - ungated) ** 2 - (target - chosen) ** 2
+        if delta.mean() <= delta.std(ddof=1) / np.sqrt(len(delta)):
+            end = 0
     coefficients = scale * path[end][1].reshape(end + 1, -1)
     coefficients[0, -1] += offset
     return gates[:end], coefficients, history
@@ -140,6 +149,13 @@ def _joint(x, y, z, valid, labels, *, zv, growth_rows):
 def _stack(predictions, labels):
     """Simplex least squares with an L2 penalty scaled by the best component MSE."""
     error = predictions - labels
+    # Bound the influence of a surprise shared by most candidates. Give
+    # small selection sets a higher floor so a few rows cannot disappear.
+    surprise = np.abs(np.median(predictions, axis=0) - labels)
+    cutoff = 2.5 * np.median(surprise) / 0.67449
+    if cutoff > 0:
+        influence = cutoff / np.maximum(surprise, cutoff)
+        error *= np.sqrt(np.clip(influence, 30.0 / len(labels), 1.0))
     cov = error @ error.T / len(labels)
     diagonal = np.diag(cov)
     if not np.isfinite(cov).all():

@@ -157,3 +157,27 @@ def test_stack_handles_near_perfect_prediction_and_redundancy():
     assert weights.sum() == pytest.approx(1)
     assert np.all(weights >= 0)
     np.testing.assert_allclose(weights @ values, y, atol=0.01)
+
+
+def test_experts_rejected_when_the_effect_is_absent_in_calibration():
+    x, y, _, _ = _data()
+    calibration = x[4500:5000]
+    base = np.column_stack([x[:4000], np.ones(4000)])
+    coef = np.linalg.lstsq(base, y[:4000], rcond=None)[0]
+    y[4500:5000] = calibration @ coef[:-1] + coef[-1]
+    model = _fit(x, y)
+    assert model.history
+    assert not any(step["retained"] for step in model.history)
+    assert not model.gates
+
+
+def test_outlying_row_does_not_determine_blend():
+    y = np.zeros(1000)
+    # The first prediction has lower raw MSE, but almost all of that
+    # advantage comes from a single row missed by both regressors.
+    first = np.ones(len(y))
+    second = np.full(len(y), 0.2)
+    first[-1], second[-1] = 100, 110
+    assert first @ first < second @ second
+    weights = _stack(np.stack([first, second]), y)
+    assert weights[1] > 0.9

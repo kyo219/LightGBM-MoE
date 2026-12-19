@@ -21,10 +21,11 @@ from benchmark_rediscovery import overlapping
 
 SYNTHETIC = (*CONTROL, *MULTI, "overlap", *switching_tasks.CONTROL)
 EVENING = ("evening", "evening_current")
+NIGHT = ("night", "night_current")
 
 
-@lru_cache(maxsize=1)
-def evening():
+@lru_cache(maxsize=2)
+def compressor(start):
     with zipfile.ZipFile(switching_tasks.source("sw-791.zip")) as archive:
         frame = pd.read_csv(
             archive.open("MetroPT3(AirCompressor).csv"),
@@ -32,7 +33,7 @@ def evening():
             usecols=["timestamp", "TP3", "Motor_current", "DV_eletric"],
         )
     clock = frame.timestamp.dt
-    data = frame.loc[clock.hour.between(16, 23) & clock.month.between(2, 8)]
+    data = frame.loc[clock.hour.between(start, start + 7) & clock.month.between(2, 8)]
     data = data.groupby(data.timestamp.dt.month).head(3000)
     breaks = ~data.timestamp.diff().dt.total_seconds().isin([9, 10]).to_numpy()
     idx, x, y, _, _ = switching_tasks.increments(
@@ -47,12 +48,12 @@ def evening():
 
 
 def dataset(task, fold):
-    if task in EVENING:
-        x, y, splits = evening()
+    if task in (*EVENING, *NIGHT):
+        x, y, splits = compressor(16 if task in EVENING else 0)
         s = splits[fold]
         (left, b), (right, c) = s.inner
         return (
-            x if task == "evening_current" else x[:, :-1],
+            x if task.endswith("_current") else x[:, :-1],
             y,
             (np.intersect1d(left, right), b, c, s.test),
         )
@@ -171,8 +172,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=5)
+    parser.add_argument("--confirm", action="store_true")
     args = parser.parse_args()
-    work = work_items()
+    if args.confirm:
+        work = [(task, i) for task in NIGHT for i in range(3)]
+        work.extend((task, i) for task in SYNTHETIC for i in range(12000, 12020))
+    else:
+        work = work_items()
     with ProcessPoolExecutor(args.workers) as pool:
         rows = []
         for row in pool.map(trial, work):

@@ -5,18 +5,19 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from benchmark_replacement import EVENING, SYNTHETIC
+from benchmark_replacement import NIGHT, SYNTHETIC
 
 METHODS = ("reference", "moe", "shared", "residual")
 
 
-def summarize(table):
+def summarize(table, *, confirm=False):
+    folds, tasks = (266, 15) if confirm else (338, 33)
     if (
         table.duplicated(["task", "fold"]).any()
-        or len(table) != 338
-        or table.task.nunique() != 33
+        or len(table) != folds
+        or table.task.nunique() != tasks
     ):
-        raise ValueError("Expected all 338 distinct task and fold pairs")
+        raise ValueError(f"Expected all {folds} distinct task and fold pairs")
     if not np.isfinite(table[list(METHODS)]).all().all() or (table.test <= 0).any():
         raise ValueError("Missing or invalid scores")
     result = []
@@ -33,7 +34,7 @@ def summarize(table):
             "set": "synthetic"
             if name in SYNTHETIC
             else "new_hours"
-            if name in EVENING
+            if name in NIGHT
             else "development",
             "folds": len(part),
             "rows": part.test.sum(),
@@ -44,7 +45,8 @@ def summarize(table):
             "max_loss_pct": 100 * ((part.residual / part.moe).max() - 1),
         }
         if name in SYNTHETIC:
-            assert set(part.fold) == set(range(11000, 11020))
+            start = 12000 if confirm else 11000
+            assert set(part.fold) == set(range(start, start + 20))
             idx = np.random.default_rng(808).integers(len(part), size=(5000, len(part)))
             change = 100 * (
                 np.sqrt(
@@ -125,26 +127,51 @@ def plot(summary, filename):
     plt.close(fig)
 
 
+def report(folder):
+    tab = pd.read_csv(folder / "folds.csv", keep_default_na=False)
+    first = summarize(tab)
+    first.to_csv(folder / "summary.csv", index=False, float_format="%.10g")
+    confirm = summarize(
+        pd.read_csv(folder / "confirm.csv", keep_default_na=False), confirm=True
+    )
+    confirm.to_csv(folder / "confirm_summary.csv", index=False, float_format="%.10g")
+    if set(confirm.task) != set(NIGHT) | set(SYNTHETIC):
+        raise ValueError("Missing confirmation tasks")
+    combined = pd.concat(
+        [first[first.set == "development"], confirm], ignore_index=True
+    )
+    plot(combined, folder / "comparison.png")
+    for label, data in (("Original suite", first), ("Confirmation", confirm)):
+        both = data.residual < data[["reference", "moe"]].min(axis=1)
+        print(
+            label,
+            "conditions won",
+            both.sum(),
+            "/",
+            len(data),
+            "splits won",
+            data.wins_both.sum(),
+            "/",
+            data.folds.sum(),
+        )
+        print(
+            data[
+                [
+                    "task",
+                    "moe_pct",
+                    "reference_pct",
+                    "shared_pct",
+                    "local_folds",
+                    "folds",
+                ]
+            ]
+            .round(3)
+            .to_string(index=False)
+        )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
-    table = pd.read_csv(args.folder / "folds.csv", keep_default_na=False)
-    summary = summarize(table)
-    summary.to_csv(args.folder / "summary.csv", index=False, float_format="%.10g")
-    print(
-        summary[
-            [
-                "task",
-                "set",
-                "moe_pct",
-                "reference_pct",
-                "shared_pct",
-                "wins_both",
-                "folds",
-            ]
-        ]
-        .round(3)
-        .to_string(index=False)
-    )
-    plot(summary, args.folder / "comparison.png")
+    report(args.folder)
