@@ -29,7 +29,7 @@ def compare(seed):
         if stage == 0:
             initial.extend(propose(*args, stage=stage))
         for gate in initial:
-            if stage < 2 or gate.kind in ("tree", "axis"):
+            if stage < 2 or gate.kind in ("tree", "axis", "region"):
                 yield gate
 
     def fit():
@@ -117,8 +117,9 @@ def plot(frame, filename):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--start", type=int, default=14000)
     args = parser.parse_args()
-    frame = pd.DataFrame(compare(i) for i in range(14000, 14040))
+    frame = pd.DataFrame(compare(i) for i in range(args.start, args.start + 40))
     frame.to_csv(args.out, index=False, float_format="%.10g")
     plot(frame, args.out.with_suffix(".png"))
     print(np.sqrt(frame[["frozen", "rescan"]].pow(2).mean()))

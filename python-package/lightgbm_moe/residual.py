@@ -31,11 +31,8 @@ def _ridge(x, y):
     return np.linalg.solve(gram, x.T @ y)
 
 
-def _project(z, features, design, y, residual):
+def _project(z, features, design, y, initial):
     """Learn a soft gate, solving for all linear effects at every trial point."""
-    moment = features.T @ (z * residual[:, None])
-    moment[z.shape[1] - 1] = 0.0
-    initial = np.linalg.svd(moment, full_matrices=False)[0][:, 0] * 3
 
     def objective(direction):
         p = expit(features @ direction)
@@ -60,6 +57,12 @@ class _Gate:
         if self.kind == "axis":
             j, cut = self.rule
             return x[:, j] > cut
+        if self.kind == "region":
+            conditions, invert = self.rule
+            mask = np.ones(len(x), dtype=bool)
+            for j, cut, right in conditions:
+                mask &= (x[:, j] > cut) == right
+            return ~mask if invert else mask
         if self.kind == "tree":
             return np.clip(pred(self.rule, x), 0.0, 1.0)
         return expit((_cross(z) if self.kind == "interaction" else z) @ self.rule)
@@ -67,7 +70,7 @@ class _Gate:
     def record(self):
         if self.kind == "tree":
             rule = self.rule.model_to_string()
-        elif self.kind == "axis":
+        elif self.kind in ("axis", "region"):
             rule = list(self.rule)
         else:
             rule = self.rule.tolist()
@@ -78,11 +81,90 @@ class _Gate:
         kind, rule = record["kind"], record["rule"]
         if kind == "tree":
             return cls(kind, Booster(model_str=rule))
-        if kind == "axis":
+        if kind in ("axis", "region"):
             return cls(kind, tuple(rule))
         if kind in ("projection", "interaction"):
             return cls(kind, np.asarray(rule, dtype=float))
         raise ValueError("Unknown gate type")
+
+
+def _loss(design, z, y, activation):
+    joint = np.column_stack([design, z * activation[:, None]])
+    err = y - joint @ _ridge(joint, y)
+    return err @ err
+
+
+def _regions(x, z, design, y, seeds):
+    """Find short rules by the loss of applying a correction on each row."""
+    order = np.argsort(x, axis=0, kind="stable")
+    distinct = np.diff(np.take_along_axis(x, order, axis=0), axis=0) > 0
+    minimum = max(32, 3 * x.shape[1])
+    for seed in seeds:
+        joint = np.column_stack([design, z * seed.weight(x)[:, None]])
+        coef = _ridge(joint, y)
+        error = y - design @ coef[: -z.shape[1]]
+        effect = z @ coef[-z.shape[1] :]
+        gain = effect * (2 * error - effect)
+        # The complement of a box can describe several disjoint tails.
+        for benefit in (gain, -gain):
+            active = np.ones(len(x), dtype=bool)
+            rule = []
+            for _ in range(3):
+                # Remove the prefix or suffix with the most negative total gain.
+                cumulative = np.cumsum((benefit * active)[order], axis=0)
+                left = cumulative[:-1]
+                right = cumulative[-1] - left
+                improvement = -np.minimum(left, right)
+                improvement[~distinct] = -np.inf
+                i, j = np.unravel_index(np.argmax(improvement), improvement.shape)
+                if improvement[i, j] <= 0:
+                    break
+                keep_right = bool(left[i, j] < right[i, j])
+                low, high = x[order[i : i + 2, j], j]
+                cut = 0.5 * low + 0.5 * high
+                if cut >= high:
+                    cut = low
+                before = active.sum()
+                active &= (x[:, j] > cut) == keep_right
+                count = active.sum()
+                if min(count, before - count) < minimum:
+                    break
+                rule.append((int(j), float(cut), keep_right))
+                # Assign the local correction to the smaller side, so that
+                # overlapping rare regions are visible in gate_weights().
+                yield _Gate("region", (tuple(rule), bool(count > len(x) / 2)))
+
+
+def _sparse_starts(z, cross, design, y, residual):
+    """Separate the variable defining a boundary from the one changing slope."""
+    d = z.shape[1] - 1
+    scores = z * residual[:, None]
+    # A dominant singular vector can mix two nearly equal directions.
+    # Screen each slope's direction separately using only training errors.
+    directions = scores.T @ z
+    directions[:, d] = 0
+    directions /= np.maximum(np.linalg.norm(directions, axis=1, keepdims=True), 1e-10)
+    start = min(directions, key=lambda u: _loss(design, z, y, z @ u > 0))
+    coef = _project(z, z, design, y, 3 * start)
+    yield _Gate("projection", coef)
+    # Refit sharp boundaries without their small nuisance coefficients.
+    keep = np.abs(coef) > 0.08 * np.max(np.abs(coef[:d]))
+    keep[d] = True
+    if 2 <= keep.sum() < len(coef) and np.linalg.norm(coef) > 10:
+        sparse = np.zeros_like(coef)
+        sparse[keep] = _project(z, z[:, keep], design, y, coef[keep])
+        yield _Gate("projection", sparse)
+
+    # A change of sign on a pair can leave both marginal scores near zero.
+    i, j = np.triu_indices(d, 1)
+    positive = (cross[:, d + 1 :] > 0).astype(float)
+    count = positive.sum(axis=0)
+    gain = np.sum((positive.T @ scores) ** 2, axis=1)
+    k = np.argmax(gain / np.maximum(count * (len(z) - count), 1))
+    columns = [i[k], j[k], d, d + 1 + k]
+    pair = np.zeros(cross.shape[1])
+    pair[columns] = _project(z, cross[:, columns], design, y, np.array([0.0, 0.0, 0.0, 3.0]))
+    yield _Gate("interaction", pair)
 
 
 def _propose(x, z, design, y, residual, *, stage):
@@ -92,11 +174,38 @@ def _propose(x, z, design, y, residual, *, stage):
         yield _Gate("axis", (seed.axis, float(seed.cut)))
     for expert in _learn_gates(x, residual, seeds):
         yield _Gate("tree", expert.gate)
-    # Bound the size of the interaction design and the nonlinear search.
-    if stage < 2 and x.size < 120_000:
-        yield _Gate("projection", _project(z, z, design, y, residual))
-        if 1 < x.shape[1] <= 32:
-            yield _Gate("interaction", _project(z, _cross(z), design, y, residual))
+    if x.size >= 120_000:
+        return
+    # Screen the additional shape searches on training loss before validation.
+    energy = residual @ residual
+    if seeds:
+        best = 0.75 * energy
+        region = None
+        for gate in _regions(x, z, design, y, seeds[::2]):
+            loss = _loss(design, z, y, gate.weight(x, z))
+            if loss < best:
+                best, region = loss, gate
+        if region is not None:
+            yield region
+    if stage >= 2:
+        return
+    for kind in ("projection", "interaction"):
+        if kind == "interaction" and not 1 < x.shape[1] <= 32:
+            break
+        features = z if kind == "projection" else _cross(z)
+        moment = features.T @ (z * residual[:, None])
+        moment[z.shape[1] - 1] = 0.0
+        start = np.linalg.svd(moment, full_matrices=False)[0][:, 0] * 3
+        dense = _Gate(kind, _project(z, features, design, y, start))
+        yield dense
+        if kind == "interaction" and x.shape[1] <= 16:
+            # Avoid replacing a good dense fit with an underfit sparse gate
+            # on the strength of an unusually favorable validation window.
+            loss = _loss(design, z, y, dense.weight(x, z))
+            bound = min(0.90 * energy, loss + 0.10 * energy)
+            for gate in _sparse_starts(z, features, design, y, residual):
+                if _loss(design, z, y, gate.weight(x, z)) < bound:
+                    yield gate
 
 
 def _joint(x, y, z, valid, labels, *, zv, growth_rows):
@@ -146,12 +255,14 @@ def _joint(x, y, z, valid, labels, *, zv, growth_rows):
     return gates[:end], coefficients, history
 
 
-def _stack(predictions, labels, *, gated_index=None):
+def _stack(predictions, labels, *, gated_index=None, consensus=None):
     """Simplex least squares with an L2 penalty scaled by the best component MSE."""
     error = predictions - labels
     # Bound the influence of a surprise shared by most candidates. Give
     # small selection sets a higher floor so a few rows cannot disappear.
-    surprise = np.abs(np.median(predictions, axis=0) - labels)
+    if consensus is None:
+        consensus = np.median(predictions, axis=0)
+    surprise = np.abs(consensus - labels)
     cutoff = 2.5 * np.median(surprise) / 0.67449
     if cutoff > 0:
         influence = cutoff / np.maximum(surprise, cutoff)
@@ -187,34 +298,80 @@ _TREES = {
 }
 
 
-def _shared_trees(x, y, valid, labels):
-    for name, (limit, leaves, rate, minimum, bag, feature) in _TREES.items():
-        params = {
-            "objective": "regression",
-            "num_threads": 1,
-            "num_leaves": leaves,
-            "learning_rate": rate,
-            "min_data_in_leaf": minimum,
-            "seed": 917,
-            "verbosity": -1,
-            "force_col_wise": True,
-            "lambda_l2": 0.1,
-            "feature_fraction": feature,
-            "bagging_fraction": bag,
-            "bagging_freq": 1,
-            "linear_tree": name == "linear_leaves",
-            "linear_lambda": 3.0,
-            "extra_trees": name == "random_splits",
-        }
-        model = train(params, Dataset(x, label=y), num_boost_round=limit // leaves)
-        rounds = [n // leaves for n in (128, 256, 512, 1024, 2048) if n <= limit]
+def _forest(x, y, name, config):
+    limit, leaves, rate, minimum, bag, feature = config
+    params = {
+        "objective": "regression",
+        "num_threads": 1,
+        "num_leaves": leaves,
+        "learning_rate": rate,
+        "min_data_in_leaf": minimum,
+        "seed": 917,
+        "verbosity": -1,
+        "force_col_wise": True,
+        "lambda_l2": 0.1,
+        "feature_fraction": feature,
+        "bagging_fraction": bag,
+        "bagging_freq": 1,
+        "linear_tree": name == "linear_leaves",
+        "linear_lambda": 3.0,
+        "extra_trees": name == "random_splits",
+    }
+    return train(params, Dataset(x, label=y), num_boost_round=limit // leaves)
 
-        def mse(n, model=model):
-            p = model.predict(valid, num_iteration=n, num_threads=1)
-            return np.mean((p - labels) ** 2)
 
-        best = min(rounds, key=mse)
-        yield name, Booster(model_str=model.model_to_string(num_iteration=best))
+def _prefix(model, limit, leaves, valid, labels):
+    rounds = [n // leaves for n in (128, 256, 512, 1024, 2048) if n <= limit]
+
+    def mse(n):
+        p = model.predict(valid, num_iteration=n, num_threads=1)
+        return np.mean((p - labels) ** 2)
+
+    return Booster(model_str=model.model_to_string(num_iteration=min(rounds, key=mse)))
+
+
+def _blend(x, y, valid, labels, choices, *, gated):
+    """Reassign shared tree capacity, reserving 480 leaves for the gates."""
+    trees = {}
+    for name, config in _TREES.items():
+        model = _forest(x, y, name, config)
+        trees[name] = _prefix(model, *config[:2], valid, labels)
+    choices.update((name, pred(model, valid)) for name, model in trees.items())
+
+    def score(candidates, consensus=None):
+        values = np.stack(list(candidates.values()))
+        gated_index = list(candidates).index("joint") if gated else None
+        weights = _stack(values, labels, gated_index=gated_index, consensus=consensus)
+        mse = np.mean((weights @ values - labels) ** 2)
+        return mse, dict(zip(candidates, weights.tolist(), strict=True))
+
+    best, weights = score(choices)
+    limit, leaves, *params = _TREES["deep"]
+    if trees["deep"].current_iteration() == limit // leaves and weights["deep"] > 0.5:
+        # When the biggest forest hits its cap and dominates, trade smaller
+        # forests for longer prefixes, weakest first. Always keep the joint fit.
+        longer = _forest(x, y, "deep", (3584, leaves, *params))
+        small = sorted((k for k in trees if k != "deep"), key=weights.get)
+        candidates = choices.copy()
+        for k, cap in zip(small, (2560, 3072, 3584), strict=True):
+            del candidates[k]
+            n = cap // leaves
+            candidates["deep"] = longer.predict(valid, num_iteration=n, num_threads=1)
+            loss, alternative = score(candidates)
+            if loss < best:
+                best, weights = loss, alternative
+                trees["deep"] = Booster(model_str=longer.model_to_string(num_iteration=n))
+    elif trees["deep"].current_iteration() <= 1024 // leaves and weights.get("joint", 0) <= 0.5:
+        # An early stop leaves room for another short path. Hold the original
+        # consensus fixed so a discarded proposal cannot change row weights.
+        config = (512, 32, 0.25, 2, 1.0, 1.0)
+        extra = _prefix(_forest(x, y, "extra", config), *config[:2], valid, labels)
+        consensus = np.median(np.stack(list(choices.values())), axis=0)
+        loss, alternative = score({**choices, "extra": pred(extra, valid)}, consensus)
+        if loss < best and alternative["extra"] > 0:
+            weights = alternative
+            trees["extra"] = extra
+    return {k: tree for k, tree in trees.items() if weights.get(k, 0) > 0}, weights
 
 
 def _shallow(x, y):
@@ -365,16 +522,11 @@ def fit_experts(x, y, *, validation, calibration, local=True):
         for gate, effect in zip(gates, coefficients[1:], strict=True):
             joint += gate.weight(valid, zv) * (zv @ effect)
         choices["joint"] = joint
-    trees = dict(_shared_trees(x, y, valid, labels))
-    choices.update((name, pred(model, valid)) for name, model in trees.items())
-    gated_index = list(choices).index("joint") if gates else None
-    blend = _stack(np.stack(list(choices.values())), labels, gated_index=gated_index)
-    weights = dict(zip(choices, blend.tolist(), strict=True))
+    trees, weights = _blend(x, y, valid, labels, choices, gated=bool(gates))
     coefficients *= weights.get("joint", 0)
     coefficients[0] += weights["ridge"] * base
     if weights.get("joint", 0) == 0:
         gates, coefficients = [], coefficients[:1]
     for i, entry in enumerate(history):
         entry["retained"] = i < len(gates)
-    trees = {name: model for name, model in trees.items() if weights[name] > 0}
     return ExpertRegressor(center, scale, coefficients, gates, trees, history, weights)
