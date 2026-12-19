@@ -1191,7 +1191,7 @@ struct Config {
   // check = >1
   int mixture_gate_num_leaves = 4;
 
-  // desc = learning rate for gate GBDT. Zero follows learning_rate
+  // desc = positive values set a fixed gate learning rate. Zero follows ``learning_rate`` except during K=2 squared-error warmup, which uses ``sqrt(learning_rate)`` when the rate is below one
   // check = >=0.0
   double mixture_gate_learning_rate = 0.0;
 

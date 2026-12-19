@@ -121,6 +121,16 @@ void MixtureGBDT::MStepGate() {
     }
   }
 
+  // The first E-step uses this gate as its prior. In binary squared-error
+  // regression, give the fixed warmup targets a larger step before the
+  // posteriors start moving. An explicit gate rate always takes precedence.
+  double rate = gate_config_->learning_rate;
+  if (binary_gate_ && config_->objective == "regression" &&
+      config_->mixture_gate_learning_rate == 0.0 &&
+      iter_ < config_->mixture_warmup_iters && rate < 1.0) {
+    rate = std::sqrt(rate);
+  }
+  gate_->SetGateLearningRate(rate);
   gate_->TrainOneIter(gate_grad, gate_hess);
 }
 

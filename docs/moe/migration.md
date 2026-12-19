@@ -2,6 +2,12 @@
 
 Rebuild the Python extension and native library together. The early-stopping callback uses a new native checkpoint API. Saved prediction models still use the mixture text format. Older headers may lack the gate type, which is inferred from the presence of gate trees.
 
+## Gate warmup
+
+For K=2 squared-error regression with `mixture_gate_learning_rate=0`, the gate uses the square root of the current `learning_rate` during `mixture_warmup_iters` when that rate is below 1. After warmup it follows the expert rate. Other objectives and K≥3 retain their previous behavior. An explicit positive gate rate always wins.
+
+To reproduce the previous constant-rate schedule, set `mixture_gate_learning_rate` to the same positive value as `learning_rate`. If a callback changes the expert rate, pass the same schedule for both parameters to reproduce the previous behavior. Existing saved predictions and the model format are unchanged.
+
 ## Two-expert gates
 
 New K=2 models store a single gate tree per round in `[binary_gate_model]`. Use the updated native library and Python package to read them. The new reader preserves both outputs of old `[gate_model]` files, including when resaving. K≥3 keeps its existing format.

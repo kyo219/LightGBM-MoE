@@ -260,12 +260,14 @@ def test_default_routing_and_gate_learning_rate():
             "mixture_num_experts": 2,
             "mixture_gate_num_leaves": 4,
             "mixture_init": "projected_interaction",
-            "mixture_gate_learning_rate": 0.2,
+            "mixture_gate_learning_rate": np.sqrt(0.2),
         },
         lgb.Dataset(x, label=y),
         num_boost_round=10,
+        callbacks=[lgb.reset_parameter(mixture_gate_learning_rate=[np.sqrt(0.2)] * 5 + [0.2] * 5)],
     )
     np.testing.assert_allclose(default.predict(x), explicit.predict(x))
+    np.testing.assert_allclose(default.predict_regime_proba(x), explicit.predict_regime_proba(x))
 
 
 @pytest.mark.parametrize(
@@ -381,3 +383,39 @@ def test_small_expert_leaf_updates_taper_nonwinner_mass(hard):
         mask = leaves == leaf
         expected = 0.15 * np.average((y - before[:, k])[mask], weights=w[mask])
         np.testing.assert_allclose(delta[mask], expected, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, [0.3, 0.3, 0.09]),
+        ({"mixture_gate_learning_rate": 0.04}, [0.04] * 3),
+        ({"objective": "regression_l1"}, [0.09] * 3),
+        ({"k": 3}, [0.09] * 3),
+        ({"learning_rate": 1.1}, [1.1] * 3),
+    ],
+)
+def test_gate_rate_scope_and_override(options, expected):
+    x = np.random.default_rng(101).normal(size=(1200, 4))
+    y = np.sign(x[:, 0]) * x[:, 2]
+    model = _model(x, y, mixture_warmup_iters=2, **{"learning_rate": 0.09, **options})
+    for _ in range(3):
+        model.update()
+    gate = model.get_gate_booster()
+    trees = gate.dump_model()["tree_info"]
+    rates = [t["shrinkage"] for t in trees[:: gate.num_model_per_iteration()]]
+    np.testing.assert_allclose(rates, expected)
+
+
+def test_gate_warmup_follows_rate_resets():
+    x = np.random.default_rng(101).normal(size=(1200, 4))
+    y = np.sign(x[:, 0]) * x[:, 2]
+    model = _model(x, y, mixture_warmup_iters=3, learning_rate=0.04)
+    explicit = _model(x, y, mixture_warmup_iters=3, learning_rate=0.04, mixture_gate_learning_rate=0.2)
+    for rate, gate_rate in [(0.04, 0.2), (0.09, 0.3), (0.16, 0.4), (0.16, 0.16), (0.09, 0.09)]:
+        model.reset_parameter({"learning_rate": rate})
+        explicit.reset_parameter({"learning_rate": rate, "mixture_gate_learning_rate": gate_rate})
+        model.update()
+        explicit.update()
+        np.testing.assert_allclose(model.predict_regime_proba(x), explicit.predict_regime_proba(x))
+        np.testing.assert_allclose(model.predict(x), explicit.predict(x))

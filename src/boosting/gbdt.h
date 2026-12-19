@@ -225,6 +225,9 @@ class GBDT : public GBDTBase {
   */
   bool TrainOneIter(const score_t* gradients, const score_t* hessians) override;
 
+  // Adjust gate shrinkage without rebuilding histograms or resetting sampling.
+  void SetGateLearningRate(double rate) { shrinkage_rate_ = rate; }
+
   // Seed a regression expert before its caller computes the first gradients.
   void InitializeExpertScore(double score);
 

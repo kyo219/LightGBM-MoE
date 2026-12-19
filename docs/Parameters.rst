@@ -1456,7 +1456,7 @@ Mixture-of-Experts Parameters
 
 -  ``mixture_gate_learning_rate`` :raw-html:`<a id="mixture_gate_learning_rate" title="Permalink to this parameter" href="#mixture_gate_learning_rate">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``mixture_gate_learning_rate >= 0.0``
 
-   -  learning rate for gate GBDT. Zero follows learning_rate
+   -  positive values set a fixed gate learning rate. Zero follows ``learning_rate`` except during K=2 squared-error warmup, which uses ``sqrt(learning_rate)`` when the rate is below one
 
 -  ``mixture_gate_lambda_l2`` :raw-html:`<a id="mixture_gate_lambda_l2" title="Permalink to this parameter" href="#mixture_gate_lambda_l2">&#x1F517;&#xFE0E;</a>`, default = ``1.0``, type = double, constraints: ``mixture_gate_lambda_l2 >= 0.0``
 

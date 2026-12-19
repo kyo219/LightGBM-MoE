@@ -27,6 +27,8 @@ Each expert fits one tree to the gradients and Hessians of its own objective, we
 
 For K=2, a single tree per round produces the first logit u. The pair `(u, −u)` gives `g₀ = sigmoid(2u/T)` and `g₁ = 1 − g₀`. Two independent logits a and b give the same distribution when u = (a − b)/2. The two softmax gradients have opposite signs and the diagonal curvatures agree. Training uses the original first coordinate's gradient and curvature, preserving its learning rate and L2 scale. Independent random tree construction in older versions could break this symmetry. Older files therefore keep both scores. K≥3 fits one tree per output.
 
+The first E-step uses the gate fitted to the initial assignments. With two experts and squared-error regression, automatic gate shrinkage is `sqrt(η)` during warmup for `0 < η < 1`, then `η`. Here η is the current expert learning rate. This empirical schedule moves the gate closer to the initial assignments before it receives changing posteriors. It adds no trees. The rate is applied to the gate tree alone, leaving gradient, Hessian, regularization and expert shrinkage unchanged. [Evaluation](benchmark-results.ja.md) · [Overrides](migration.md#gate-warmup)
+
 The gate fits the entire responsibility distribution with soft cross-entropy. For `p = softmax(z/T)` the gradient and diagonal curvature approximation per unit row weight are
 
 ```
