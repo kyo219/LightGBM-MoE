@@ -203,6 +203,73 @@ class LocalModel:
             raise ValueError("Expected finite features in training column order")
         return x
 
+    def _calibration(self, x, y, tolerance):
+        x = self._features(x)
+        y = np.asarray(y, dtype=float)
+        if len(x) < 4 or y.shape != (len(x),) or not np.isfinite(y).all():
+            raise ValueError("Expected at least four calibration rows with finite targets")
+        if not np.isfinite(tolerance) or not 0 <= tolerance < 1:
+            raise ValueError("Expected 0 <= tolerance < 1")
+        history = [dict(record) for record in self.history]
+        stages = [h for h in history if h["choice"] != "stop" and not h.get("removed")]
+        if len(stages) != len(self.blocks):
+            raise ValueError("Growth history and model disagree")
+        return x, y, history, stages
+
+    def checkpoint(self, x, y, *, tolerance=0.005):
+        """Return a shorter prefix chosen on calibration rows, including ordinary updates.
+
+        Compare all prefixes with the final prediction on both halves. Among
+        prefixes passing that guard, keep the earliest within tolerance of
+        the best mean squared error. Initial trees are always retained.
+        """
+        x, y, history, stages = self._calibration(x, y, tolerance)
+        errors = self.contributions(x).cumsum(axis=1) - y[:, None]
+        losses = np.mean(errors**2, axis=0)
+        eligible = np.ones(len(losses), dtype=bool)
+        for half in np.array_split(errors, 2):
+            mse = np.mean(half**2, axis=0)
+            eligible &= mse <= (1 + 2 * tolerance) * mse[-1]
+        limit = losses[eligible].min() * (1 + tolerance)
+        end = int(np.flatnonzero(eligible & (losses <= limit))[0])
+        for record in stages[end:]:
+            record["removed"] = True
+        return LocalModel(self.initial, self.blocks[:end], history)
+
+    def prune(self, x, y, *, tolerance=0.005):
+        """Return a new model with dispensable experts removed on fresh calibration rows.
+
+        Keep all other corrections fixed. Limit the cumulative relative MSE
+        increase to tolerance and each half's increase to twice tolerance.
+        Use different rows for fitting, growth, pruning and final evaluation.
+        """
+        x, y, history, stages = self._calibration(x, y, tolerance)
+        contributions = self.contributions(x)
+        remaining = {i for i, step in enumerate(stages) if step["choice"] in ("product", "local_linear")}
+        keep = np.ones(len(self.blocks), dtype=bool)
+
+        def losses(err):
+            a, b = np.array_split(err, 2)
+            return np.array([np.mean(v**2) for v in (err, a, b)])
+
+        error = contributions.sum(axis=1) - y
+        start = current = losses(error)
+        limit = 1 + tolerance * np.array([1.0, 2.0, 2.0])
+        while remaining:
+            best = None
+            for i in sorted(remaining):
+                trial = losses(error - contributions[:, i + 1])
+                if np.all(trial <= np.minimum(start, current) * limit) and (best is None or trial[0] < best[0][0]):
+                    best = trial, i
+            if best is None:
+                break
+            current, i = best
+            stages[i]["removed"] = True
+            keep[i] = False
+            remaining.remove(i)
+            error -= contributions[:, i + 1]
+        return LocalModel(self.initial, [b for b, k in zip(self.blocks, keep, strict=True) if k], history)
+
     def save_model(self, filename):
         """Save LightGBM text models and linear coefficients in one JSON file."""
         records = []

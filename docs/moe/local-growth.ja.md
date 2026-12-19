@@ -115,3 +115,46 @@ python examples/benchmark_growth.py --out "$out/growth.csv"
 ```
 
 [比較コード](../../examples/benchmark_local_growth.py) · [通常木の探索](../../examples/benchmark_more_trees.py) · [集計と図](../../examples/report_local_growth.py) · [時系列の追試](../../examples/confirm_local_time.py)。旧案の `benchmark_rollout.py` だけは[前回の検証用ライブラリ](discovery.ja.md#再現)を使い、`--out "$out/rollout.csv"` を指定する。CSVの課題名 `null` は切替なしを示すので、pandasでは `keep_default_na=False, na_values=[""]` で読む。
+
+## 追加した専門家を後から外す実験
+
+基準コミットは `0bbd15cb`。[追試計画](../../bench_results/local_growth/pruning-plan.ja.md)と[比較コード](../../examples/benchmark_pruning.py)を参照。確認用のデータを別に確保できる場合に使う。どちらも元のモデルを変更せず新しいモデルを返す。学習履歴は残り、除外した段階には `removed=True` が付く。予測への寄与は残った段階のみ返す。
+
+```python
+# 順に学習、構成選択、確認、テスト。前の例と同じ x と y を使用
+m = fit(x[:4000], y[:4000], x[4000:4500], y[4000:4500])
+fewer_experts = m.prune(x[4500:5000], y[4500:5000])
+shorter = m.checkpoint(x[4500:5000], y[4500:5000])
+for candidate in (m, fewer_experts, shorter):
+    print(len(candidate.blocks), len(candidate.experts),
+          np.sqrt(np.mean((candidate.predict(x[5000:]) - y[5000:])**2)))
+```
+
+- `prune` は他の補正を固定したまま、外した後の確認MSEが最も小さい専門家から順に削除する。既定では元のモデルと削除直前の両方に対し、確認MSEの悪化は全体0.5%以内、前後半は各1%以内とする。
+- `checkpoint` は通常木を含め段階単位で巻き戻す。前後半のどちらでも最終版よりMSEが1%を超えて悪化しない候補のうち、最良MSEの0.5%以内の最も短いモデルを残す。初期16本は残す。
+- いずれも確認行の誤差に対する条件であり、テストでの精度は保証しない。最終テストで選び直さない。
+
+### オフィスCO₂の失敗を切り分ける
+
+以前の第3期間で、最初の専門家を加えるとテストRMSEは50.36から49.04へ下がった。次の通常木24本で65.44に上昇し、最後は69.00。構成選択期間では同じ段階で20.31→19.15→17.26と改善し続け、最後は13.62だった。[5件を1件ずつ除いた結果](../../bench_results/local_growth/office.csv)と[全32通りと全段階の診断](../../bench_results/local_growth/office_subsets.csv)を見ると、他の補正を固定して専門家の残し方だけを変えてもテスト最良は67.81。これらは外側の正解を参照した事後診断で、実運用で選べる成績ではない。
+
+### 独立した確認区間での比較
+
+成長と削除の判断に別の区間を使い、どちらでも未使用の行を評価した。実測は過去の2分割の学習行の共通部分で訓練したため、上の診断より学習行が少ない。特にオフィスでは追試の成長時に専門家が選ばれなかった。元の失敗を未然に防げたとは結論できない。
+
+| 比較 | 対象 | 変更前→後 | RMSEが1%超改善／1%超悪化 |
+|---|---|---|---|
+| 専門家だけを削除 | 実測53分割 | 専門家10→8件 | 0／0 |
+| 専門家だけを削除 | 合成120系列 | 専門家78→77件 | 0／0 |
+| 通常木も含めて巻き戻す | 実測53分割 | 追加更新338→203段 | 5／5 |
+| 通常木も含めて巻き戻す | 合成120系列 | 追加更新860→663段 | 4／5 |
+
+各行は削除前の同じモデルに対する比較。段数は予測時間やバイト数とは一致しない。巻き戻しで実測の追加段数は39.9%減少したが、精度の改善は一貫しない。[削除実験](../../bench_results/local_growth/pruning.csv)と[巻き戻し実験](../../bench_results/local_growth/checkpoint.csv)は合成系列を変えた。実測データは再利用している。
+
+巻き戻し実験では全体モデル側にも同じ短縮を適用し、確認区間で局所方式のMSEが1%以上改善し、各半分での悪化が1%以内のときだけ局所方式を残す対照も置いた。この手順で局所方式を使うと、短縮済み全体モデル比で合成120系列中45件が1%超改善、1%超悪化は0件。実測では53分割中、残った専門家は合計1件で、1%超の改善・悪化とも0件だった。実測での改善が専門家の追加によるものかどうかは、通常木にも同じ停止規則を適用して判断する必要がある。
+
+```bash
+python examples/benchmark_pruning.py --out "$out"
+python examples/benchmark_pruning.py --checkpoint --out "$out"
+python examples/diagnose_office_growth.py --out "$out/office_subsets.csv"
+```
