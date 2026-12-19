@@ -163,10 +163,10 @@ def test_predictive_gate_rejects_incompatible_settings(options):
         _model(x, x[:, 0], mixture_gate_mse_weight=1, **options)
 
 
-def test_predictive_gate_multistep_roundtrip_and_warmup():
+def test_predictive_gate_roundtrip_and_warmup():
     x = np.random.default_rng(931).normal(size=(1500, 5))
     y = np.choose(np.digitize(x[:, 0], [-0.45, 0.45]), [-4, 0, 4]) * x[:, 2] + x[:, 3]
-    options = {"k": 3, "mixture_init": "projected_interaction", "mixture_gate_iters_per_round": 2}
+    options = {"k": 3, "mixture_init": "projected_interaction"}
     legacy = _model(x, y, **options)
     model = _model(x, y, mixture_gate_mse_weight=1, **options)
     for _ in range(5):
@@ -241,7 +241,6 @@ def test_extreme_expert_choice_preserves_probability_mass(hard, capacity):
         x,
         y,
         mixture_routing_mode="expert_choice",
-        mixture_estimate_variance=False,
         mixture_expert_choice_hard=hard,
         mixture_expert_capacity_factor=capacity,
     )

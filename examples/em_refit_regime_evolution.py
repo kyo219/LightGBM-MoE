@@ -61,7 +61,6 @@ def common_params() -> dict:
         "boosting": "mixture",
         "mixture_num_experts": 2,
         "mixture_gate_type": "gbdt",
-        "mixture_estimate_variance": True,
         "mixture_warmup_iters": WARMUP,
         "objective": "regression",
         "num_leaves": 16,

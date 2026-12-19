@@ -381,7 +381,16 @@ class Booster {
     }
     CheckDatasetResetConfig(config_, param);
 
-    config_.Set(param);
+    if (const auto* mixture = dynamic_cast<const MixtureGBDT*>(boosting_.get())) {
+      // Validate the merged settings before touching the live configuration.
+      // Otherwise one rejected update can poison all subsequent resets.
+      new_config = config_;
+      new_config.Set(param);
+      mixture->CheckResetConfig(&new_config);
+      config_ = std::move(new_config);
+    } else {
+      config_.Set(param);
+    }
 
     OMP_SET_NUM_THREADS(config_.num_threads);
 

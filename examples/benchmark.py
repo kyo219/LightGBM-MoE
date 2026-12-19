@@ -925,6 +925,8 @@ def create_objective_moe(
             params["max_depth"] = trial.suggest_int("max_depth", 3, 12)
             params["min_data_in_leaf"] = trial.suggest_int("min_data_in_leaf", 5, 100)
 
+        # Optuna stores individual draw names, while native training needs the assembled arrays.
+        trial.set_user_attr("training_params", params)
         return evaluate_cv(
             X,
             y,
@@ -986,7 +988,6 @@ def create_objective_moe_expert_choice(
             # Expert Choice Routing parameters
             "mixture_routing_mode": "expert_choice",
             "mixture_expert_capacity_factor": trial.suggest_float("mixture_expert_capacity_factor", 0.8, 1.5),
-            "mixture_expert_choice_score": "combined",
             "mixture_expert_choice_hard": trial.suggest_categorical("mixture_expert_choice_hard", [True, False]),
             "mixture_init": trial.suggest_categorical("mixture_init", ["interaction", "projected_interaction"]),
             "mixture_gate_num_leaves": trial.suggest_categorical("mixture_gate_num_leaves", [2, 4, 6, 8]),
@@ -1028,6 +1029,8 @@ def create_objective_moe_expert_choice(
             params["max_depth"] = trial.suggest_int("max_depth", 3, 12)
             params["min_data_in_leaf"] = trial.suggest_int("min_data_in_leaf", 5, 100)
 
+        # Optuna stores individual draw names, while native training needs the assembled arrays.
+        trial.set_user_attr("training_params", params)
         return evaluate_cv(
             X,
             y,
@@ -1043,31 +1046,13 @@ def create_objective_moe_expert_choice(
 # =============================================================================
 # MoE Analysis (Regime Separation & Expert Differentiation)
 # =============================================================================
-def analyze_moe(X, y, regime_true, best_params, config: BenchmarkConfig, is_expert_choice: bool = False):
-    """Analyze MoE model: regime separation & expert differentiation.
+def _expert_settings(params):
+    keys = ("mixture_expert_max_depths", "mixture_expert_num_leaves", "mixture_expert_min_data_in_leaf")
+    return zip(*(params[key].split(",") for key in keys), strict=True)
 
-    Parameters
-    ----------
-    is_expert_choice : bool
-        If True, include Expert Choice routing fixed parameters.
-        Optuna's best_params only contains trial.suggest_* values,
-        so fixed params like mixture_routing_mode must be added separately.
-    """
-    full_params = {
-        "objective": "regression",
-        "boosting": "mixture",
-        "verbose": -1,
-        "num_threads": 4,
-        "seed": config.seed,
-    }
-    full_params.update(best_params)
 
-    # Add Expert Choice fixed parameters if needed
-    # These are not in best_params because they're not trial.suggest_* values
-    if is_expert_choice:
-        full_params["mixture_routing_mode"] = "expert_choice"
-        full_params["mixture_r_smoothing"] = "none"
-
+def analyze_moe(X, y, regime_true, full_params, config: BenchmarkConfig):
+    """Refit the winning CV configuration, including fixed and per-expert settings."""
     train_data = lgb.Dataset(X, label=y)
     model = lgb.train(full_params, train_data, num_boost_round=config.num_boost_round)
 
@@ -1173,12 +1158,12 @@ def run_benchmark(
     )
     results["MoE"] = {
         "rmse": study_moe.best_value,
-        "params": study_moe.best_params,
+        "params": study_moe.best_trial.user_attrs["training_params"],
         "time": time.time() - start,
     }
     print(f"  Best RMSE: {study_moe.best_value:.4f}")
 
-    # 3. MoE-PE (Per-Expert with routing search)
+    # 3. MoE-PE (Per-Expert)
     print(f"\n[3] MoE-PE (Per-Expert) ({config.n_trials} trials)...")
     start = time.time()
     study_moe_pe = optuna.create_study(direction="minimize")
@@ -1196,21 +1181,19 @@ def run_benchmark(
     )
     results["MoE-PE"] = {
         "rmse": study_moe_pe.best_value,
-        "params": study_moe_pe.best_params,
+        "params": study_moe_pe.best_trial.user_attrs["training_params"],
         "time": time.time() - start,
     }
     print(f"  Best RMSE: {study_moe_pe.best_value:.4f}")
 
     # MoE Analysis
     print("\n[4] MoE Analysis (Regime Separation & Expert Differentiation)...")
-    moe_routing = study_moe.best_params.get("mixture_routing_mode", "token_choice")
-    moe_pe_routing = study_moe_pe.best_params.get("mixture_routing_mode", "token_choice")
-    analysis_moe = analyze_moe(
-        X, y, regime_true, study_moe.best_params, config, is_expert_choice=(moe_routing == "expert_choice")
-    )
-    analysis_moe_pe = analyze_moe(
-        X, y, regime_true, study_moe_pe.best_params, config, is_expert_choice=(moe_pe_routing == "expert_choice")
-    )
+    moe_params = results["MoE"]["params"]
+    pe_params = results["MoE-PE"]["params"]
+    moe_routing = moe_params.get("mixture_routing_mode", "token_choice")
+    moe_pe_routing = pe_params.get("mixture_routing_mode", "token_choice")
+    analysis_moe = analyze_moe(X, y, regime_true, moe_params, config)
+    analysis_moe_pe = analyze_moe(X, y, regime_true, pe_params, config)
     results["analysis_moe"] = analysis_moe
     results["analysis_moe_pe"] = analysis_moe_pe
 
@@ -1775,18 +1758,11 @@ def generate_markdown_report(all_results: dict, config: BenchmarkConfig) -> str:
         lines.append(f"- routing_mode: {pe_routing}")
         lines.append(f"- gate_num_leaves: {pe_params.get('mixture_gate_num_leaves', 'N/A')}")
 
-        # Extract per-expert tree params
-        max_depths = [pe_params.get(f"max_depth_{k}", "?") for k in range(num_experts)]
-        num_leaves = [pe_params.get(f"num_leaves_{k}", "?") for k in range(num_experts)]
-        min_data = [pe_params.get(f"min_data_in_leaf_{k}", "?") for k in range(num_experts)]
-        roles = [pe_params.get(f"role_{k}", "?") for k in range(num_experts)]
-
-        # Create a table for per-expert params with role names
         lines.append("")
-        lines.append("| Expert | Role | max_depth | num_leaves | min_data_in_leaf |")
-        lines.append("|--------|------|-----------|------------|------------------|")
-        for k in range(num_experts):
-            lines.append(f"| E{k} | {roles[k]} | {max_depths[k]} | {num_leaves[k]} | {min_data[k]} |")
+        lines.append("| Expert | max_depth | num_leaves | min_data_in_leaf |")
+        lines.append("|--------|-----------|------------|------------------|")
+        for k, (depth, leaves, count) in enumerate(_expert_settings(pe_params)):
+            lines.append(f"| E{k} | {depth} | {leaves} | {count} |")
         lines.append("")
 
         lines.append(f"- learning_rate: {pe_params.get('learning_rate', 'N/A'):.4f}")
@@ -1866,9 +1842,6 @@ def print_final_summary(all_results: dict):
         pe_params = results["MoE-PE"]["params"]
         pe_k = pe_params.get("mixture_num_experts", 2)
         pe_routing = pe_params.get("mixture_routing_mode", "token_choice")
-        depths = [pe_params.get(f"max_depth_{k}", "?") for k in range(pe_k)]
-        leaves = [pe_params.get(f"num_leaves_{k}", "?") for k in range(pe_k)]
-        min_data = [pe_params.get(f"min_data_in_leaf_{k}", "?") for k in range(pe_k)]
         print(
             f"  MoE-PE:    K={pe_k}, routing={pe_routing}, "
             f"lr={pe_params.get('learning_rate', 0):.4f}"
@@ -1877,8 +1850,8 @@ def print_final_summary(all_results: dict):
             f"             gate leaves={pe_params.get('mixture_gate_num_leaves', 4)}, "
             f"MSE weight={pe_params.get('mixture_gate_mse_weight', 0)}"
         )
-        for k in range(pe_k):
-            print(f"             E{k}: depth={depths[k]}, leaves={leaves[k]}, min_data={min_data[k]}")
+        for k, (depth, leaves, count) in enumerate(_expert_settings(pe_params)):
+            print(f"             E{k}: depth={depth}, leaves={leaves}, min_data={count}")
 
     print("\n" + "=" * 140)
 

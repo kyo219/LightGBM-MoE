@@ -41,18 +41,28 @@ double MixtureGBDT::ComputePointwiseLoss(double y, double pred) const {
   return diff * diff;
 }
 
+void MixtureGBDT::ComputeDensityTerms(std::vector<double>* log_norm,
+                                      std::vector<double>* inv_scale,
+                                      bool include_constant) const {
+  for (int k = 0; k < num_experts_; ++k) {
+    const double s = std::max(expert_variance_[k], kMixtureEpsilon);
+    if (e_step_loss_type_ == "l2") {
+      // The Gaussian constant cancels in routing but matters for likelihood.
+      (*log_norm)[k] = -0.5 * (std::log(s) + (include_constant ? std::log(2.0 * M_PI) : 0.0));
+      (*inv_scale)[k] = 0.5 / s;
+    } else {
+      (*log_norm)[k] = e_step_loss_type_ == "l1" ? -std::log(2.0 * s) : 0.0;
+      (*inv_scale)[k] = 1.0 / s;
+    }
+  }
+}
+
 void MixtureGBDT::EStep() {
-  // NOTE: Token Choice routing is prone to Expert Collapse without load balancing.
-  // Use mixture_load_balance_alpha > 0 to enable auxiliary load balancing loss.
-  // Alternatively, use Expert Choice routing (mixture_routing_mode="expert_choice").
-  const label_t* labels = train_data_->metadata().label();
+  const auto* labels = train_data_->metadata().label();
   const auto* weights = train_data_->metadata().weights();
-  const double alpha = config_->mixture_e_step_alpha;
   const double lb_alpha = config_->mixture_load_balance_alpha;
-  const bool estimate_var = config_->mixture_estimate_variance;
-  // When gate_type="none", force loss_only mode (no gate probabilities available)
-  const std::string mode = (config_->mixture_gate_type == "none")
-      ? "loss_only" : config_->mixture_e_step_mode;
+  const bool use_prior = config_->mixture_gate_type != "none" && config_->mixture_e_step_mode != "loss_only";
+  const bool use_loss = config_->mixture_e_step_mode != "gate_only";
 
   // Precompute load balance penalty for each expert
   // penalty_k = lb_alpha * log(load_k * K)
@@ -67,40 +77,8 @@ void MixtureGBDT::EStep() {
     }
   }
 
-  // Precompute the per-expert log-density normalizer that does NOT depend on i.
-  //   Gaussian (l2): log p(y|x,f,σ²) = -0.5 log(2πσ²) - (y-f)²/(2σ²)
-  //                  → norm_k = -0.5 log(2π σ_k²)         and  scale_k = 1/(2σ_k²)
-  //   Laplace (l1):  log p(y|x,f,b)  = -log(2b) - |y-f|/b
-  //                  → norm_k = -log(2 b_k)                and  scale_k = 1/b_k
-  //   quantile/other: no proper density. Treat the loss as a pseudo-energy
-  //                   using a single scale, no normalizer (cancels in softmax).
-  std::vector<double> log_norm(num_experts_, 0.0);
-  std::vector<double> inv_scale(num_experts_, alpha);
-  if (estimate_var) {
-    for (int k = 0; k < num_experts_; ++k) {
-      const double s = std::max(expert_variance_[k], kMixtureEpsilon);
-      if (e_step_loss_type_ == "l1") {
-        // s holds Laplace b_k.
-        log_norm[k]  = -std::log(2.0 * s);
-        inv_scale[k] = 1.0 / s;
-      } else if (e_step_loss_type_ == "l2") {
-        // s holds variance σ_k². Constant 0.5*log(2π) is sample-independent
-        // and cancels under softmax across k *only if* it doesn't depend on
-        // k — which it doesn't, so we drop it for cleanliness. The
-        // -0.5*log(σ_k²) term DOES depend on k and is essential.
-        log_norm[k]  = -0.5 * std::log(s);
-        inv_scale[k] = 1.0 / (2.0 * s);
-      } else {
-        // quantile / other: 1/scale acts as alpha; no normalizer.
-        log_norm[k]  = 0.0;
-        inv_scale[k] = 1.0 / s;
-      }
-    }
-  }
-
-  // Integer mode dispatch hoisted out of the hot loop (string compares per
-  // (i, k) pair are measurable at N·K per iteration).
-  const int mode_kind = (mode == "gate_only") ? 1 : (mode == "loss_only") ? 2 : 0;
+  std::vector<double> log_norm(num_experts_), inv_scale(num_experts_);
+  ComputeDensityTerms(&log_norm, &inv_scale);
 
   #pragma omp parallel num_threads(OMP_NUM_THREADS())
   {
@@ -116,50 +94,28 @@ void MixtureGBDT::EStep() {
 
     #pragma omp for schedule(static)
     for (data_size_t i = 0; i < num_data_; ++i) {
+      const size_t off = static_cast<size_t>(i) * num_experts_;
+      double* row = use_expert_choice_ ? affinity_scores_.data() + off : scores;
+      const bool active = !weights || weights[i] > 0;
       for (int k = 0; k < num_experts_; ++k) {
-        double score = 0.0;
-
-        if (mode_kind == 1 || (weights && weights[i] == 0)) {
-        // Prior π_k(x) = bias-free softmax of gate logits. The load-balance
-        // bias is a routing nudge (DeepSeek), not a probabilistic prior;
-        // mixing it into the responsibility softmax forces the gate to
-        // learn to undo bias each iter — defeats the point.
-        const double gate_prob = gate_proba_no_bias_[i * num_experts_ + k];
-        score = std::log(gate_prob + kMixtureEpsilon);
-        } else if (mode_kind == 2) {
-        const double expert_p = expert_pred_sm_[i * num_experts_ + k];
-        const double loss = ComputePointwiseLoss(labels[i], expert_p);
-        if (estimate_var) {
-          score = log_norm[k] - inv_scale[k] * loss;
-        } else {
-          score = -alpha * loss;
+        // Both routing strategies start from the same bias-free log scores.
+        double score = use_prior ? std::log(gate_proba_no_bias_[off + k] + kMixtureEpsilon) : 0.0;
+        if (use_loss && active) {
+          score += log_norm[k];
+          score -= inv_scale[k] * ComputePointwiseLoss(labels[i], expert_pred_sm_[off + k]);
         }
-        } else {
-        // em mode: log π_k(x) + log p(y | x, f_k, scale_k); π_k is bias-free
-        // (see gate_only branch above for rationale).
-        const double gate_prob = gate_proba_no_bias_[i * num_experts_ + k];
-        const double expert_p = expert_pred_sm_[i * num_experts_ + k];
-        const double loss = ComputePointwiseLoss(labels[i], expert_p);
-        if (estimate_var) {
-          score = std::log(gate_prob + kMixtureEpsilon)
-                + log_norm[k] - inv_scale[k] * loss;
-        } else {
-          score = std::log(gate_prob + kMixtureEpsilon) - alpha * loss;
-        }
-        }
-
-        scores[k] = score - load_penalty[k];
+        row[k] = score - load_penalty[k];
       }
-
-      Softmax(scores, num_experts_,
-              responsibilities_.data() + i * num_experts_);
+      if (!use_expert_choice_) Softmax(row, num_experts_, responsibilities_.data() + off);
     }
+  }
+  if (use_expert_choice_) {
+    SelectTopSamplesPerExpert();
+    ConvertSelectionToResponsibilities();
   }
 }
 
 void MixtureGBDT::UpdateExpertVariances() {
-  if (!config_->mixture_estimate_variance) return;
-
   const label_t* labels = train_data_->metadata().label();
   const auto* weights = train_data_->metadata().weights();
   // Standard MoE M-step for the noise scale (per Jordan-Jacobs):
@@ -249,25 +205,8 @@ double MixtureGBDT::ComputeMarginalLogLikelihood() const {
   }
   const label_t* labels = train_data_->metadata().label();
   const auto* weights = train_data_->metadata().weights();
-  const bool estimate_var = config_->mixture_estimate_variance;
-
-  std::vector<double> log_norm(num_experts_, 0.0);
-  std::vector<double> inv_scale(num_experts_, config_->mixture_e_step_alpha);
-  if (estimate_var) {
-    for (int k = 0; k < num_experts_; ++k) {
-      const double s = std::max(expert_variance_[k], kMixtureEpsilon);
-      if (e_step_loss_type_ == "l1") {
-        log_norm[k]  = -std::log(2.0 * s);
-        inv_scale[k] = 1.0 / s;
-      } else if (e_step_loss_type_ == "l2") {
-        log_norm[k]  = -0.5 * (std::log(2.0 * M_PI) + std::log(s));
-        inv_scale[k] = 1.0 / (2.0 * s);
-      } else {
-        log_norm[k]  = 0.0;
-        inv_scale[k] = 1.0 / s;
-      }
-    }
-  }
+  std::vector<double> log_norm(num_experts_), inv_scale(num_experts_);
+  ComputeDensityTerms(&log_norm, &inv_scale, true);
 
   double total = 0.0;
   #pragma omp parallel num_threads(OMP_NUM_THREADS()) reduction(+:total)
@@ -285,28 +224,11 @@ double MixtureGBDT::ComputeMarginalLogLikelihood() const {
     for (data_size_t i = 0; i < num_data_; ++i) {
       double max_term = -std::numeric_limits<double>::infinity();
       for (int k = 0; k < num_experts_; ++k) {
-      // Prior π_k(x) is bias-free, matching the E-step. ELBO is the model
-      // log-likelihood; the routing-side bias is not part of the model.
-      const double pi  = gate_proba_no_bias_[i * num_experts_ + k];
-      const double f   = expert_pred_sm_[i * num_experts_ + k];
-      const double y   = static_cast<double>(labels[i]);
-      double loss;
-      if (e_step_loss_type_ == "l1") {
-        loss = std::fabs(y - f);
-      } else if (e_step_loss_type_ == "quantile") {
-        // Quantile has no proper density. We treat the asymmetric pinball
-        // loss as a Laplace-style log-density exponent (matches the E-step
-        // and UpdateExpertVariances). Without this branch the ELBO used
-        // squared residuals while EStep used pinball — different "models"
-        // in two diagnostics meant the logged number was uninterpretable.
-        loss = ComputePointwiseLoss(y, f);
-      } else {
-        loss = (y - f) * (y - f);
-      }
-      const double t = std::log(pi + kMixtureEpsilon)
-                     + log_norm[k] - inv_scale[k] * loss;
-      terms[k] = t;
-      if (t > max_term) max_term = t;
+        const size_t idx = static_cast<size_t>(i) * num_experts_ + k;
+        const double loss = ComputePointwiseLoss(labels[i], expert_pred_sm_[idx]);
+        terms[k] = std::log(gate_proba_no_bias_[idx] + kMixtureEpsilon)
+                   + log_norm[k] - inv_scale[k] * loss;
+        max_term = std::max(max_term, terms[k]);
       }
       double sum_exp = 0.0;
       for (int k = 0; k < num_experts_; ++k) {
@@ -357,80 +279,6 @@ void MixtureGBDT::UpdateExpertLoad() {
       load_str += std::to_string(expert_load_[k]).substr(0, 5) + " ";
     }
     Log::Debug("MixtureGBDT: Expert loads (aux) = [%s]", load_str.c_str());
-  }
-}
-
-void MixtureGBDT::EStepExpertChoice() {
-  // Step 1: Compute affinity scores
-  ComputeAffinityScores();
-
-  // Step 2: Each expert selects top-C samples
-  SelectTopSamplesPerExpert();
-
-  // Step 3: Convert selection to soft responsibilities
-  ConvertSelectionToResponsibilities();
-}
-
-void MixtureGBDT::ComputeAffinityScores() {
-  const label_t* labels = train_data_->metadata().label();
-  const auto* weights = train_data_->metadata().weights();
-  const double alpha = config_->mixture_e_step_alpha;
-  const std::string& score_type = config_->mixture_expert_choice_score;
-  const bool estimate_var = config_->mixture_estimate_variance;
-
-  // Same per-expert log-density terms as EStep. Before this, Expert-Choice
-  // silently ignored mixture_estimate_variance (default true) and always
-  // used the legacy fixed-alpha energy — so the y-scale-dependent alpha
-  // problem PR #24 fixed for Token-Choice persisted here, and the σ_k² that
-  // UpdateExpertVariances kept estimating fed the ELBO diagnostic but not
-  // the actual routing objective. Affinity now uses
-  // log π_k + log p(y | f_k, σ_k²), consistent with the E-step posterior.
-  std::vector<double> log_norm(num_experts_, 0.0);
-  std::vector<double> inv_scale(num_experts_, alpha);
-  if (estimate_var) {
-    for (int k = 0; k < num_experts_; ++k) {
-      const double s = std::max(expert_variance_[k], kMixtureEpsilon);
-      if (e_step_loss_type_ == "l1") {
-        log_norm[k]  = -std::log(2.0 * s);
-        inv_scale[k] = 1.0 / s;
-      } else if (e_step_loss_type_ == "l2") {
-        log_norm[k]  = -0.5 * std::log(s);
-        inv_scale[k] = 1.0 / (2.0 * s);
-      } else {
-        log_norm[k]  = 0.0;
-        inv_scale[k] = 1.0 / s;
-      }
-    }
-  }
-
-  #pragma omp parallel for num_threads(OMP_NUM_THREADS()) schedule(static)
-  for (data_size_t i = 0; i < num_data_; ++i) {
-    for (int k = 0; k < num_experts_; ++k) {
-      double score = 0.0;
-
-      if (score_type == "gate" || score_type == "combined") {
-        // Affinity = log π_k − α·loss is the same "score" form as the E-step:
-        // bias does not enter the prior, only routing. Reading the bias-free
-        // prior keeps Expert-Choice's affinity consistent with Token-Choice.
-        double gate_prob = gate_proba_no_bias_[i * num_experts_ + k];
-        score += std::log(gate_prob + kMixtureEpsilon);
-      }
-
-      if ((!weights || weights[i] > 0) && (score_type == "loss" || score_type == "combined")) {
-        double expert_p = expert_pred_sm_[i * num_experts_ + k];
-        double loss = ComputePointwiseLoss(labels[i], expert_p);
-        if (estimate_var) {
-          score += log_norm[k] - inv_scale[k] * loss;
-        } else {
-          score -= alpha * loss;
-        }
-      }
-
-      // Note: expert_bias_ is already applied in Forward() via gate softmax.
-      // Do NOT add it here to avoid double application.
-
-      affinity_scores_[i * num_experts_ + k] = score;
-    }
   }
 }
 
@@ -513,10 +361,8 @@ void MixtureGBDT::UpdateExpertBias() {
   // imbalanced (e.g., 70:30). Bidirectional balancing would fight against
   // the correct solution.
   //
-  // min_usage = 1 / (balance_factor * K)
-  // e.g., factor=10, K=2 -> min_usage = 5%, allows 95:5 imbalance
-
-  const double min_usage = 1.0 / (config_->mixture_balance_factor * num_experts_);
+  // Intervene below a tenth of equal usage (5% for two experts).
+  const double min_usage = 0.1 / num_experts_;
   const double bias_update_rate = 0.1;
   // Decay rate for healthy experts. Bias is a *corrective* force — once an
   // expert is no longer underloaded, its bias should drift back to zero so

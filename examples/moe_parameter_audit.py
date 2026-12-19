@@ -15,19 +15,13 @@ BASE = {"num_experts": 2, "init": "interaction", "gate_num_leaves": 4, "gate_lea
 CHOICE = {"routing_mode": "expert_choice"}
 CASES = {
     "num_experts": ({}, 3),
-    "balance_factor": ({}, 2),
-    "gate_iters_per_round": ({}, 2),
     "init": ({}, "projected_interaction"),
-    "e_step_alpha": ({"estimate_variance": False}, 0.1),
-    "estimate_variance": ({}, False),
-    "e_step_loss": ({}, "l1"),
     "e_step_mode": ({}, "loss_only"),
     "load_balance_alpha": ({}, 0.5),
-    "r_smoothing": ({"smoothing_lambda": 0.3}, "ema"),
-    "smoothing_lambda": ({"r_smoothing": "ema"}, 0.3),
+    "r_smoothing": ({"smoothing_lambda": 0.3, "r_smoothing": "markov"}, "ema"),
+    "smoothing_lambda": ({"r_smoothing": "ema", "smoothing_lambda": 0.1}, 0.3),
     "warmup_iters": ({}, 12),
     "refit_every_n": ({}, 10),
-    "gate_max_depth": ({}, 1),
     "gate_num_leaves": ({}, 8),
     "gate_learning_rate": ({}, 0.1),
     "gate_lambda_l2": ({}, 5.0),
@@ -41,7 +35,6 @@ CASES = {
     "gate_mse_weight": ({}, 1.0),
     "routing_mode": ({}, "expert_choice"),
     "expert_capacity_factor": (CHOICE, 1.5),
-    "expert_choice_score": (CHOICE, "gate"),
     "expert_choice_hard": (CHOICE, True),
     "gate_temperature_init": ({}, 2.0),
     "gate_temperature_final": ({}, 0.5),
@@ -58,9 +51,11 @@ EXTRA = [
         "gmm_features",
     )
 ] + [
-    ("r_smoothing", {"smoothing_lambda": 0.3}, "markov"),
+    ("r_smoothing", {}, "markov"),
+    ("r_smoothing", {}, "ema"),
     ("e_step_mode", {}, "gate_only"),
-    ("expert_choice_score", CHOICE, "loss"),
+    ("e_step_mode", CHOICE, "loss_only"),
+    ("e_step_mode", CHOICE, "gate_only"),
     ("warmup_iters", {}, ROUNDS),
     ("gate_mse_weight", {"init": "projected_interaction"}, 1.0),
 ]
@@ -126,12 +121,18 @@ def study(task, seed):
         cases = EXTRA if context == "extra" else [(k, *v) for k, v in CASES.items()]
         for name, parents, value in cases:
             if context == "defaults":
-                parents = {}
+                if parents:
+                    continue
                 if name == "init":
                     value = "interaction"
             base = {} if context == "defaults" else {**BASE, **parents}
+            if name == "gate_type":
+                base.pop("gate_learning_rate", None)  # Inherit the same rate for the trained gate.
+            changed = {**base, name: value}
+            if context == "extra" and name == "r_smoothing":
+                changed["smoothing_lambda"] = 0.3
             a, before, leaves_a, _ = fit(base)
-            b, after, leaves_b, error = fit({**base, name: value})
+            b, after, leaves_b, error = fit(changed)
             yield (
                 context,
                 task,
@@ -154,13 +155,12 @@ def budget(task, seed):
     a, before, leaves_a, _ = train(x, y, seed, BASE, gap=gap)
     for name, value in [
         ("num_experts", 3),
-        ("gate_iters_per_round", 2),
         ("gate_num_leaves", 8),
         ("gate_num_leaves", 2),
         ("gate_num_leaves", 6),
     ]:
         options = {**BASE, name: value}
-        cost = options["num_experts"] * (6 + options["gate_num_leaves"] * options.get("gate_iters_per_round", 1))
+        cost = options["num_experts"] * (6 + options["gate_num_leaves"])
         b, after, leaves_b, error = train(x, y, seed, options, gap=gap, rounds=640 // cost)
         assert max(leaves_a, leaves_b) <= 640
         yield ("budget", task, seed, name, value, before, after, leaves_a, leaves_b, float(abs(b - a).max()), error)
@@ -173,7 +173,7 @@ def checks():
     x = rng.normal(size=(2000, 6))
     y = 3 * np.sign(x[:, 0] + x[:, 3]) * x[:, 1] + x[:, 2] + rng.normal(scale=0.5, size=len(x))
 
-    for parents, change in [({}, {"e_step_loss": "l1"}), (CHOICE, {"expert_capacity_factor": 0.5})]:
+    for parents, change in [({}, {"init": "uniform"}), (CHOICE, {"expert_capacity_factor": 0.5})]:
         try:
             fit(x, y, seed, {**BASE, **parents}, rounds=12, reset=change)
         except lgb.basic.LightGBMError as exc:
@@ -196,7 +196,6 @@ def checks():
             **CHOICE,
             "expert_choice_hard": hard,
             "expert_capacity_factor": 2,
-            "estimate_variance": False,
         }
         r = fit(x, scale * y, seed, options, rounds=6).get_responsibilities()
         print("scale", scale, "hard", hard, "invalid sums", (abs(r.sum(axis=1) - 1) > 1e-6).sum())
@@ -210,7 +209,7 @@ def checks():
     print(next(line for line in lines if line.startswith("mixture_gate_temperature=")))
 
     x, y = data("oblique", 401)
-    for settings in ({}, {"estimate_variance": False}, {"routing_mode": "expert_choice"}):
+    for settings in ({}, CHOICE):
         preds = [train(x, y * scale, 401, {**BASE, **settings}, gap=0)[0] / scale for scale in (1, 100)]
         print("target scaled x100", settings, "max delta after undoing scale", abs(preds[0] - preds[1]).max())
 

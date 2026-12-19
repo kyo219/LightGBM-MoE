@@ -200,3 +200,19 @@ def test_categorical_stats_distinguish_boolean_values():
     result = categorical_value_stats(trials, "extra_trees")
     assert result["best"]["value"] == "True"
     assert result["best"]["p_value"] < 0.05
+
+
+@pytest.mark.parametrize("expert_choice", [False, True])
+def test_winning_trial_keeps_native_expert_settings(monkeypatch, expert_choice):
+    import optuna
+
+    trained = []
+    monkeypatch.setattr(bm, "evaluate_cv", lambda x, y, params, *args, **kwargs: trained.append(params) or 1.0)
+    make_objective = bm.create_objective_moe_expert_choice if expert_choice else bm.create_objective_moe
+    study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=42))
+    study.optimize(make_objective(None, None, bm.BenchmarkConfig(), per_expert=True), n_trials=1)
+    params = study.best_trial.user_attrs["training_params"]
+    assert params == trained[0]
+    assert len(list(bm._expert_settings(params))) == params["mixture_num_experts"]
+    assert (params.get("mixture_routing_mode") == "expert_choice") == expert_choice
+    assert "max_depth_0" not in params

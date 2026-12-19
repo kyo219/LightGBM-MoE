@@ -1159,18 +1159,6 @@ struct Config {
   // desc = each expert is a separate GBDT that specializes in different regimes
   int mixture_num_experts = 2;
 
-  // check = >=2
-  // check = <=10
-  // desc = load balancing factor for Loss-Free Load Balancing
-  // desc = minimum expert usage threshold is calculated as 1 / (mixture_balance_factor * num_experts)
-  // desc = lower values enforce more balanced usage, higher values allow more imbalance
-  // desc = e.g., factor=10 with 2 experts allows up to 95:5 imbalance
-  int mixture_balance_factor = 10;
-
-  // check = >=1
-  // desc = number of gate training iterations per boosting round
-  int mixture_gate_iters_per_round = 1;
-
   // type = enum
   // options = auto, uniform, interaction, projected_interaction, quantile, random, balanced_kmeans, kmeans_features, gmm, gmm_features
   // desc = initialization method for expert responsibilities
@@ -1181,46 +1169,24 @@ struct Config {
   // desc = ``quantile``: assign samples to experts based on label quantiles
   // desc = ``random``: randomly assign samples to experts
   // desc = ``balanced_kmeans``: use Balanced K-Means clustering on features + label
-  // desc = ``kmeans_features``: Balanced K-Means on raw features only (regime discovery in X-space)
+  // desc = ``kmeans_features``: Balanced K-Means on binned features only (regime discovery in X-space)
   // desc = ``gmm``: use Gaussian Mixture Model on features + label (theoretical EM alignment)
-  // desc = ``gmm_features``: GMM on raw features only (recommended when the regime is a function of X)
+  // desc = ``gmm_features``: GMM on binned features only (recommended when the regime is a function of X)
   std::string mixture_init = "auto";
-
-  // check = >=0.0
-  // desc = alpha parameter for E-step responsibility calculation (legacy fixed-temperature mode)
-  // desc = controls the balance between gate probability and expert fit
-  // desc = higher values give more weight to expert fit (likelihood)
-  // desc = ignored when ``mixture_estimate_variance=true`` — alpha is then derived from the per-expert estimated variance
-  double mixture_e_step_alpha = 1.0;
-
-  // desc = whether to estimate per-expert noise variance σ_k² from responsibility-weighted residuals each iteration
-  // desc = when true, the E-step score becomes ``log π_k − 0.5·log(σ_k²) − (y−f_k)²/(2σ_k²)`` (proper Gaussian MoE EM, Jordan-Jacobs)
-  // desc = when false, falls back to the legacy ``log gate − alpha·loss`` temperature hack with a fixed shared alpha
-  // desc = enabling this is required for ELBO tracking to be meaningful
-  bool mixture_estimate_variance = true;
-
-  // type = enum
-  // options = l2, l1, quantile, auto
-  // desc = loss function for E-step responsibility calculation
-  // desc = ``auto``: infer from objective function, fallback to l2
-  // desc = ``l2``: squared error loss
-  // desc = ``l1``: absolute error loss
-  // desc = ``quantile``: pinball loss (for quantile regression)
-  std::string mixture_e_step_loss = "auto";
 
   // type = enum
   // options = em, loss_only, gate_only
-  // desc = mode for E-step responsibility calculation
+  // desc = score for both token_choice and expert_choice. Noise scales are estimated per expert from weighted residuals
   // desc = ``em``: use both gate probability and expert loss (standard EM)
   // desc = ``loss_only``: use only expert loss, ignore gate probability (simpler, more intuitive)
-  // desc = ``gate_only``: use only gate probability, ignore expert loss (prevents Expert Collapse)
+  // desc = ``gate_only``: use only gate probability, ignore expert loss (diagnostic)
   std::string mixture_e_step_mode = "em";
 
   // check = >=0.0
   // check = <=10.0
   // desc = coefficient for auxiliary load balancing in E-step
   // desc = adds penalty term to prevent expert collapse while maintaining EM structure
-  // desc = formula: s_ik = log(gate) - alpha*loss - load_balance_alpha * log(load_k * K)
+  // desc = token_choice only. Subtracts load_balance_alpha * log(load_k * K) from each score
   // desc = higher values enforce stronger load balancing
   // desc = 0.0 means no load balancing (default, may cause Expert Collapse)
   // desc = recommended range: 0.1-1.0 for Token Choice routing
@@ -1238,7 +1204,7 @@ struct Config {
   // check = <=1.0
   // desc = smoothing coefficient for responsibility/gate smoothing (used by EMA, Markov modes)
   // desc = r[i] = (1-lambda)*r[i] + lambda*r[i-1]
-  // desc = 0 means no smoothing, 1 means complete carry-forward
+  // desc = use zero with none and a positive value with ema or markov
   double mixture_smoothing_lambda = 0.0;
 
   // check = >=0
@@ -1253,11 +1219,7 @@ struct Config {
   // desc = 0 disables refitting. Early stopping keeps a copy of each best forest when enabled
   int mixture_refit_every_n = 0;
 
-  // desc = max depth for gate GBDT (shallower than experts for regularization)
-  // check = >0
-  int mixture_gate_max_depth = 3;
-
-  // desc = number of leaves for gate GBDT
+  // desc = number of leaves for gate GBDT. Depth is max(3, ceil(log2(leaves)))
   // check = >1
   int mixture_gate_num_leaves = 4;
 
@@ -1330,17 +1292,9 @@ struct Config {
   // check = >0.0
   // check = <=3.0
   // desc = capacity multiplier for expert_choice routing
-  // desc = each expert selects (N/K) * capacity_factor samples
+  // desc = each expert ranks positive-weight rows and selects up to (N/K) * capacity_factor samples
   // desc = 1.0 gives equal selection capacity. Selection may overlap at any capacity
   double mixture_expert_capacity_factor = 1.0;
-
-  // type = enum
-  // options = gate, loss, combined
-  // desc = score function for expert sample selection (only for expert_choice routing)
-  // desc = ``gate``: use gate probability as affinity
-  // desc = ``loss``: use negative loss as affinity
-  // desc = ``combined``: gate + alpha * (-loss) (default, uses both routing quality and expert fit)
-  std::string mixture_expert_choice_score = "combined";
 
   // desc = use hard routing (non-selected samples get zero weight)
   // desc = when true, only selected experts receive responsibility for a covered row
@@ -1468,7 +1422,9 @@ struct ParameterAlias {
           tmp_map.emplace(alias->second, pair.first);
         }
       } else if (Config::parameter_set().find(pair.first) == Config::parameter_set().end()) {
-        if (pair.first == "mixture_enable") continue;  // legacy input checked by Config
+        if (pair.first == "mixture_enable") {
+          Log::Fatal("mixture_enable is retired. Use boosting=mixture to enable MoE");
+        }
         if (pair.first.compare(0, 8, "mixture_") == 0) {
           Log::Fatal("Unknown or removed MoE parameter '%s'. Check the spelling or omit it.", pair.first.c_str());
         }

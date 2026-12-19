@@ -8,12 +8,12 @@ params = {
     "objective": "regression",
     "mixture_routing_mode": "expert_choice",
     "mixture_expert_capacity_factor": 1.0,
-    "mixture_expert_choice_score": "combined",
+    "mixture_e_step_mode": "em",
     "mixture_expert_choice_hard": False,
 }
 ```
 
-- `combined` adds the bias-free log gate prior to the expert's log likelihood or scaled negative loss. `gate` and `loss` use just the corresponding term.
+- `em` adds the bias-free log gate prior to the expert’s log likelihood or scaled negative loss. `gate_only` and `loss_only` use just the corresponding term.
 - Each expert selects up to approximately `N × capacity_factor / K` rows. Zero-weight rows are excluded from ranking. Ties are broken by row index. Selections can overlap and some rows can have no selections.
 - In soft mode a selected expert receives a `log(K)` score bonus before softmax. In hard mode only selected experts share the responsibility for a covered row. Uncovered rows keep the unconstrained softmax in both modes.
 - `mixture_hard_m_step` separately controls which rows enter expert split search. Equal selection capacity does not imply equal final load.

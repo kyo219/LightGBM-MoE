@@ -7,14 +7,11 @@ Background — why this matters:
   responsibility matrix at exactly ``1/K`` for every (i, k). Identical
   responsibility weights produce identical gradients across experts, which
   produce identical trees, which produce identical predictions, which the
-  E-step then maps back to uniform r. Empirically (see
-  ``examples/em_init_sensitivity.py``) this fixed-point trap survived every
-  combination of ``mixture_hard_m_step`` / ``mixture_estimate_variance`` /
-  ``mixture_diversity_lambda`` we tried.
+  E-step then maps back to uniform r.
 
   The breaker injects a small deterministic per-(sample, expert) sinusoidal
   perturbation when r is detected uniform within ``1e-6``. It's a no-op when
-  r is already non-uniform (kmeans/gmm/quantile/tree-hierarchical etc.).
+  r is already non-uniform (kmeans/gmm/quantile etc.).
 """
 
 from __future__ import annotations

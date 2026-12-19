@@ -1414,20 +1414,6 @@ Mixture-of-Experts Parameters
 
    -  each expert is a separate GBDT that specializes in different regimes
 
--  ``mixture_balance_factor`` :raw-html:`<a id="mixture_balance_factor" title="Permalink to this parameter" href="#mixture_balance_factor">&#x1F517;&#xFE0E;</a>`, default = ``10``, type = int, constraints: ``2 <= mixture_balance_factor <= 10``
-
-   -  load balancing factor for Loss-Free Load Balancing
-
-   -  minimum expert usage threshold is calculated as 1 / (mixture_balance_factor * num_experts)
-
-   -  lower values enforce more balanced usage, higher values allow more imbalance
-
-   -  e.g., factor=10 with 2 experts allows up to 95:5 imbalance
-
--  ``mixture_gate_iters_per_round`` :raw-html:`<a id="mixture_gate_iters_per_round" title="Permalink to this parameter" href="#mixture_gate_iters_per_round">&#x1F517;&#xFE0E;</a>`, default = ``1``, type = int, constraints: ``mixture_gate_iters_per_round >= 1``
-
-   -  number of gate training iterations per boosting round
-
 -  ``mixture_init`` :raw-html:`<a id="mixture_init" title="Permalink to this parameter" href="#mixture_init">&#x1F517;&#xFE0E;</a>`, default = ``auto``, type = enum, options: ``auto``, ``uniform``, ``interaction``, ``projected_interaction``, ``quantile``, ``random``, ``balanced_kmeans``, ``kmeans_features``, ``gmm``, ``gmm_features``
 
    -  initialization method for expert responsibilities
@@ -1446,53 +1432,21 @@ Mixture-of-Experts Parameters
 
    -  ``balanced_kmeans``: use Balanced K-Means clustering on features + label
 
-   -  ``kmeans_features``: Balanced K-Means on raw features only (regime discovery in X-space)
+   -  ``kmeans_features``: Balanced K-Means on binned features only (regime discovery in X-space)
 
    -  ``gmm``: use Gaussian Mixture Model on features + label (theoretical EM alignment)
 
-   -  ``gmm_features``: GMM on raw features only (recommended when the regime is a function of X)
-
--  ``mixture_e_step_alpha`` :raw-html:`<a id="mixture_e_step_alpha" title="Permalink to this parameter" href="#mixture_e_step_alpha">&#x1F517;&#xFE0E;</a>`, default = ``1.0``, type = double, constraints: ``mixture_e_step_alpha >= 0.0``
-
-   -  alpha parameter for E-step responsibility calculation (legacy fixed-temperature mode)
-
-   -  controls the balance between gate probability and expert fit
-
-   -  higher values give more weight to expert fit (likelihood)
-
-   -  ignored when ``mixture_estimate_variance=true`` — alpha is then derived from the per-expert estimated variance
-
--  ``mixture_estimate_variance`` :raw-html:`<a id="mixture_estimate_variance" title="Permalink to this parameter" href="#mixture_estimate_variance">&#x1F517;&#xFE0E;</a>`, default = ``true``, type = bool
-
-   -  whether to estimate per-expert noise variance σ_k² from responsibility-weighted residuals each iteration
-
-   -  when true, the E-step score becomes ``log π_k − 0.5·log(σ_k²) − (y−f_k)²/(2σ_k²)`` (proper Gaussian MoE EM, Jordan-Jacobs)
-
-   -  when false, falls back to the legacy ``log gate − alpha·loss`` temperature hack with a fixed shared alpha
-
-   -  enabling this is required for ELBO tracking to be meaningful
-
--  ``mixture_e_step_loss`` :raw-html:`<a id="mixture_e_step_loss" title="Permalink to this parameter" href="#mixture_e_step_loss">&#x1F517;&#xFE0E;</a>`, default = ``auto``, type = enum, options: ``l2``, ``l1``, ``quantile``, ``auto``
-
-   -  loss function for E-step responsibility calculation
-
-   -  ``auto``: infer from objective function, fallback to l2
-
-   -  ``l2``: squared error loss
-
-   -  ``l1``: absolute error loss
-
-   -  ``quantile``: pinball loss (for quantile regression)
+   -  ``gmm_features``: GMM on binned features only (recommended when the regime is a function of X)
 
 -  ``mixture_e_step_mode`` :raw-html:`<a id="mixture_e_step_mode" title="Permalink to this parameter" href="#mixture_e_step_mode">&#x1F517;&#xFE0E;</a>`, default = ``em``, type = enum, options: ``em``, ``loss_only``, ``gate_only``
 
-   -  mode for E-step responsibility calculation
+   -  score for both token_choice and expert_choice. Noise scales are estimated per expert from weighted residuals
 
    -  ``em``: use both gate probability and expert loss (standard EM)
 
    -  ``loss_only``: use only expert loss, ignore gate probability (simpler, more intuitive)
 
-   -  ``gate_only``: use only gate probability, ignore expert loss (prevents Expert Collapse)
+   -  ``gate_only``: use only gate probability, ignore expert loss (diagnostic)
 
 -  ``mixture_load_balance_alpha`` :raw-html:`<a id="mixture_load_balance_alpha" title="Permalink to this parameter" href="#mixture_load_balance_alpha">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_load_balance_alpha <= 10.0``
 
@@ -1500,7 +1454,7 @@ Mixture-of-Experts Parameters
 
    -  adds penalty term to prevent expert collapse while maintaining EM structure
 
-   -  formula: s_ik = log(gate) - alpha*loss - load_balance_alpha * log(load_k * K)
+   -  token_choice only. Subtracts load_balance_alpha * log(load_k * K) from each score
 
    -  higher values enforce stronger load balancing
 
@@ -1524,7 +1478,7 @@ Mixture-of-Experts Parameters
 
    -  r[i] = (1-lambda)*r[i] + lambda*r[i-1]
 
-   -  0 means no smoothing, 1 means complete carry-forward
+   -  use zero with none and a positive value with ema or markov
 
 -  ``mixture_warmup_iters`` :raw-html:`<a id="mixture_warmup_iters" title="Permalink to this parameter" href="#mixture_warmup_iters">&#x1F517;&#xFE0E;</a>`, default = ``5``, type = int, constraints: ``mixture_warmup_iters >= 0``
 
@@ -1542,13 +1496,9 @@ Mixture-of-Experts Parameters
 
    -  0 disables refitting. Early stopping keeps a copy of each best forest when enabled
 
--  ``mixture_gate_max_depth`` :raw-html:`<a id="mixture_gate_max_depth" title="Permalink to this parameter" href="#mixture_gate_max_depth">&#x1F517;&#xFE0E;</a>`, default = ``3``, type = int, constraints: ``mixture_gate_max_depth > 0``
-
-   -  max depth for gate GBDT (shallower than experts for regularization)
-
 -  ``mixture_gate_num_leaves`` :raw-html:`<a id="mixture_gate_num_leaves" title="Permalink to this parameter" href="#mixture_gate_num_leaves">&#x1F517;&#xFE0E;</a>`, default = ``4``, type = int, constraints: ``mixture_gate_num_leaves > 1``
 
-   -  number of leaves for gate GBDT
+   -  number of leaves for gate GBDT. Depth is max(3, ceil(log2(leaves)))
 
 -  ``mixture_gate_learning_rate`` :raw-html:`<a id="mixture_gate_learning_rate" title="Permalink to this parameter" href="#mixture_gate_learning_rate">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``mixture_gate_learning_rate >= 0.0``
 
@@ -1640,19 +1590,9 @@ Mixture-of-Experts Parameters
 
    -  capacity multiplier for expert_choice routing
 
-   -  each expert selects (N/K) * capacity_factor samples
+   -  each expert ranks positive-weight rows and selects up to (N/K) * capacity_factor samples
 
    -  1.0 gives equal selection capacity. Selection may overlap at any capacity
-
--  ``mixture_expert_choice_score`` :raw-html:`<a id="mixture_expert_choice_score" title="Permalink to this parameter" href="#mixture_expert_choice_score">&#x1F517;&#xFE0E;</a>`, default = ``combined``, type = enum, options: ``gate``, ``loss``, ``combined``
-
-   -  score function for expert sample selection (only for expert_choice routing)
-
-   -  ``gate``: use gate probability as affinity
-
-   -  ``loss``: use negative loss as affinity
-
-   -  ``combined``: gate + alpha * (-loss) (default, uses both routing quality and expert fit)
 
 -  ``mixture_expert_choice_hard`` :raw-html:`<a id="mixture_expert_choice_hard" title="Permalink to this parameter" href="#mixture_expert_choice_hard">&#x1F517;&#xFE0E;</a>`, default = ``false``, type = bool
 

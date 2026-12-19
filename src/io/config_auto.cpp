@@ -331,19 +331,13 @@ const std::unordered_set<std::string>& Config::parameter_set() {
   "gpu_use_dp",
   "num_gpu",
   "mixture_num_experts",
-  "mixture_balance_factor",
-  "mixture_gate_iters_per_round",
   "mixture_init",
-  "mixture_e_step_alpha",
-  "mixture_estimate_variance",
-  "mixture_e_step_loss",
   "mixture_e_step_mode",
   "mixture_load_balance_alpha",
   "mixture_r_smoothing",
   "mixture_smoothing_lambda",
   "mixture_warmup_iters",
   "mixture_refit_every_n",
-  "mixture_gate_max_depth",
   "mixture_gate_num_leaves",
   "mixture_gate_learning_rate",
   "mixture_gate_lambda_l2",
@@ -357,7 +351,6 @@ const std::unordered_set<std::string>& Config::parameter_set() {
   "mixture_gate_mse_weight",
   "mixture_routing_mode",
   "mixture_expert_capacity_factor",
-  "mixture_expert_choice_score",
   "mixture_expert_choice_hard",
   "mixture_gate_temperature_init",
   "mixture_gate_temperature_final",
@@ -712,21 +705,7 @@ void Config::GetMembersFromString(const std::unordered_map<std::string, std::str
   GetInt(params, "mixture_num_experts", &mixture_num_experts);
   CHECK_GE(mixture_num_experts, 2);
 
-  GetInt(params, "mixture_balance_factor", &mixture_balance_factor);
-  CHECK_GE(mixture_balance_factor, 2);
-  CHECK_LE(mixture_balance_factor, 10);
-
-  GetInt(params, "mixture_gate_iters_per_round", &mixture_gate_iters_per_round);
-  CHECK_GE(mixture_gate_iters_per_round, 1);
-
   GetString(params, "mixture_init", &mixture_init);
-
-  GetDouble(params, "mixture_e_step_alpha", &mixture_e_step_alpha);
-  CHECK_GE(mixture_e_step_alpha, 0.0);
-
-  GetBool(params, "mixture_estimate_variance", &mixture_estimate_variance);
-
-  GetString(params, "mixture_e_step_loss", &mixture_e_step_loss);
 
   GetString(params, "mixture_e_step_mode", &mixture_e_step_mode);
 
@@ -745,9 +724,6 @@ void Config::GetMembersFromString(const std::unordered_map<std::string, std::str
 
   GetInt(params, "mixture_refit_every_n", &mixture_refit_every_n);
   CHECK_GE(mixture_refit_every_n, 0);
-
-  GetInt(params, "mixture_gate_max_depth", &mixture_gate_max_depth);
-  CHECK_GT(mixture_gate_max_depth, 0);
 
   GetInt(params, "mixture_gate_num_leaves", &mixture_gate_num_leaves);
   CHECK_GT(mixture_gate_num_leaves, 1);
@@ -790,8 +766,6 @@ void Config::GetMembersFromString(const std::unordered_map<std::string, std::str
   GetDouble(params, "mixture_expert_capacity_factor", &mixture_expert_capacity_factor);
   CHECK_GT(mixture_expert_capacity_factor, 0.0);
   CHECK_LE(mixture_expert_capacity_factor, 3.0);
-
-  GetString(params, "mixture_expert_choice_score", &mixture_expert_choice_score);
 
   GetBool(params, "mixture_expert_choice_hard", &mixture_expert_choice_hard);
 
@@ -921,19 +895,13 @@ std::string Config::SaveMembersToString() const {
   str_buf << "[gpu_use_dp: " << gpu_use_dp << "]\n";
   str_buf << "[num_gpu: " << num_gpu << "]\n";
   str_buf << "[mixture_num_experts: " << mixture_num_experts << "]\n";
-  str_buf << "[mixture_balance_factor: " << mixture_balance_factor << "]\n";
-  str_buf << "[mixture_gate_iters_per_round: " << mixture_gate_iters_per_round << "]\n";
   str_buf << "[mixture_init: " << mixture_init << "]\n";
-  str_buf << "[mixture_e_step_alpha: " << mixture_e_step_alpha << "]\n";
-  str_buf << "[mixture_estimate_variance: " << mixture_estimate_variance << "]\n";
-  str_buf << "[mixture_e_step_loss: " << mixture_e_step_loss << "]\n";
   str_buf << "[mixture_e_step_mode: " << mixture_e_step_mode << "]\n";
   str_buf << "[mixture_load_balance_alpha: " << mixture_load_balance_alpha << "]\n";
   str_buf << "[mixture_r_smoothing: " << mixture_r_smoothing << "]\n";
   str_buf << "[mixture_smoothing_lambda: " << mixture_smoothing_lambda << "]\n";
   str_buf << "[mixture_warmup_iters: " << mixture_warmup_iters << "]\n";
   str_buf << "[mixture_refit_every_n: " << mixture_refit_every_n << "]\n";
-  str_buf << "[mixture_gate_max_depth: " << mixture_gate_max_depth << "]\n";
   str_buf << "[mixture_gate_num_leaves: " << mixture_gate_num_leaves << "]\n";
   str_buf << "[mixture_gate_learning_rate: " << mixture_gate_learning_rate << "]\n";
   str_buf << "[mixture_gate_lambda_l2: " << mixture_gate_lambda_l2 << "]\n";
@@ -947,7 +915,6 @@ std::string Config::SaveMembersToString() const {
   str_buf << "[mixture_gate_mse_weight: " << mixture_gate_mse_weight << "]\n";
   str_buf << "[mixture_routing_mode: " << mixture_routing_mode << "]\n";
   str_buf << "[mixture_expert_capacity_factor: " << mixture_expert_capacity_factor << "]\n";
-  str_buf << "[mixture_expert_choice_score: " << mixture_expert_choice_score << "]\n";
   str_buf << "[mixture_expert_choice_hard: " << mixture_expert_choice_hard << "]\n";
   str_buf << "[mixture_gate_temperature_init: " << mixture_gate_temperature_init << "]\n";
   str_buf << "[mixture_gate_temperature_final: " << mixture_gate_temperature_final << "]\n";
@@ -1098,19 +1065,13 @@ const std::unordered_map<std::string, std::vector<std::string>>& Config::paramet
     {"gpu_use_dp", {}},
     {"num_gpu", {}},
     {"mixture_num_experts", {}},
-    {"mixture_balance_factor", {}},
-    {"mixture_gate_iters_per_round", {}},
     {"mixture_init", {}},
-    {"mixture_e_step_alpha", {}},
-    {"mixture_estimate_variance", {}},
-    {"mixture_e_step_loss", {}},
     {"mixture_e_step_mode", {}},
     {"mixture_load_balance_alpha", {}},
     {"mixture_r_smoothing", {}},
     {"mixture_smoothing_lambda", {}},
     {"mixture_warmup_iters", {}},
     {"mixture_refit_every_n", {}},
-    {"mixture_gate_max_depth", {}},
     {"mixture_gate_num_leaves", {}},
     {"mixture_gate_learning_rate", {}},
     {"mixture_gate_lambda_l2", {}},
@@ -1124,7 +1085,6 @@ const std::unordered_map<std::string, std::vector<std::string>>& Config::paramet
     {"mixture_gate_mse_weight", {}},
     {"mixture_routing_mode", {}},
     {"mixture_expert_capacity_factor", {}},
-    {"mixture_expert_choice_score", {}},
     {"mixture_expert_choice_hard", {}},
     {"mixture_gate_temperature_init", {}},
     {"mixture_gate_temperature_final", {}},
@@ -1275,19 +1235,13 @@ const std::unordered_map<std::string, std::string>& Config::ParameterTypes() {
     {"gpu_use_dp", "bool"},
     {"num_gpu", "int"},
     {"mixture_num_experts", "int"},
-    {"mixture_balance_factor", "int"},
-    {"mixture_gate_iters_per_round", "int"},
     {"mixture_init", "string"},
-    {"mixture_e_step_alpha", "double"},
-    {"mixture_estimate_variance", "bool"},
-    {"mixture_e_step_loss", "string"},
     {"mixture_e_step_mode", "string"},
     {"mixture_load_balance_alpha", "double"},
     {"mixture_r_smoothing", "string"},
     {"mixture_smoothing_lambda", "double"},
     {"mixture_warmup_iters", "int"},
     {"mixture_refit_every_n", "int"},
-    {"mixture_gate_max_depth", "int"},
     {"mixture_gate_num_leaves", "int"},
     {"mixture_gate_learning_rate", "double"},
     {"mixture_gate_lambda_l2", "double"},
@@ -1301,7 +1255,6 @@ const std::unordered_map<std::string, std::string>& Config::ParameterTypes() {
     {"mixture_gate_mse_weight", "double"},
     {"mixture_routing_mode", "string"},
     {"mixture_expert_capacity_factor", "double"},
-    {"mixture_expert_choice_score", "string"},
     {"mixture_expert_choice_hard", "bool"},
     {"mixture_gate_temperature_init", "double"},
     {"mixture_gate_temperature_final", "double"},

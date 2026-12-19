@@ -5,7 +5,6 @@ Based on specification section 8:
 - toy data training with boosting=mixture, K=2 should not produce NaN
 - predict_regime_proba rows should sum to 1 (tolerance 1e-6)
 - save->load should produce consistent predict / predict_regime_proba
-- mixture_enable=0 should match standard GBDT behavior
 - Python import works
 """
 
@@ -297,50 +296,6 @@ class TestMixtureSaveLoad:
         # Check loaded model properties
         assert bst_loaded.is_mixture() is True
         assert bst_loaded.num_experts() == 2
-
-
-class TestMixtureDisabled:
-    """Test that mixture_enable=0 matches standard GBDT behavior."""
-
-    def test_mixture_disabled_matches_gbdt(self):
-        """mixture_enable=0 should produce same results as standard GBDT."""
-        X, y, _ = make_toy_regression_data(n_samples=100)
-        train_data = lgb.Dataset(X, label=y)
-
-        # Standard GBDT
-        params_std = {
-            "objective": "regression",
-            "verbose": -1,
-            "num_leaves": 8,
-            "num_threads": 1,
-            "seed": 42,
-        }
-        bst_std = lgb.train(params_std, train_data, num_boost_round=10)
-        pred_std = bst_std.predict(X)
-
-        # GBDT with mixture_enable=0 (should behave same)
-        params_moe_off = {
-            "objective": "regression",
-            "mixture_enable": False,
-            "verbose": -1,
-            "num_leaves": 8,
-            "num_threads": 1,
-            "seed": 42,
-        }
-        bst_moe_off = lgb.train(params_moe_off, train_data, num_boost_round=10)
-        pred_moe_off = bst_moe_off.predict(X)
-
-        # Predictions should be identical
-        np.testing.assert_allclose(
-            pred_std,
-            pred_moe_off,
-            rtol=1e-10,
-            err_msg="mixture_enable=0 differs from standard GBDT",
-        )
-
-        # Standard model should not be a mixture
-        assert bst_std.is_mixture() is False
-        assert bst_moe_off.is_mixture() is False
 
 
 class TestMixtureNonMixtureErrors:

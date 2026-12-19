@@ -35,12 +35,12 @@ std::string MixtureGBDT::SaveMixtureHeader() const {
 
   // Mixture header
   ss << "mixture\n";
-  ss << "mixture_enable=1\n";
   ss << "mixture_num_experts=" << num_experts_ << "\n";
   ss << "mixture_gate_type=" << config_->mixture_gate_type << "\n";
-  ss << "mixture_gate_iters_per_round=" << gate_iters_per_round_ << "\n";
-  ss << "mixture_e_step_alpha=" << config_->mixture_e_step_alpha << "\n";
-  ss << "mixture_e_step_loss=" << e_step_loss_type_ << "\n";
+  // Preserve tree offsets when resaving a legacy model with multiple gate steps.
+  if (gate_iters_per_round_ > 1) {
+    ss << "mixture_gate_iters_per_round=" << gate_iters_per_round_ << "\n";
+  }
   ss << "mixture_e_step_mode=" << config_->mixture_e_step_mode << "\n";
   ss << "mixture_r_smoothing=" << config_->mixture_r_smoothing << "\n";
   ss << "mixture_smoothing_lambda=" << config_->mixture_smoothing_lambda << "\n";
@@ -210,10 +210,6 @@ bool MixtureGBDT::LoadModelFromString(const char* buffer, size_t len) {
   } else {
     gate_iters_per_round_ = 1;  // pre-0.8.1 models did not serialize this
   }
-  if (params.count("mixture_e_step_loss")) {
-    e_step_loss_type_ = params["mixture_e_step_loss"];
-  }
-
   // Restore runtime-trained gate scalars. Defaults match constructor / Init
   // values so models saved before this field was added still load correctly.
   expert_bias_.assign(num_experts_, 0.0);
@@ -370,12 +366,6 @@ bool MixtureGBDT::LoadModelFromString(const char* buffer, size_t len) {
     try {
       config_->mixture_smoothing_lambda =
           std::stod(params["mixture_smoothing_lambda"]);
-    } catch (...) { /* keep default */ }
-  }
-  if (params.count("mixture_e_step_alpha")) {
-    try {
-      config_->mixture_e_step_alpha =
-          std::stod(params["mixture_e_step_alpha"]);
     } catch (...) { /* keep default */ }
   }
   if (params.count("mixture_e_step_mode")) {

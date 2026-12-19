@@ -75,10 +75,10 @@ Three modes via `mixture_e_step_mode`:
 | Mode | Score | When to use |
 |---|---|---|
 | `em` (default) | full prior + log-density | Standard EM; gate prior plus expert-fit posterior |
-| `loss_only` | `−α · loss` only | Gate is locked into wrong initial beliefs; let expert error dominate routing |
+| `loss_only` | `log_norm_k − inv_scale_k · loss` | Gate is locked into wrong initial beliefs; let expert error dominate routing |
 | `gate_only` | `log π_k(x_i)` only | Diagnostics — pure gate routing, expert error ignored |
 
-When `mixture_gate_type="none"`, the mode is forced to `loss_only` (no gate probabilities exist).
+Both routing strategies share these scores. With `mixture_gate_type="none"`, training uses `loss_only` and rejects `gate_only`.
 
 **Loss → log-density mapping** (selected by `e_step_loss_type_`, derived from the objective):
 
@@ -106,7 +106,7 @@ b_k  = Σ_i r_ik |y_i − f_k(x_i)| / Σ_i r_ik       // l1: Laplace
 scale_k = Σ_i r_ik · pinball(y_i, f_k) / Σ_i r_ik // quantile: pseudo-scale
 ```
 
-This is the standard Jordan-Jacobs M-step on the noise scale. With `mixture_estimate_variance=true` (default since [#24](https://github.com/kyo219/LightGBM-MoE/pull/24)), the responsibility softmax is the actual Bayesian posterior — y-scale invariant, free of the temperature hyperparameter `mixture_e_step_alpha` that legacy code held fixed. Setting `false` re-enables the legacy fixed-alpha behavior and emits a warning at Init.
+Noise scale estimation runs after warmup for both routing strategies. The first E-step uses the loss about the weighted label mean. Subsequent rounds estimate scale from responsibility-weighted residuals.
 
 The `expert_variance_[k]` floor at `kMixtureEpsilon` prevents collapse on fully de-routed experts (`Σ_i r_ik → 0`). The dimension trap fixed in this codebase: quantile users previously got `pinball / E[diff²]` because the residual term was hardcoded to `(diff·diff)` — dimensionally `O(1/diff)` and silently temperature-coupled to y-scale. Now each loss type accumulates its own residual term, matching the E-step's exponent.
 
@@ -149,8 +149,6 @@ extra curvature = c K/(K-1) J_k²
 ```
 
 The positive diagonal Gauss–Newton approximation avoids negative curvature. Set c to a divided by the weighted training MSE of the pre-update predictions, or zero for a perfect fit. The scale stays fixed within the round. Row weights always apply to gate cross-entropy, including during warmup, and to the optional prediction term. The auxiliary term changes the optimization criterion, so EM likelihood monotonicity and calibrated regime probabilities are not guaranteed.
-
-**Inner gate loop**: when `mixture_gate_iters_per_round > 1`, the gradient/Hessian are recomputed inside the inner loop because each `gate_->TrainOneIter` adds K trees and changes `z` (and hence p). Reusing iter-1 grad/hess on iter 2+ would degrade Newton's method to constant-gradient subgradient descent.
 
 ### 2.5 Periodic leaf refit
 

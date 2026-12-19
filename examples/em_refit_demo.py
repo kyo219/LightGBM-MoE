@@ -84,7 +84,6 @@ def base_params() -> dict:
         # Variance estimation is on — it interacts with refit in a meaningful
         # way (the Bayesian-posterior r becomes consistent with the post-refit
         # leaves), so showing the demo with the v0.6 default is correct.
-        "mixture_estimate_variance": True,
     }
 
 

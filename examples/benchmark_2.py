@@ -251,7 +251,7 @@ def create_objective_moe(
     use_collapse_stopper: bool = False,
     collapse_stopper_kwargs: dict = None,
 ):
-    """Create MoE objective for Optuna with init and routing search."""
+    """Create MoE objective for Optuna with four MoE settings."""
     if collapse_stopper_kwargs is None:
         collapse_stopper_kwargs = {}
 
@@ -306,11 +306,6 @@ def analyze_moe(X, y, regime_true, best_params, config: BenchmarkConfig):
         "seed": config.seed,
     }
     full_params.update(best_params)
-
-    # Add expert_choice fixed params if needed
-    if full_params.get("mixture_routing_mode") == "expert_choice":
-        if "mixture_expert_choice_score" not in full_params:
-            full_params["mixture_expert_choice_score"] = "gate"
 
     train_data = lgb.Dataset(X, label=y)
     model = lgb.train(full_params, train_data, num_boost_round=config.num_boost_round)
@@ -489,7 +484,7 @@ def create_visualization(all_results: dict, output_path: str):
 
         # Add MoE info
         moe_params = results["MoE"]["params"]
-        routing = moe_params.get("mixture_routing_mode", "?")
+        routing = moe_params.get("mixture_routing_mode", "token_choice")
         init = moe_params.get("mixture_init", "?")
         ax.text(
             0.5,
@@ -526,7 +521,7 @@ def print_final_summary(all_results: dict):
 
         moe_params = results["MoE"]["params"]
         K = moe_params.get("mixture_num_experts", 2)
-        routing = moe_params.get("mixture_routing_mode", "?")
+        routing = moe_params.get("mixture_routing_mode", "token_choice")
         init = moe_params.get("mixture_init", "?")
 
         analysis = results["analysis_moe"]

@@ -48,6 +48,7 @@ class MixtureGBDT : public GBDTBase {
   void ShuffleModels(int start_iter, int end_iter) override;
   void ResetTrainingData(const Dataset* train_data, const ObjectiveFunction* objective_function,
                          const std::vector<const Metric*>& training_metrics) override;
+  void CheckResetConfig(const Config* config) const;
   void ResetConfig(const Config* config) override;
   void AddValidDataset(const Dataset* valid_data,
                        const std::vector<const Metric*>& valid_metrics) override;
@@ -238,7 +239,7 @@ class MixtureGBDT : public GBDTBase {
    * \param labels Label array
    * \param include_label If true, label is concatenated as an extra feature
    *   dimension (legacy "balanced_kmeans" behavior — biases clusters toward
-   *   y-magnitude). If false, clustering uses raw features only — proper
+   *   y-magnitude). If false, clustering uses binned features only — proper
    *   regime discovery in X-space.
    */
   void InitResponsibilitiesBalancedKMeans(const label_t* labels, bool include_label);
@@ -261,11 +262,13 @@ class MixtureGBDT : public GBDTBase {
    * \brief E-step: update responsibilities based on expert fit and gate probability
    */
   void EStep();
+  void ComputeDensityTerms(std::vector<double>* log_norm, std::vector<double>* inv_scale,
+                           bool include_constant = false) const;
 
   /*!
    * \brief Update per-expert noise scale (σ_k² for L2, b_k for L1) from
    * responsibility-weighted residuals. Required for proper Gaussian/Laplace
-   * MoE EM (Jordan-Jacobs). No-op when mixture_estimate_variance is false.
+   * MoE EM (Jordan-Jacobs).
    */
   void UpdateExpertVariances();
 
@@ -311,7 +314,7 @@ class MixtureGBDT : public GBDTBase {
    *
    * Forward()/ForwardValid() apply bias and temperature when computing the
    * routing distribution at training/validation time, so any model trained
-   * with non-default `mixture_balance_factor` (which moves expert_bias_) or
+   * with load-balancing bias or
    * temperature annealing (`mixture_gate_temperature_*`) produces a routing
    * that depends on those scalars. Predict* paths must apply the same
    * transformation or test-time routing silently diverges from training.
@@ -378,8 +381,8 @@ class MixtureGBDT : public GBDTBase {
   std::vector<double> gate_proba_;
 
   /*! \brief Bias-free gate probabilities (N x K): softmax(z / T) without
-   *  expert_bias_ added. Read by the E-step prior, ELBO, and
-   *  ComputeAffinityScores so that the load-balancing bias acts only on the
+   *  expert_bias_ added. Read by the E-step and likelihood
+   *  calculation so that the load-balancing bias acts only on the
    *  routing decision (forward pass + inference), not on the probabilistic
    *  model that defines responsibilities. Without this split, the soft-CE
    *  target r in MStepGate would be computed from a bias-included prior, so
@@ -425,7 +428,7 @@ class MixtureGBDT : public GBDTBase {
   /*! \brief E-step loss type (l2, l1, quantile) */
   std::string e_step_loss_type_;
 
-  /*! \brief Gate GBDT iterations per MoE round (mixture_gate_iters_per_round).
+  /*! \brief Gate steps per round for models loaded from older versions.
    *
    * The gate accumulates `gate_iters_per_round_` GBDT iterations for every
    * single MoE iteration, so "iteration i" means different tree offsets for
@@ -455,8 +458,8 @@ class MixtureGBDT : public GBDTBase {
    *   - "l1"      → Laplace scale b_k
    *   - "quantile"→ pseudo-scale carrying the same role as σ_k² (no proper density)
    *
-   * Updated each iter from responsibility-weighted residuals when
-   * mixture_estimate_variance=true. Initialized to the marginal label
+   * Updated each iter from responsibility-weighted residuals.
+   * Initialized to the marginal label
    * variance (or Laplace scale) as a worst-case default and floored with
    * kMixtureEpsilon to prevent collapse.
   */
@@ -509,16 +512,6 @@ class MixtureGBDT : public GBDTBase {
   std::vector<int> expert_selection_mask_;
 
   /*!
-   * \brief E-step using Expert Choice Routing
-   */
-  void EStepExpertChoice();
-
-  /*!
-   * \brief Compute affinity scores for expert choice
-   */
-  void ComputeAffinityScores();
-
-  /*!
    * \brief Each expert selects top-C samples
    */
   void SelectTopSamplesPerExpert();
@@ -543,8 +536,7 @@ class MixtureGBDT : public GBDTBase {
    * expert sees the same gradient → every expert builds the same tree → r
    * stays uniform forever. The trap was empirically confirmed in
    * `examples/em_init_sensitivity.py` (uniform-init final entropy stayed
-   * pinned at log(K), and no combination of `hard_m_step` /
-   * `mixture_estimate_variance` could break it).
+   * pinned at log(K)).
    * No-op when r is already non-uniform — non-uniform inits (gmm, kmeans,
    * quantile, etc.) reach the early-return without modification.
    */

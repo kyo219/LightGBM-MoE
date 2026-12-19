@@ -35,10 +35,7 @@ const PredictionEarlyStopInstance& NoEarlyStopInstance() {
 void MixtureGBDT::ComputeGateProbForInference(const double* gate_raw,
                                               double* gate_prob) const {
   // Mirror Forward()/ForwardValid(): apply per-expert bias and temperature
-  // before softmax. Without this, models trained with non-default
-  // `mixture_balance_factor` (which drives expert_bias_) or temperature
-  // annealing produce a routing at inference that does not match the routing
-  // used during training — silently degrading test metrics.
+  // before softmax so inference and validation use the same routing.
   double scores_buf[64];
   double* scores;
   if (num_experts_ <= 64) {

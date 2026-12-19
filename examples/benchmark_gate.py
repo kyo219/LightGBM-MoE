@@ -145,8 +145,6 @@ def create_objective_moe(X, y, cfg, gate_type):
             "lambda_l1": trial.suggest_float("lambda_l1", 1e-8, 10.0, log=True),
             "lambda_l2": trial.suggest_float("lambda_l2", 1e-8, 10.0, log=True),
             "feature_fraction": trial.suggest_float("feature_fraction", 0.5, 1.0),
-            "bagging_fraction": trial.suggest_float("bagging_fraction", 0.5, 1.0),
-            "bagging_freq": trial.suggest_int("bagging_freq", 0, 7),
             # MoE params
             "boosting": "mixture",
             "mixture_num_experts": trial.suggest_int("mixture_num_experts", 2, 4),
@@ -155,6 +153,8 @@ def create_objective_moe(X, y, cfg, gate_type):
             "mixture_gate_type": gate_type,
         }
         if gate_type == "gbdt":
+            params["bagging_fraction"] = trial.suggest_float("bagging_fraction", 0.5, 1.0)
+            params["bagging_freq"] = trial.suggest_int("bagging_freq", 0, 7)
             params["mixture_gate_num_leaves"] = trial.suggest_categorical("mixture_gate_num_leaves", [2, 4, 6, 8])
         return evaluate_cv(X, y, params, cfg)
 

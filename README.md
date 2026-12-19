@@ -71,7 +71,7 @@ expert_preds = model.predict_expert_pred(X_test)    # Expert predictions (N, K)
 
 ## Choosing a model
 
-The standard search varies four of the 31 MoE settings. Defaults are `mixture_num_experts=2`, `mixture_init="auto"`, `mixture_gate_num_leaves=4` and `mixture_gate_mse_weight=0`. The gate inherits the global learning rate by default.
+The standard search varies four of the 24 MoE settings. Defaults are `mixture_num_experts=2`, `mixture_init="auto"`, `mixture_gate_num_leaves=4` and `mixture_gate_mse_weight=0`. The gate inherits the global learning rate by default.
 
 `auto` uses `projected_interaction` for 2–32 numeric features without missing bins and `kmeans_features` otherwise. The upper limit bounds the cost of the pairwise search.
 

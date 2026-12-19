@@ -11,18 +11,17 @@ Enable MoE with `boosting="mixture"`. Start with K and keep the remaining defaul
 | `mixture_num_experts` | 2 | Number of regression experts, at least two |
 | `mixture_init` | `auto` | Choose an initialization by eligible feature count |
 | `mixture_warmup_iters` | 5 | Rounds using the initial responsibilities |
-| `mixture_estimate_variance` | true | Estimate the noise scale of each expert |
-| `mixture_e_step_loss` | `auto` | Use L1 for absolute error, quantile loss for quantile regression, otherwise L2 |
 | `mixture_hard_m_step` | true | Restrict tree fitting to assigned samples when feasible. Gradient weighting still uses responsibilities |
-| `mixture_gate_max_depth` | 3 | Maximum gate tree depth |
-| `mixture_gate_num_leaves` | 4 | Maximum leaves per gate tree |
+| `mixture_gate_num_leaves` | 4 | Maximum leaves per gate tree, up to 131072. Depth is `max(3, ceil(log2(leaves)))` |
 | `mixture_gate_learning_rate` | 0.0 | Inherit `learning_rate` at zero, override with a positive rate |
 | `mixture_gate_mse_weight` | 0.0 | Add squared mixture error to gate cross-entropy after warmup. Compare 0 and 1 on validation data. Requires regression, GBDT gate, no Markov smoothing or leaf refit. |
 | `mixture_gate_lambda_l2` | 1.0 | L2 regularization for gate leaves |
 | `mixture_r_smoothing` | `none` | For chronological data, try `ema` |
-| `mixture_smoothing_lambda` | 0.0 | Smoothing strength |
+| `mixture_smoothing_lambda` | 0.0 | Positive with EMA or Markov, zero with no smoothing |
 
 ## Experimental settings
+
+Routing estimates each expert’s noise scale from weighted residuals. It uses the absolute loss for L1 regression, pinball loss for quantile regression and squared error otherwise. `mixture_e_step_mode` controls scoring for both routing methods.
 
 The default gate is a multiclass GBDT. `mixture_gate_type="none"` is an input-independent baseline. See [Expert Choice](advanced-routing.md) and [temperature annealing](advanced-progressive.md). `mixture_refit_every_n=0` disables leaf refitting. A positive interval refits at positive multiples of that interval after warmup, counting rounds from zero.
 
@@ -33,7 +32,6 @@ The default gate is a multiclass GBDT. `mixture_gate_type="none"` is an input-in
 | `none` | `r_t = r_t` (no change) | i.i.d. data, regime determinable from X |
 | `ema` | `r_t = λ·r_{t-1} + (1-λ)·r_t` | Time-series with persistent regimes |
 | `markov` | `p_t = (1-λ) g_t + λ g_{t-1}` | Regime transitions follow Markov chain |
-
 
 ## Initialization Methods
 
@@ -47,7 +45,6 @@ The default gate is a multiclass GBDT. `mixture_gate_type="none"` is an input-in
 | `quantile` | Assign by label quantiles (y-dependent — caution: target leakage) |
 | `balanced_kmeans` | Balanced clustering on features and labels |
 | `gmm` | Gaussian mixture clustering on features and labels |
-
 
 Both interaction methods keep partial splits. If fewer than K groups are found, experts assigned to the same group share its responsibility equally. With no split, every row starts at 1/K without perturbation.
 
@@ -74,4 +71,4 @@ The library forces some settings to avoid known footguns:
 |------|----------------|-----|
 | All MoE models | per-expert `bagging_fraction=1.0`, `bagging_freq=0` | Sparse activation already restricts each expert; double-bagging produces degenerate histograms (#16). Gate-side bagging values are still respected. |
 | `use_quantized_grad=true` (under MoE) | `quant_train_renew_leaf=true` on every expert + gate | Without renewal the quantized leaf-output path is biased by sparse-activation `hess≈1e-12` rows, causing 3-20× RMSE blow-up. |
-| `mixture_gate_type="none"` | E-step runs in `loss_only` regardless of `mixture_e_step_mode` | No gate probabilities to weight by. |
+| `mixture_gate_type="none"` | E-step uses `loss_only`. Explicit `gate_only` is rejected | No gate probabilities to weight by. |

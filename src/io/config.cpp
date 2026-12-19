@@ -321,12 +321,6 @@ bool CheckMultiClassObjective(const std::string& objective) {
 }
 
 void Config::CheckParamConflict(const std::unordered_map<std::string, std::string>& params) {
-  // Accept redundant flags in existing configs, but never silently train
-  // a standard GBDT when the caller requested a mixture.
-  bool legacy_enable = false;
-  if (GetBool(params, "mixture_enable", &legacy_enable) && legacy_enable && boosting != "mixture") {
-    Log::Fatal("mixture_enable is retired. Use boosting=mixture to enable MoE");
-  }
   // check if objective, metric, and num_class match
   int num_class_check = num_class;
   bool objective_type_multiclass = CheckMultiClassObjective(objective) || (objective == std::string("custom") && num_class_check > 1);

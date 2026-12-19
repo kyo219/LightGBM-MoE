@@ -71,7 +71,7 @@ expert_preds = model.predict_expert_pred(X_test)    # 各 expert の予測 (N, K
 
 ## 使い方の目安
 
-MoE 固有の31項目のうち、標準の探索対象は `mixture_num_experts`、`mixture_init`、`mixture_gate_num_leaves`、`mixture_gate_mse_weight` の4つです。初期値は順に 2、`auto`、4、0 です。ゲートは既定で全体の学習率を引き継ぎます。
+MoE 固有の[24項目](docs/moe/parameter-review.ja.md)のうち、標準の探索対象は `mixture_num_experts`、`mixture_init`、`mixture_gate_num_leaves`、`mixture_gate_mse_weight` の4つです。初期値は順に 2、`auto`、4、0 です。ゲートは既定で全体の学習率を引き継ぎます。
 
 `auto` は欠損用ビンのない数値特徴量が2〜32列なら `projected_interaction`、それ以外は `kmeans_features` を使います。32列は計算量を抑えるための目安です。
 
