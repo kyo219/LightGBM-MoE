@@ -22,10 +22,11 @@ from benchmark_rediscovery import overlapping
 SYNTHETIC = (*CONTROL, *MULTI, "overlap", *switching_tasks.CONTROL)
 EVENING = ("evening", "evening_current")
 NIGHT = ("night", "night_current")
+LATER = ("later", "later_current")
 
 
-@lru_cache(maxsize=2)
-def compressor(start):
+@lru_cache(maxsize=3)
+def compressor(start, offset=0):
     with zipfile.ZipFile(switching_tasks.source("sw-791.zip")) as archive:
         frame = pd.read_csv(
             archive.open("MetroPT3(AirCompressor).csv"),
@@ -34,7 +35,9 @@ def compressor(start):
         )
     clock = frame.timestamp.dt
     data = frame.loc[clock.hour.between(start, start + 7) & clock.month.between(2, 8)]
-    data = data.groupby(data.timestamp.dt.month).head(3000)
+    ordinal = data.groupby(data.timestamp.dt.month).cumcount()
+    data = data.loc[ordinal.between(offset, offset + 2999)]
+    assert len(data) == 7 * 3000
     breaks = ~data.timestamp.diff().dt.total_seconds().isin([9, 10]).to_numpy()
     idx, x, y, _, _ = switching_tasks.increments(
         data.TP3.to_numpy(),
@@ -48,8 +51,10 @@ def compressor(start):
 
 
 def dataset(task, fold):
-    if task in (*EVENING, *NIGHT):
-        x, y, splits = compressor(16 if task in EVENING else 0)
+    if task in (*EVENING, *NIGHT, *LATER):
+        x, y, splits = compressor(
+            16 if task in EVENING else 0, 3000 if task in LATER else 0
+        )
         s = splits[fold]
         (left, b), (right, c) = s.inner
         return (
@@ -172,9 +177,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=5)
-    parser.add_argument("--confirm", action="store_true")
+    stage = parser.add_mutually_exclusive_group()
+    stage.add_argument("--confirm", action="store_true")
+    stage.add_argument("--replicate", action="store_true")
     args = parser.parse_args()
-    if args.confirm:
+    if args.replicate:
+        work = [(task, i) for task in LATER for i in range(3)]
+        work.extend((task, i) for task in SYNTHETIC for i in range(13000, 13020))
+    elif args.confirm:
         work = [(task, i) for task in NIGHT for i in range(3)]
         work.extend((task, i) for task in SYNTHETIC for i in range(12000, 12020))
     else:

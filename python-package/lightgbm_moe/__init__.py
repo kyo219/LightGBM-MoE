@@ -1,5 +1,5 @@
 # coding: utf-8
-"""LightGBM-MoE: A regime-switching / mixture-of-experts extension of LightGBM.
+"""LightGBM-MoE for residual expert regression and probabilistic regime switching.
 
 Based on LightGBM, Light Gradient Boosting Machine.
 Original contributors: https://github.com/lightgbm-org/LightGBM/graphs/contributors.

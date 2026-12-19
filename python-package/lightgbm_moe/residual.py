@@ -146,7 +146,7 @@ def _joint(x, y, z, valid, labels, *, zv, growth_rows):
     return gates[:end], coefficients, history
 
 
-def _stack(predictions, labels):
+def _stack(predictions, labels, *, gated_index=None):
     """Simplex least squares with an L2 penalty scaled by the best component MSE."""
     error = predictions - labels
     # Bound the influence of a surprise shared by most candidates. Give
@@ -165,7 +165,12 @@ def _stack(predictions, labels):
     if diagonal.min() <= 100 * np.finfo(float).eps * diagonal.max():
         best = diagonal == diagonal.min()
         return best / best.sum()
-    cov.flat[:: len(cov) + 1] += 0.05 * diagonal.min()
+    penalty = 0.05 * diagonal.min()
+    cov.flat[:: len(cov) + 1] += penalty
+    if gated_index is not None:
+        # The local path searched both gate shapes and prefixes on these
+        # rows. Charge a second penalty for the extra selection step.
+        cov[gated_index, gated_index] += penalty
     # Minimize w' C w - 2 sum(w) on the nonnegative orthant. Normalizing the
     # solution gives the minimizer of w' C w subject to sum(w) = 1.
     lower = np.linalg.cholesky(cov)
@@ -362,7 +367,8 @@ def fit_experts(x, y, *, validation, calibration, local=True):
         choices["joint"] = joint
     trees = dict(_shared_trees(x, y, valid, labels))
     choices.update((name, pred(model, valid)) for name, model in trees.items())
-    blend = _stack(np.stack(list(choices.values())), labels)
+    gated_index = list(choices).index("joint") if gates else None
+    blend = _stack(np.stack(list(choices.values())), labels, gated_index=gated_index)
     weights = dict(zip(choices, blend.tolist(), strict=True))
     coefficients *= weights.get("joint", 0)
     coefficients[0] += weights["ridge"] * base

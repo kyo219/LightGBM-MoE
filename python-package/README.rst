@@ -1,5 +1,18 @@
-LightGBM Python-package
+LightGBM-MoE for Python
 =======================
+
+For numeric regression, start with the
+`residual expert example <https://github.com/kyo219/LightGBM-MoE#quick-start>`__.
+Import this package as ``lightgbm_moe``. Use ``fit_experts`` to train and
+``ExpertRegressor.load_model`` to reload the JSON file. Use the native
+``boosting="mixture"`` API for regime probabilities and existing mixture models.
+
+Upstream LightGBM installation reference
+=======================================
+
+The upstream distribution described below provides ``lightgbm``.
+For the fork, run ``python -m pip install ./python-package`` from a checkout
+of LightGBM-MoE with its submodules initialized.
 
 |License| |Python Versions| |PyPI Version| |PyPI Downloads| |conda Version| |conda Downloads| |API Docs|
 

@@ -3,22 +3,38 @@
 import argparse
 from pathlib import Path
 
+import benchmark_tasks
 import numpy as np
 import pandas as pd
-from benchmark_replacement import NIGHT, SYNTHETIC
+from adaptive_data import jobs
+from benchmark_replacement import EVENING, LATER, NIGHT, SYNTHETIC
 
 METHODS = ("reference", "moe", "shared", "residual")
 
 
-def summarize(table, *, confirm=False):
-    folds, tasks = (266, 15) if confirm else (338, 33)
+def expected_rows(start):
+    items = {(name, i) for name in SYNTHETIC for i in range(start, start + 20)}
+    measured = {11000: EVENING, 12000: NIGHT, 13000: LATER}[start]
+    items.update((name, i) for name in measured for i in range(3))
+    if start == 11000:
+        original = {(name, i) for name, i, *_ in jobs(True)}
+        items.update(original)
+        items.update((name, i) for name in benchmark_tasks.AUDIT for i in range(5))
+        for name, (source, _) in benchmark_tasks.EXTRA_TARGETS.items():
+            items.update((name, i) for task, i in original if task == source)
+    return items
+
+
+def summarize(table, *, start):
+    expected = expected_rows(start)
+    actual = set(zip(table.task, table.fold, strict=True))
+    if len(table) != len(expected) or expected != actual:
+        raise ValueError(f"Expected all {len(expected)} distinct task and fold pairs")
     if (
-        table.duplicated(["task", "fold"]).any()
-        or len(table) != folds
-        or table.task.nunique() != tasks
+        not np.isfinite(table[[*METHODS, "test"]]).all().all()
+        or (table.test <= 0).any()
+        or (table[list(METHODS)] < 0).any().any()
     ):
-        raise ValueError(f"Expected all {folds} distinct task and fold pairs")
-    if not np.isfinite(table[list(METHODS)]).all().all() or (table.test <= 0).any():
         raise ValueError("Missing or invalid scores")
     result = []
     for name, part in table.groupby("task"):
@@ -34,7 +50,7 @@ def summarize(table, *, confirm=False):
             "set": "synthetic"
             if name in SYNTHETIC
             else "new_hours"
-            if name in NIGHT
+            if name in LATER
             else "development",
             "folds": len(part),
             "rows": part.test.sum(),
@@ -45,8 +61,6 @@ def summarize(table, *, confirm=False):
             "max_loss_pct": 100 * ((part.residual / part.moe).max() - 1),
         }
         if name in SYNTHETIC:
-            start = 12000 if confirm else 11000
-            assert set(part.fold) == set(range(start, start + 20))
             idx = np.random.default_rng(808).integers(len(part), size=(5000, len(part)))
             change = 100 * (
                 np.sqrt(
@@ -120,7 +134,7 @@ def plot(summary, filename):
     fig.text(
         0.035,
         0.026,
-        "* New time windows from the same compressor. Other measured data were used in development. Green lines show paired 95% bootstrap intervals.",
+        "* Next observations from the same compressor. Other measured data were used in development. Green lines show paired 95% bootstrap intervals.",
         fontsize=9,
     )
     fig.savefig(filename, dpi=150)
@@ -128,20 +142,25 @@ def plot(summary, filename):
 
 
 def report(folder):
-    tab = pd.read_csv(folder / "folds.csv", keep_default_na=False)
-    first = summarize(tab)
-    first.to_csv(folder / "summary.csv", index=False, float_format="%.10g")
-    confirm = summarize(
-        pd.read_csv(folder / "confirm.csv", keep_default_na=False), confirm=True
-    )
-    confirm.to_csv(folder / "confirm_summary.csv", index=False, float_format="%.10g")
-    if set(confirm.task) != set(NIGHT) | set(SYNTHETIC):
-        raise ValueError("Missing confirmation tasks")
+    def read(name, start, output):
+        rows = pd.read_csv(folder / name, keep_default_na=False)
+        data = summarize(rows, start=start)
+        data.to_csv(folder / output, index=False, float_format="%.10g")
+        return data
+
+    first = read("folds.csv", 11000, "summary.csv")
+    second = read("confirm.csv", 12000, "confirm_summary.csv")
+    final = read("replicate.csv", 13000, "replicate_summary.csv")
+    measured = pd.concat([first, second], ignore_index=True)
     combined = pd.concat(
-        [first[first.set == "development"], confirm], ignore_index=True
+        [measured[measured.set == "development"], final], ignore_index=True
     )
     plot(combined, folder / "comparison.png")
-    for label, data in (("Original suite", first), ("Confirmation", confirm)):
+    for label, data in (
+        ("Original suite", first),
+        ("Night", second),
+        ("Replication", final),
+    ):
         both = data.residual < data[["reference", "moe"]].min(axis=1)
         print(
             label,

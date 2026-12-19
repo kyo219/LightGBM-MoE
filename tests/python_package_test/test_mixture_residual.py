@@ -181,3 +181,10 @@ def test_outlying_row_does_not_determine_blend():
     assert first @ first < second @ second
     weights = _stack(np.stack([first, second]), y)
     assert weights[1] > 0.9
+
+
+def test_gated_path_pays_an_extra_penalty_only_when_selected():
+    labels = np.zeros(100)
+    identical = np.ones((2, len(labels)))
+    np.testing.assert_allclose(_stack(identical, labels), [0.5, 0.5])
+    np.testing.assert_allclose(_stack(identical, labels, gated_index=1), [2 / 3, 1 / 3])
