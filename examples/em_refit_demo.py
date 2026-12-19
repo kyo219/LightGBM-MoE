@@ -3,7 +3,7 @@
 The "additive-only EM" limitation written up in the README (and tracked in
 issue #37) says that boosted-tree experts can only inch their predictions per
 EM round, so when the gate / responsibilities lock onto a bad initial
-assignment the model can't escape mid-training. The v0.7 ``mixture_refit_leaves``
+assignment the model can't escape mid-training. The v0.7 ``mixture_refit_every_n``
 flag closes that gap: the M-step re-derives every existing tree's leaf values
 in closed form against the current ``r_ik`` before the next tree is appended.
 
@@ -14,8 +14,8 @@ This script demonstrates the difference empirically:
 2. Force a "wrong" initialization by using ``mixture_init=random`` with a
    seed that lands far from the true regime structure.
 3. Train two boosters with otherwise-identical configs:
-       (a) baseline:  ``mixture_refit_leaves=False``  (v0.6 behavior)
-       (b) refit on:  ``mixture_refit_leaves=True, decay=0.0``  (v0.7)
+       (a) baseline:  ``mixture_refit_every_n=0``  (v0.6 behavior)
+       (b) refit on:  ``mixture_refit_every_n=1``  (v0.7)
 4. Snapshot ``model.get_responsibilities()`` each iter via callback, then
    compute Frobenius distance ||r_t − r_init|| and plot it over iters.
 
@@ -143,7 +143,7 @@ def main():
     # (a) baseline v0.6 behavior
     t0 = time.perf_counter()
     bst_off, snap_off, rmse_t_off, rmse_v_off = train_with_responsibility_log(
-        dict(base_params(), mixture_refit_leaves=False),
+        dict(base_params(), mixture_refit_every_n=0),
         X_train,
         y_train,
         X_valid,
@@ -154,7 +154,7 @@ def main():
     # (b) v0.7 refit on, full replace per iter
     t0 = time.perf_counter()
     bst_on, snap_on, rmse_t_on, rmse_v_on = train_with_responsibility_log(
-        dict(base_params(), mixture_refit_leaves=True, mixture_refit_decay_rate=0.0, mixture_refit_trigger="always"),
+        dict(base_params(), mixture_refit_every_n=1),
         X_train,
         y_train,
         X_valid,

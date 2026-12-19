@@ -1408,7 +1408,7 @@ GPU Parameters
 Mixture-of-Experts Parameters
 -----------------------------
 
--  ``mixture_num_experts`` :raw-html:`<a id="mixture_num_experts" title="Permalink to this parameter" href="#mixture_num_experts">&#x1F517;&#xFE0E;</a>`, default = ``4``, type = int, constraints: ``mixture_num_experts >= 2``
+-  ``mixture_num_experts`` :raw-html:`<a id="mixture_num_experts" title="Permalink to this parameter" href="#mixture_num_experts">&#x1F517;&#xFE0E;</a>`, default = ``2``, type = int, constraints: ``mixture_num_experts >= 2``
 
    -  number of expert models in Mixture-of-Experts mode
 
@@ -1428,11 +1428,13 @@ Mixture-of-Experts Parameters
 
    -  number of gate training iterations per boosting round
 
--  ``mixture_init`` :raw-html:`<a id="mixture_init" title="Permalink to this parameter" href="#mixture_init">&#x1F517;&#xFE0E;</a>`, default = ``uniform``, type = enum, options: ``uniform``, ``interaction``, ``projected_interaction``, ``quantile``, ``random``, ``balanced_kmeans``, ``kmeans_features``, ``gmm``, ``gmm_features``, ``tree_hierarchical``
+-  ``mixture_init`` :raw-html:`<a id="mixture_init" title="Permalink to this parameter" href="#mixture_init">&#x1F517;&#xFE0E;</a>`, default = ``auto``, type = enum, options: ``auto``, ``uniform``, ``interaction``, ``projected_interaction``, ``quantile``, ``random``, ``balanced_kmeans``, ``kmeans_features``, ``gmm``, ``gmm_features``
 
    -  initialization method for expert responsibilities
 
-   -  ``uniform``: all experts start with equal responsibility (default, may cause collapse)
+   -  ``auto``: use projected_interaction with 2 to 32 numeric features without missing bins, otherwise kmeans_features
+
+   -  ``uniform``: equal responsibility perturbed by row index
 
    -  ``interaction``: find numeric thresholds where the fitted slope of another binned feature changes (quadratic in feature count)
 
@@ -1449,8 +1451,6 @@ Mixture-of-Experts Parameters
    -  ``gmm``: use Gaussian Mixture Model on features + label (theoretical EM alignment)
 
    -  ``gmm_features``: GMM on raw features only (recommended when the regime is a function of X)
-
-   -  ``tree_hierarchical``: train a deep tree, then hierarchically cluster leaves by mean y
 
 -  ``mixture_e_step_alpha`` :raw-html:`<a id="mixture_e_step_alpha" title="Permalink to this parameter" href="#mixture_e_step_alpha">&#x1F517;&#xFE0E;</a>`, default = ``1.0``, type = double, constraints: ``mixture_e_step_alpha >= 0.0``
 
@@ -1508,7 +1508,7 @@ Mixture-of-Experts Parameters
 
    -  recommended range: 0.1-1.0 for Token Choice routing
 
--  ``mixture_r_smoothing`` :raw-html:`<a id="mixture_r_smoothing" title="Permalink to this parameter" href="#mixture_r_smoothing">&#x1F517;&#xFE0E;</a>`, default = ``none``, type = enum, options: ``none``, ``ema``, ``markov``, ``momentum``
+-  ``mixture_r_smoothing`` :raw-html:`<a id="mixture_r_smoothing" title="Permalink to this parameter" href="#mixture_r_smoothing">&#x1F517;&#xFE0E;</a>`, default = ``none``, type = enum, options: ``none``, ``ema``, ``markov``
 
    -  time-series smoothing method for responsibilities
 
@@ -1517,8 +1517,6 @@ Mixture-of-Experts Parameters
    -  ``ema``: exponential moving average (assumes row order is time order)
 
    -  ``markov``: use previous gate probabilities for blending
-
-   -  ``momentum``: EMA with trend (considers direction of regime changes)
 
 -  ``mixture_smoothing_lambda`` :raw-html:`<a id="mixture_smoothing_lambda" title="Permalink to this parameter" href="#mixture_smoothing_lambda">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_smoothing_lambda <= 1.0``
 
@@ -1532,139 +1530,29 @@ Mixture-of-Experts Parameters
 
    -  number of warmup iterations before E-step begins
 
-   -  during warmup, experts train with initial responsibilities (quantile-based)
+   -  during warmup, experts train with initial responsibilities
 
    -  this allows experts to differentiate before competitive EM begins
 
    -  0 means no warmup (may cause expert collapse)
 
--  ``mixture_refit_leaves`` :raw-html:`<a id="mixture_refit_leaves" title="Permalink to this parameter" href="#mixture_refit_leaves">&#x1F517;&#xFE0E;</a>`, default = ``false``, type = bool
+-  ``mixture_refit_every_n`` :raw-html:`<a id="mixture_refit_every_n" title="Permalink to this parameter" href="#mixture_refit_every_n">&#x1F517;&#xFE0E;</a>`, default = ``0``, type = int, constraints: ``mixture_refit_every_n >= 0``
 
-   -  enable leaf-value refit on each E-step (LightGBM-MoE v0.7)
+   -  refit existing expert and gate leaves before rounds whose zero-based index is a positive multiple of this interval, after warmup
 
-   -  when ``true``, the per-EM-round update refits leaf values of every
-
-   -  default ``false`` keeps the v0.6.0 append-only behavior bit-identical
-
-   -  early stopping retains a copy of the best forest per monitored metric
-
-   -  see issue #37 for the design rationale
-
--  ``mixture_refit_decay_rate`` :raw-html:`<a id="mixture_refit_decay_rate" title="Permalink to this parameter" href="#mixture_refit_decay_rate">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_refit_decay_rate <= 1.0``
-
-   -  decay rate for leaf-value refit blending: ``new_v = decay * old_v + (1-decay) * fit_v``
-
-   -  ``0.0`` (default) replaces leaf values fully with the Newton-step fit;
-
-   -  mirrors LightGBM core's ``refit_decay_rate`` semantics; isolated to
-
--  ``mixture_refit_l2_reg`` :raw-html:`<a id="mixture_refit_l2_reg" title="Permalink to this parameter" href="#mixture_refit_l2_reg">&#x1F517;&#xFE0E;</a>`, default = ``1e-3``, type = double, constraints: ``mixture_refit_l2_reg >= 0.0``
-
-   -  L2 regularization for the leaf-value Newton step during refit
-
-   -  ``new_v = -shrinkage * (Σ r·g) / (Σ r·h + l2_reg)``
-
-   -  small positive default keeps leaves bounded when ``Σ r·h → 0`` on
-
--  ``mixture_refit_trigger`` :raw-html:`<a id="mixture_refit_trigger" title="Permalink to this parameter" href="#mixture_refit_trigger">&#x1F517;&#xFE0E;</a>`, default = ``always``, type = enum, options: ``always``, ``elbo``, ``every_n``
-
-   -  which iterations should fire the leaf-refit pass when
-
-   -  ``always``: refit every post-warmup iter (highest cost, most faithful EM)
-
-   -  ``elbo``: only refit when the most recent ELBO log showed a >5% drop —
-
-   -  ``every_n``: refit every ``mixture_refit_every_n`` iters past warmup
-
--  ``mixture_refit_every_n`` :raw-html:`<a id="mixture_refit_every_n" title="Permalink to this parameter" href="#mixture_refit_every_n">&#x1F517;&#xFE0E;</a>`, default = ``10``, type = int, constraints: ``mixture_refit_every_n > 0``
-
-   -  period (in EM iterations) for the ``every_n`` refit trigger
-
-   -  ignored when ``mixture_refit_trigger != "every_n"``
-
--  ``mixture_elbo_drop_threshold`` :raw-html:`<a id="mixture_elbo_drop_threshold" title="Permalink to this parameter" href="#mixture_elbo_drop_threshold">&#x1F517;&#xFE0E;</a>`, default = ``0.01``, type = double, constraints: ``mixture_elbo_drop_threshold >= 0.0``
-
-   -  drop threshold for the ``elbo`` refit trigger. Fires refit when the
-
-   -  lowered from the v0.7 hard-coded 0.05 because the cost asymmetry favors
-
-   -  ignored when ``mixture_refit_trigger != "elbo"``
-
--  ``mixture_elbo_plateau_threshold`` :raw-html:`<a id="mixture_elbo_plateau_threshold" title="Permalink to this parameter" href="#mixture_elbo_plateau_threshold">&#x1F517;&#xFE0E;</a>`, default = ``0.001``, type = double, constraints: ``mixture_elbo_plateau_threshold >= 0.0``
-
-   -  plateau threshold for the ``elbo`` refit trigger. Fires refit when
-
-   -  healthy Optuna-tuned configs do not drop ELBO; they plateau at sub-optimal
-
-   -  set to ``0`` to disable plateau detection (drop-only behavior, v0.7-like)
-
-   -  ignored when ``mixture_refit_trigger != "elbo"``
-
--  ``mixture_elbo_window`` :raw-html:`<a id="mixture_elbo_window" title="Permalink to this parameter" href="#mixture_elbo_window">&#x1F517;&#xFE0E;</a>`, default = ``10``, type = int, constraints: ``mixture_elbo_window >= 2``
-
-   -  sliding-window size (in iterations) for the ELBO history used by the
-
-   -  larger window → more stable plateau detection, slower to react;
-
-   -  ignored when ``mixture_refit_trigger != "elbo"``
-
--  ``mixture_elbo_min_iter_for_plateau`` :raw-html:`<a id="mixture_elbo_min_iter_for_plateau" title="Permalink to this parameter" href="#mixture_elbo_min_iter_for_plateau">&#x1F517;&#xFE0E;</a>`, default = ``20``, type = int, constraints: ``mixture_elbo_min_iter_for_plateau >= 0``
-
-   -  minimum number of post-warmup iterations before plateau detection can
-
-   -  warmup-adjacent ELBO is noisy (gate logits are still equilibrating to
-
-   -  drop detection is unaffected by this — it can fire as soon as the
-
-   -  ignored when ``mixture_refit_trigger != "elbo"``
-
--  ``mixture_regrow_oldest_trees`` :raw-html:`<a id="mixture_regrow_oldest_trees" title="Permalink to this parameter" href="#mixture_regrow_oldest_trees">&#x1F517;&#xFE0E;</a>`, default = ``false``, type = bool
-
-   -  enable partition re-grow during refit fires (LightGBM-MoE v0.8)
-
-   -  when ``true`` AND ``mixture_refit_leaves=true``, each refit fire
-
-   -  leaf refit (v0.7) only updates ``v_k^{(s)}`` (leaf values) with
-
-   -  default ``false`` keeps v0.7 behavior bit-identical
-
-   -  auto-disabled at Init when ``mixture_gate_type='leaf_reuse'``
-
-   -  see issue #41 / docs/v0.8/partition_regrow_design.md
-
--  ``mixture_regrow_per_fire`` :raw-html:`<a id="mixture_regrow_per_fire" title="Permalink to this parameter" href="#mixture_regrow_per_fire">&#x1F517;&#xFE0E;</a>`, default = ``1``, type = int, constraints: ``mixture_regrow_per_fire > 0``
-
-   -  number of oldest trees to regrow per refit fire (per expert and,
-
-   -  ignored when ``mixture_regrow_oldest_trees=false``
-
--  ``mixture_regrow_min_remaining`` :raw-html:`<a id="mixture_regrow_min_remaining" title="Permalink to this parameter" href="#mixture_regrow_min_remaining">&#x1F517;&#xFE0E;</a>`, default = ``5``, type = int, constraints: ``mixture_regrow_min_remaining >= 0``
-
-   -  floor on the number of trees that must remain after regrow.
-
-   -  ignored when ``mixture_regrow_oldest_trees=false``
-
--  ``mixture_regrow_mode`` :raw-html:`<a id="mixture_regrow_mode" title="Permalink to this parameter" href="#mixture_regrow_mode">&#x1F517;&#xFE0E;</a>`, default = ``replace``, type = enum, options: ``replace``, ``delete``
-
-   -  how to handle the regrown slot:
-
-   -  ``replace`` (default): rebuild a new tree at the same slot via
-
-   -  ``delete``: remove the tree entirely; ensemble shrinks by
-
-   -  ignored when ``mixture_regrow_oldest_trees=false``
+   -  0 disables refitting. Early stopping keeps a copy of each best forest when enabled
 
 -  ``mixture_gate_max_depth`` :raw-html:`<a id="mixture_gate_max_depth" title="Permalink to this parameter" href="#mixture_gate_max_depth">&#x1F517;&#xFE0E;</a>`, default = ``3``, type = int, constraints: ``mixture_gate_max_depth > 0``
 
    -  max depth for gate GBDT (shallower than experts for regularization)
 
--  ``mixture_gate_num_leaves`` :raw-html:`<a id="mixture_gate_num_leaves" title="Permalink to this parameter" href="#mixture_gate_num_leaves">&#x1F517;&#xFE0E;</a>`, default = ``8``, type = int, constraints: ``mixture_gate_num_leaves > 1``
+-  ``mixture_gate_num_leaves`` :raw-html:`<a id="mixture_gate_num_leaves" title="Permalink to this parameter" href="#mixture_gate_num_leaves">&#x1F517;&#xFE0E;</a>`, default = ``4``, type = int, constraints: ``mixture_gate_num_leaves > 1``
 
    -  number of leaves for gate GBDT
 
--  ``mixture_gate_learning_rate`` :raw-html:`<a id="mixture_gate_learning_rate" title="Permalink to this parameter" href="#mixture_gate_learning_rate">&#x1F517;&#xFE0E;</a>`, default = ``0.1``, type = double, constraints: ``mixture_gate_learning_rate > 0.0``
+-  ``mixture_gate_learning_rate`` :raw-html:`<a id="mixture_gate_learning_rate" title="Permalink to this parameter" href="#mixture_gate_learning_rate">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``mixture_gate_learning_rate >= 0.0``
 
-   -  learning rate for gate GBDT
+   -  learning rate for gate GBDT. Zero follows learning_rate
 
 -  ``mixture_gate_lambda_l2`` :raw-html:`<a id="mixture_gate_lambda_l2" title="Permalink to this parameter" href="#mixture_gate_lambda_l2">&#x1F517;&#xFE0E;</a>`, default = ``1.0``, type = double, constraints: ``mixture_gate_lambda_l2 >= 0.0``
 
@@ -1720,55 +1608,13 @@ Mixture-of-Experts Parameters
 
    -  useful for mixing precise trees with randomized trees
 
--  ``mixture_gate_entropy_lambda`` :raw-html:`<a id="mixture_gate_entropy_lambda" title="Permalink to this parameter" href="#mixture_gate_entropy_lambda">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_gate_entropy_lambda <= 1.0``
-
-   -  Dirichlet-shrinkage coefficient for gate output (legacy parameter
-
-   -  name kept for back-compat; the implementation does not use the
-
-   -  entropy gradient d(-H)/dz, which would vanish near simplex corners
-
-   -  and so be a weak anti-collapse signal — instead it uses
-
-   -  grad = lambda * (p - 1/K) which corresponds to a Dirichlet shrinkage
-
-   -  with target (r + lambda/K) / (1 + lambda); behaviour is unchanged
-
-   -  encourages gate to produce more uncertain (near-uniform) predictions
-
-   -  helps prevent premature expert collapse where gate assigns all samples to one expert
-
-   -  higher values pull gate probabilities harder toward 1/K (uniform)
-
-   -  0.0 means no regularization (default)
-
-   -  recommended range: 0.01-0.1
-
 -  ``mixture_hard_m_step`` :raw-html:`<a id="mixture_hard_m_step" title="Permalink to this parameter" href="#mixture_hard_m_step">&#x1F517;&#xFE0E;</a>`, default = ``true``, type = bool
 
-   -  use hard (argmax) assignment in M-step instead of soft responsibility weighting
+   -  restrict split search to rows with maximum responsibility for this expert when enough are available
 
-   -  when true, each sample's gradient goes only to the expert with highest responsibility
+   -  gradients still use soft weights. Small expert groups fall back to all rows
 
-   -  other experts receive zero gradient for that sample
-
-   -  this forces experts to learn from completely different data subsets, preventing collapse
-
-   -  recommended: ``true`` for most use cases
-
--  ``mixture_diversity_lambda`` :raw-html:`<a id="mixture_diversity_lambda" title="Permalink to this parameter" href="#mixture_diversity_lambda">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_diversity_lambda <= 1.0``
-
-   -  diversity regularization coefficient for expert predictions
-
-   -  adds gradient penalty that pushes expert predictions apart
-
-   -  for expert k at sample i: grad += lambda * sum_{j!=k} r_ij * (f_k - f_j) / (K-1)
-
-   -  0.0 means no diversity regularization (default)
-
-   -  recommended range: 0.1-0.5
-
--  ``mixture_gate_type`` :raw-html:`<a id="mixture_gate_type" title="Permalink to this parameter" href="#mixture_gate_type">&#x1F517;&#xFE0E;</a>`, default = ``gbdt``, type = enum, options: ``gbdt``, ``none``, ``leaf_reuse``
+-  ``mixture_gate_type`` :raw-html:`<a id="mixture_gate_type" title="Permalink to this parameter" href="#mixture_gate_type">&#x1F517;&#xFE0E;</a>`, default = ``gbdt``, type = enum, options: ``gbdt``, ``none``
 
    -  gate model type for Mixture-of-Experts routing
 
@@ -1776,49 +1622,11 @@ Mixture-of-Experts Parameters
 
    -  ``none``: experimental baseline with input-independent routing and loss-only E-step
 
-   -  ``leaf_reuse``: derive routing from expert tree leaf statistics,
-
-   -  gate GBDT trained every round for both evaluation and inference
-
 -  ``mixture_gate_mse_weight`` :raw-html:`<a id="mixture_gate_mse_weight" title="Permalink to this parameter" href="#mixture_gate_mse_weight">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``mixture_gate_mse_weight >= 0.0``
 
    -  weight of the normalized squared mixture prediction error added to gate cross-entropy after warmup
 
    -  zero preserves the original gate. Positive values require L2 regression, a GBDT gate and no Markov smoothing or leaf refit
-
--  ``mixture_expert_dropout_rate`` :raw-html:`<a id="mixture_expert_dropout_rate" title="Permalink to this parameter" href="#mixture_expert_dropout_rate">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_expert_dropout_rate < 1.0``
-
-   -  dropout rate for experts during training
-
-   -  at each iteration, experts are randomly dropped with this probability
-
-   -  dropped experts receive zero gradients (not updated) for that iteration
-
-   -  helps prevent expert collapse by forcing all experts to be useful
-
-   -  0.0 means no dropout (default)
-
-   -  recommended range: 0.1-0.3
-
-   -  note: at least one expert is always kept (never drops all experts)
-
--  ``mixture_dropout_schedule`` :raw-html:`<a id="mixture_dropout_schedule" title="Permalink to this parameter" href="#mixture_dropout_schedule">&#x1F517;&#xFE0E;</a>`, default = ``constant``, type = enum, options: ``constant``, ``linear``, ``cosine``
-
-   -  dropout rate schedule over training
-
-   -  ``constant``: fixed dropout_rate throughout (default, backward compatible)
-
-   -  ``linear``: linearly ramp from dropout_rate_min to dropout_rate_max
-
-   -  ``cosine``: cosine ramp from dropout_rate_min to dropout_rate_max
-
--  ``mixture_dropout_rate_min`` :raw-html:`<a id="mixture_dropout_rate_min" title="Permalink to this parameter" href="#mixture_dropout_rate_min">&#x1F517;&#xFE0E;</a>`, default = ``0.0``, type = double, constraints: ``0.0 <= mixture_dropout_rate_min < 1.0``
-
-   -  minimum dropout rate (start of schedule, used when mixture_dropout_schedule != constant)
-
--  ``mixture_dropout_rate_max`` :raw-html:`<a id="mixture_dropout_rate_max" title="Permalink to this parameter" href="#mixture_dropout_rate_max">&#x1F517;&#xFE0E;</a>`, default = ``0.3``, type = double, constraints: ``0.0 <= mixture_dropout_rate_max < 1.0``
-
-   -  maximum dropout rate (end of schedule, used when mixture_dropout_schedule != constant)
 
 -  ``mixture_routing_mode`` :raw-html:`<a id="mixture_routing_mode" title="Permalink to this parameter" href="#mixture_routing_mode">&#x1F517;&#xFE0E;</a>`, default = ``token_choice``, type = enum, options: ``token_choice``, ``expert_choice``
 
@@ -1834,7 +1642,7 @@ Mixture-of-Experts Parameters
 
    -  each expert selects (N/K) * capacity_factor samples
 
-   -  1.0 means exact balanced capacity, >1.0 allows overlap
+   -  1.0 gives equal selection capacity. Selection may overlap at any capacity
 
 -  ``mixture_expert_choice_score`` :raw-html:`<a id="mixture_expert_choice_score" title="Permalink to this parameter" href="#mixture_expert_choice_score">&#x1F517;&#xFE0E;</a>`, default = ``combined``, type = enum, options: ``gate``, ``loss``, ``combined``
 
@@ -1846,19 +1654,13 @@ Mixture-of-Experts Parameters
 
    -  ``combined``: gate + alpha * (-loss) (default, uses both routing quality and expert fit)
 
--  ``mixture_expert_choice_boost`` :raw-html:`<a id="mixture_expert_choice_boost" title="Permalink to this parameter" href="#mixture_expert_choice_boost">&#x1F517;&#xFE0E;</a>`, default = ``10.0``, type = double, constraints: ``1.0 < mixture_expert_choice_boost <= 100.0``
-
-   -  multiplier for responsibility of selected samples
-
-   -  higher values create sharper distinction
-
 -  ``mixture_expert_choice_hard`` :raw-html:`<a id="mixture_expert_choice_hard" title="Permalink to this parameter" href="#mixture_expert_choice_hard">&#x1F517;&#xFE0E;</a>`, default = ``false``, type = bool
 
    -  use hard routing (non-selected samples get zero weight)
 
-   -  when true, only selected samples contribute to each expert's gradient
+   -  when true, only selected experts receive responsibility for a covered row
 
-   -  this forces stronger specialization but may reduce gradient signal
+   -  uncovered rows use the unconstrained affinity distribution
 
 -  ``mixture_gate_temperature_init`` :raw-html:`<a id="mixture_gate_temperature_init" title="Permalink to this parameter" href="#mixture_gate_temperature_init">&#x1F517;&#xFE0E;</a>`, default = ``1.0``, type = double, constraints: ``mixture_gate_temperature_init > 0.0``
 

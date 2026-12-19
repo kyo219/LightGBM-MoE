@@ -12,16 +12,14 @@ VARIANTS = {
     "single": {},
     "ensemble": {},
     "moe": {},
+    "previous_study": {"mixture_init": "uniform", "mixture_num_experts": 3, "mixture_gate_num_leaves": 2},
     "quantile": {"mixture_init": "quantile"},
     "gmm_features": {"mixture_init": "gmm_features"},
     "soft": {"mixture_hard_m_step": False},
-    "diversity": {"mixture_diversity_lambda": 0.1},
     "balance": {"mixture_load_balance_alpha": 0.1},
-    "dropout": {"mixture_expert_dropout_rate": 0.1},
-    "leaf_reuse": {"mixture_gate_type": "leaf_reuse"},
     "expert_choice": {"mixture_routing_mode": "expert_choice"},
-    "refit": {"mixture_refit_leaves": True},
-    "regrow + refit": {"mixture_refit_leaves": True, "mixture_regrow_oldest_trees": True},
+    "refit": {"mixture_refit_every_n": 10},
+    "predictive": {"mixture_gate_mse_weight": 1.0},
 }
 
 
@@ -35,7 +33,7 @@ def evaluate(seed, switching, variant, extra):
     members = 3 if variant == "ensemble" else 1
     moe = variant not in ("single", "ensemble")
     if moe:
-        params.update(boosting="mixture", mixture_num_experts=3, num_leaves=6, mixture_gate_num_leaves=2, **extra)
+        params.update(boosting="mixture", num_leaves=6, **extra)
     else:
         params.update(num_leaves=8, feature_fraction=0.85 if members > 1 else 1.0)
     predictions = []
@@ -43,7 +41,11 @@ def evaluate(seed, switching, variant, extra):
     for member in range(members):
         model = lgb.Booster({**params, "seed": seed + 1009 * member}, lgb.Dataset(x[:cut], label=y[:cut]))
         # Only start another round if its maximum possible size fits.
-        capacity = 24 if moe else 8
+        capacity = (
+            model.num_experts() * (params["num_leaves"] + params.get("mixture_gate_num_leaves", 4))
+            if moe
+            else params["num_leaves"]
+        )
         leaves = 0
         for _ in range(BUDGET):
             if leaves + capacity > BUDGET // members:

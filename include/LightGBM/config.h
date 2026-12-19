@@ -1157,7 +1157,7 @@ struct Config {
   // check = >=2
   // desc = number of expert models in Mixture-of-Experts mode
   // desc = each expert is a separate GBDT that specializes in different regimes
-  int mixture_num_experts = 4;
+  int mixture_num_experts = 2;
 
   // check = >=2
   // check = <=10
@@ -1172,9 +1172,10 @@ struct Config {
   int mixture_gate_iters_per_round = 1;
 
   // type = enum
-  // options = uniform, interaction, projected_interaction, quantile, random, balanced_kmeans, kmeans_features, gmm, gmm_features, tree_hierarchical
+  // options = auto, uniform, interaction, projected_interaction, quantile, random, balanced_kmeans, kmeans_features, gmm, gmm_features
   // desc = initialization method for expert responsibilities
-  // desc = ``uniform``: all experts start with equal responsibility (default, may cause collapse)
+  // desc = ``auto``: use projected_interaction with 2 to 32 numeric features without missing bins, otherwise kmeans_features
+  // desc = ``uniform``: equal responsibility perturbed by row index
   // desc = ``interaction``: find numeric thresholds where the fitted slope of another binned feature changes (quadratic in feature count)
   // desc = ``projected_interaction``: refine a slope split with a second numeric feature, scoring slope changes across two training folds
   // desc = ``quantile``: assign samples to experts based on label quantiles
@@ -1183,8 +1184,7 @@ struct Config {
   // desc = ``kmeans_features``: Balanced K-Means on raw features only (regime discovery in X-space)
   // desc = ``gmm``: use Gaussian Mixture Model on features + label (theoretical EM alignment)
   // desc = ``gmm_features``: GMM on raw features only (recommended when the regime is a function of X)
-  // desc = ``tree_hierarchical``: train a deep tree, then hierarchically cluster leaves by mean y
-  std::string mixture_init = "uniform";
+  std::string mixture_init = "auto";
 
   // check = >=0.0
   // desc = alpha parameter for E-step responsibility calculation (legacy fixed-temperature mode)
@@ -1227,12 +1227,11 @@ struct Config {
   double mixture_load_balance_alpha = 0.0;
 
   // type = enum
-  // options = none, ema, markov, momentum
+  // options = none, ema, markov
   // desc = time-series smoothing method for responsibilities
   // desc = ``none``: no smoothing
   // desc = ``ema``: exponential moving average (assumes row order is time order)
   // desc = ``markov``: use previous gate probabilities for blending
-  // desc = ``momentum``: EMA with trend (considers direction of regime changes)
   std::string mixture_r_smoothing = "none";
 
   // check = >=0.0
@@ -1244,157 +1243,15 @@ struct Config {
 
   // check = >=0
   // desc = number of warmup iterations before E-step begins
-  // desc = during warmup, experts train with initial responsibilities (quantile-based)
+  // desc = during warmup, experts train with initial responsibilities
   // desc = this allows experts to differentiate before competitive EM begins
   // desc = 0 means no warmup (may cause expert collapse)
   int mixture_warmup_iters = 5;
 
-  // [doc-only] v0.7 leaf-refit
-  // desc = enable leaf-value refit on each E-step (LightGBM-MoE v0.7)
-  // desc = when ``true``, the per-EM-round update refits leaf values of every
-  //        existing expert tree (and gate tree) to the current responsibilities
-  //        ``r_ik`` *before* appending the next tree, restoring the closed-form
-  //        M-step on each tree's existing partition structure
-  // desc = default ``false`` keeps the v0.6.0 append-only behavior bit-identical
-  // desc = early stopping retains a copy of the best forest per monitored metric
-  //        because refitting may rewrite trees from earlier rounds
-  // desc = see issue #37 for the design rationale
-  bool mixture_refit_leaves = false;
-
-  // [doc-only] v0.7 leaf-refit
-  // desc = decay rate for leaf-value refit blending: ``new_v = decay * old_v + (1-decay) * fit_v``
-  // desc = ``0.0`` (default) replaces leaf values fully with the Newton-step fit;
-  //        ``1.0`` is a no-op (keeps old leaves); intermediate values stabilize
-  //        the fixed-point iteration when E-step / M-step are inconsistent
-  // desc = mirrors LightGBM core's ``refit_decay_rate`` semantics; isolated to
-  //        the mixture path so non-mixture refit users are unaffected
-  // check = >=0.0
-  // check = <=1.0
-  double mixture_refit_decay_rate = 0.0;
-
-  // [doc-only] v0.7 leaf-refit
-  // desc = L2 regularization for the leaf-value Newton step during refit
-  // desc = ``new_v = -shrinkage * (Σ r·g) / (Σ r·h + l2_reg)``
-  // desc = small positive default keeps leaves bounded when ``Σ r·h → 0`` on
-  //        de-routed leaves; tune up to suppress over-confident updates
-  // check = >=0.0
-  double mixture_refit_l2_reg = 1e-3;
-
-  // [doc-only] v0.7 leaf-refit
-  // type = enum
-  // options = always, elbo, every_n
-  // desc = which iterations should fire the leaf-refit pass when
-  //        ``mixture_refit_leaves=true``
-  // desc = ``always``: refit every post-warmup iter (highest cost, most faithful EM)
-  // desc = ``elbo``: only refit when the most recent ELBO log showed a >5% drop —
-  //        cheap because ELBO is logged once every 10 iters and the trigger reuses
-  //        that pre-computed value (requires ``mixture_estimate_variance=true``)
-  // desc = ``every_n``: refit every ``mixture_refit_every_n`` iters past warmup
-  std::string mixture_refit_trigger = "always";
-
-  // [doc-only] v0.7 leaf-refit
-  // desc = period (in EM iterations) for the ``every_n`` refit trigger
-  // desc = ignored when ``mixture_refit_trigger != "every_n"``
-  // check = >0
-  int mixture_refit_every_n = 10;
-
-  // [doc-only] v0.8 elbo-trigger
-  // desc = drop threshold for the ``elbo`` refit trigger. Fires refit when the
-  //        sliding-window relative drop ``(elbo_t - elbo_{t-W}) / max(|elbo_{t-W}|, 1)``
-  //        falls below ``-mixture_elbo_drop_threshold``
-  // desc = lowered from the v0.7 hard-coded 0.05 because the cost asymmetry favors
-  //        sensitivity: false fire = one extra refit, missed fire = permanent basin
-  //        lock-in. Set to 0.05 to recover v0.7 drop sensitivity
-  // desc = ignored when ``mixture_refit_trigger != "elbo"``
-  // check = >=0.0
-  double mixture_elbo_drop_threshold = 0.01;
-
-  // [doc-only] v0.8 elbo-trigger
-  // desc = plateau threshold for the ``elbo`` refit trigger. Fires refit when
-  //        ``(max(window) - min(window)) / max(|max(window)|, 1) < mixture_elbo_plateau_threshold``
-  //        AND ``moe_iter > mixture_warmup_iters + mixture_elbo_min_iter_for_plateau``
-  // desc = healthy Optuna-tuned configs do not drop ELBO; they plateau at sub-optimal
-  //        local fixed points where E-step output stops changing and M-step
-  //        contributions vanish. Plateau detection catches this where drop detection
-  //        cannot — empirically the v0.7 ``elbo`` trigger fired 0/6 datasets in the
-  //        v0.7 acceptance bench precisely because tuned configs do not drop
-  // desc = set to ``0`` to disable plateau detection (drop-only behavior, v0.7-like)
-  // desc = ignored when ``mixture_refit_trigger != "elbo"``
-  // check = >=0.0
-  double mixture_elbo_plateau_threshold = 0.001;
-
-  // [doc-only] v0.8 elbo-trigger
-  // desc = sliding-window size (in iterations) for the ELBO history used by the
-  //        ``elbo`` trigger
-  // desc = larger window → more stable plateau detection, slower to react;
-  //        smaller window → faster, more false fires from natural ELBO noise
-  //        (one tree per iter ⇒ small per-iter ELBO jitter is normal)
-  // desc = ignored when ``mixture_refit_trigger != "elbo"``
-  // check = >=2
-  int mixture_elbo_window = 10;
-
-  // [doc-only] v0.8 elbo-trigger
-  // desc = minimum number of post-warmup iterations before plateau detection can
-  //        fire. Effective floor is ``mixture_warmup_iters + mixture_elbo_min_iter_for_plateau``
-  // desc = warmup-adjacent ELBO is noisy (gate logits are still equilibrating to
-  //        ``log(r_init)``); firing too early would mistake the warmup transient
-  //        for a converged plateau
-  // desc = drop detection is unaffected by this — it can fire as soon as the
-  //        sliding window contains at least 2 ELBO samples
-  // desc = ignored when ``mixture_refit_trigger != "elbo"``
   // check = >=0
-  int mixture_elbo_min_iter_for_plateau = 20;
-
-  // [doc-only] v0.8 partition re-grow
-  // desc = enable partition re-grow during refit fires (LightGBM-MoE v0.8)
-  // desc = when ``true`` AND ``mixture_refit_leaves=true``, each refit fire
-  //        first regrows the oldest ``mixture_regrow_per_fire`` trees per
-  //        expert (and gate, if ``mixture_gate_type='gbdt'``) by discarding
-  //        their split structures and rebuilding via the tree learner against
-  //        current r-weighted gradients, BEFORE running the standard v0.7
-  //        leaf-value refit
-  // desc = leaf refit (v0.7) only updates ``v_k^{(s)}`` (leaf values) with
-  //        ``S_k^{(s)}`` (split structure) frozen at construction-round r;
-  //        partition re-grow rewrites the (S, v) pair so split selection sees
-  //        current r — block coordinate ascent on the (split, leaf) pair
-  // desc = default ``false`` keeps v0.7 behavior bit-identical
-  // desc = auto-disabled at Init when ``mixture_gate_type='leaf_reuse'``
-  //        (refit/regrow rewrite expert leaves but leaf_reuse's gate GBDT
-  //        stays frozen, producing an asymmetric update)
-  // desc = see issue #41 / docs/v0.8/partition_regrow_design.md
-  bool mixture_regrow_oldest_trees = false;
-
-  // [doc-only] v0.8 partition re-grow
-  // desc = number of oldest trees to regrow per refit fire (per expert and,
-  //        when applicable, per gate). Larger = more aggressive basin escape,
-  //        higher per-fire wall cost (each regrow ≈ one tree-build)
-  // desc = ignored when ``mixture_regrow_oldest_trees=false``
-  // check = >0
-  int mixture_regrow_per_fire = 1;
-
-  // [doc-only] v0.8 partition re-grow
-  // desc = floor on the number of trees that must remain after regrow.
-  //        regrow stops when ``num_trees - regrow_per_fire < min_remaining``.
-  //        Prevents complete capacity destruction in extreme schedules where
-  //        the trigger fires many times early in training
-  // desc = ignored when ``mixture_regrow_oldest_trees=false``
-  // check = >=0
-  int mixture_regrow_min_remaining = 5;
-
-  // [doc-only] v0.8 partition re-grow
-  // type = enum
-  // options = replace, delete
-  // desc = how to handle the regrown slot:
-  // desc = ``replace`` (default): rebuild a new tree at the same slot via
-  //        ``tree_learner_->Train()``; ensemble size unchanged. Practical
-  //        choice — preserves capacity AND updates structure
-  // desc = ``delete``: remove the tree entirely; ensemble shrinks by
-  //        ``num_tree_per_iteration_`` per regrow. Subsequent training rounds
-  //        refill via normal MStepExperts. Included primarily as ablation to
-  //        isolate "partition update" effect from "capacity preservation"
-  //        effect — should not generally beat ``replace`` on tuned configs
-  // desc = ignored when ``mixture_regrow_oldest_trees=false``
-  std::string mixture_regrow_mode = "replace";
+  // desc = refit existing expert and gate leaves before rounds whose zero-based index is a positive multiple of this interval, after warmup
+  // desc = 0 disables refitting. Early stopping keeps a copy of each best forest when enabled
+  int mixture_refit_every_n = 0;
 
   // desc = max depth for gate GBDT (shallower than experts for regularization)
   // check = >0
@@ -1402,11 +1259,11 @@ struct Config {
 
   // desc = number of leaves for gate GBDT
   // check = >1
-  int mixture_gate_num_leaves = 8;
+  int mixture_gate_num_leaves = 4;
 
-  // desc = learning rate for gate GBDT
-  // check = >0.0
-  double mixture_gate_learning_rate = 0.1;
+  // desc = learning rate for gate GBDT. Zero follows learning_rate
+  // check = >=0.0
+  double mixture_gate_learning_rate = 0.0;
 
   // desc = L2 regularization for gate GBDT
   // check = >=0.0
@@ -1447,79 +1304,21 @@ struct Config {
   // desc = useful for mixing precise trees with randomized trees
   std::vector<int> mixture_expert_extra_trees;
 
-  // check = >=0.0
-  // check = <=1.0
-  // desc = Dirichlet-shrinkage coefficient for gate output (legacy parameter
-  // desc = name kept for back-compat; the implementation does not use the
-  // desc = entropy gradient d(-H)/dz, which would vanish near simplex corners
-  // desc = and so be a weak anti-collapse signal — instead it uses
-  // desc = grad = lambda * (p - 1/K) which corresponds to a Dirichlet shrinkage
-  // desc = with target (r + lambda/K) / (1 + lambda); behaviour is unchanged
-  // desc = encourages gate to produce more uncertain (near-uniform) predictions
-  // desc = helps prevent premature expert collapse where gate assigns all samples to one expert
-  // desc = higher values pull gate probabilities harder toward 1/K (uniform)
-  // desc = 0.0 means no regularization (default)
-  // desc = recommended range: 0.01-0.1
-  double mixture_gate_entropy_lambda = 0.0;
-
-  // desc = use hard (argmax) assignment in M-step instead of soft responsibility weighting
-  // desc = when true, each sample's gradient goes only to the expert with highest responsibility
-  // desc = other experts receive zero gradient for that sample
-  // desc = this forces experts to learn from completely different data subsets, preventing collapse
-  // desc = recommended: ``true`` for most use cases
+  // desc = restrict split search to rows with maximum responsibility for this expert when enough are available
+  // desc = gradients still use soft weights. Small expert groups fall back to all rows
   bool mixture_hard_m_step = true;
 
-  // check = >=0.0
-  // check = <=1.0
-  // desc = diversity regularization coefficient for expert predictions
-  // desc = adds gradient penalty that pushes expert predictions apart
-  // desc = for expert k at sample i: grad += lambda * sum_{j!=k} r_ij * (f_k - f_j) / (K-1)
-  // desc = 0.0 means no diversity regularization (default)
-  // desc = recommended range: 0.1-0.5
-  double mixture_diversity_lambda = 0.0;
-
   // type = enum
-  // options = gbdt, none, leaf_reuse
+  // options = gbdt, none
   // desc = gate model type for Mixture-of-Experts routing
   // desc = ``gbdt``: full multiclass GBDT gate, trained every iteration (default)
   // desc = ``none``: experimental baseline with input-independent routing and loss-only E-step
-  // desc = ``leaf_reuse``: derive routing from expert tree leaf statistics,
-  // desc =   gate GBDT trained every round for both evaluation and inference
   std::string mixture_gate_type = "gbdt";
 
   // check = >=0.0
   // desc = weight of the normalized squared mixture prediction error added to gate cross-entropy after warmup
   // desc = zero preserves the original gate. Positive values require L2 regression, a GBDT gate and no Markov smoothing or leaf refit
   double mixture_gate_mse_weight = 0.0;
-
-  // check = >=0.0
-  // check = <1.0
-  // desc = dropout rate for experts during training
-  // desc = at each iteration, experts are randomly dropped with this probability
-  // desc = dropped experts receive zero gradients (not updated) for that iteration
-  // desc = helps prevent expert collapse by forcing all experts to be useful
-  // desc = 0.0 means no dropout (default)
-  // desc = recommended range: 0.1-0.3
-  // desc = note: at least one expert is always kept (never drops all experts)
-  double mixture_expert_dropout_rate = 0.0;
-
-  // type = enum
-  // options = constant, linear, cosine
-  // desc = dropout rate schedule over training
-  // desc = ``constant``: fixed dropout_rate throughout (default, backward compatible)
-  // desc = ``linear``: linearly ramp from dropout_rate_min to dropout_rate_max
-  // desc = ``cosine``: cosine ramp from dropout_rate_min to dropout_rate_max
-  std::string mixture_dropout_schedule = "constant";
-
-  // check = >=0.0
-  // check = <1.0
-  // desc = minimum dropout rate (start of schedule, used when mixture_dropout_schedule != constant)
-  double mixture_dropout_rate_min = 0.0;
-
-  // check = >=0.0
-  // check = <1.0
-  // desc = maximum dropout rate (end of schedule, used when mixture_dropout_schedule != constant)
-  double mixture_dropout_rate_max = 0.3;
 
   // type = enum
   // options = token_choice, expert_choice
@@ -1532,7 +1331,7 @@ struct Config {
   // check = <=3.0
   // desc = capacity multiplier for expert_choice routing
   // desc = each expert selects (N/K) * capacity_factor samples
-  // desc = 1.0 means exact balanced capacity, >1.0 allows overlap
+  // desc = 1.0 gives equal selection capacity. Selection may overlap at any capacity
   double mixture_expert_capacity_factor = 1.0;
 
   // type = enum
@@ -1543,15 +1342,9 @@ struct Config {
   // desc = ``combined``: gate + alpha * (-loss) (default, uses both routing quality and expert fit)
   std::string mixture_expert_choice_score = "combined";
 
-  // check = >1.0
-  // check = <=100.0
-  // desc = multiplier for responsibility of selected samples
-  // desc = higher values create sharper distinction
-  double mixture_expert_choice_boost = 10.0;
-
   // desc = use hard routing (non-selected samples get zero weight)
-  // desc = when true, only selected samples contribute to each expert's gradient
-  // desc = this forces stronger specialization but may reduce gradient signal
+  // desc = when true, only selected experts receive responsibility for a covered row
+  // desc = uncovered rows use the unconstrained affinity distribution
   bool mixture_expert_choice_hard = false;
 
   // Gate temperature annealing

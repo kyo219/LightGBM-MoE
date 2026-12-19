@@ -154,7 +154,7 @@ def test_predictive_gate_newton_step(temperature):
         {"mixture_r_smoothing": "markov"},
         {"mixture_gate_type": "leaf_reuse"},
         {"mixture_gate_type": "none"},
-        {"mixture_refit_leaves": True},
+        {"mixture_refit_every_n": 1},
     ],
 )
 def test_predictive_gate_rejects_incompatible_settings(options):
@@ -211,3 +211,82 @@ def test_projected_split_sparse_with_zero_weight_outliers():
     y[::4] = 1000 * np.sign(x[::4, 0]) * x[::4, 1]
     other = _model(csr_matrix(x), y, weights=w, mixture_init="projected_interaction")
     np.testing.assert_array_equal(other.get_responsibilities(), r)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"mixture_gate_mse_weight": 1}, {"mixture_refit_every_n": 2}, {"mixture_routing_mode": "expert_choice"}],
+)
+def test_zero_weight_labels_do_not_change_predictions(options):
+    rng = np.random.default_rng(407)
+    x = rng.normal(size=(2000, 6))
+    y = 3 * np.sign(x[:, 0] + x[:, 3]) * x[:, 1] + x[:, 2] + rng.normal(scale=0.5, size=len(x))
+    w = np.ones(len(y))
+    w[::5] = 0
+    other = y.copy()
+    other[::5] *= 1000
+    a, b = [_model(x, labels, weights=w, **options) for labels in (y, other)]
+    for _ in range(12):
+        a.update()
+        b.update()
+    np.testing.assert_allclose(a.predict(x), b.predict(x), atol=1e-10)
+
+
+@pytest.mark.parametrize("hard", [True, False])
+@pytest.mark.parametrize("capacity", [0.5, 2.0])
+def test_extreme_expert_choice_preserves_probability_mass(hard, capacity):
+    x = np.random.default_rng(407).normal(size=(2000, 6))
+    y = 100 * (3 * np.sign(x[:, 0] + x[:, 3]) * x[:, 1] + x[:, 2])
+    m = _model(
+        x,
+        y,
+        mixture_routing_mode="expert_choice",
+        mixture_estimate_variance=False,
+        mixture_expert_choice_hard=hard,
+        mixture_expert_capacity_factor=capacity,
+    )
+    for _ in range(8):
+        m.update()
+        r = m.get_responsibilities()
+        np.testing.assert_allclose(r.sum(axis=1), 1)
+        assert np.all(r >= 0)
+
+
+def test_partial_projection_keeps_supported_boundary():
+    x = np.random.default_rng(407).normal(size=(3000, 5))
+    y = np.sign(x[:, 0]) * x[:, 1]
+    r = _model(x, y, k=4, mixture_init="projected_interaction").get_responsibilities()
+    np.testing.assert_allclose(r.sum(axis=1), 1)
+    assert np.mean((r[:, 0] > 0) == (x[:, 0] < 0)) > 0.98
+
+
+def test_default_routing_and_gate_learning_rate():
+    x = np.random.default_rng(408).normal(size=(2000, 5))
+    y = np.sign(x[:, 0] + x[:, 2]) * x[:, 1]
+    params = {"boosting": "mixture", "learning_rate": 0.2, "num_threads": 1, "verbosity": -1}
+    default = lgb.train(params, lgb.Dataset(x, label=y), num_boost_round=10)
+    explicit = lgb.train(
+        {
+            **params,
+            "mixture_num_experts": 2,
+            "mixture_gate_num_leaves": 4,
+            "mixture_init": "projected_interaction",
+            "mixture_gate_learning_rate": 0.2,
+        },
+        lgb.Dataset(x, label=y),
+        num_boost_round=10,
+    )
+    np.testing.assert_allclose(default.predict(x), explicit.predict(x))
+
+
+@pytest.mark.parametrize(
+    ("columns", "expected"),
+    [(1, "kmeans_features"), (2, "projected_interaction"), (32, "projected_interaction"), (33, "kmeans_features")],
+)
+def test_auto_init_feature_limits(columns, expected):
+    rng = np.random.default_rng(409)
+    x = rng.normal(size=(500, columns))
+    y = rng.normal(size=len(x))
+    auto = _model(x, y, mixture_init="auto")
+    explicit = _model(x, y, mixture_init=expected)
+    np.testing.assert_allclose(auto.get_responsibilities(), explicit.get_responsibilities())

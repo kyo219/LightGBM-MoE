@@ -8,15 +8,15 @@ Enable MoE with `boosting="mixture"`. Start with K and keep the remaining defaul
 
 | Parameter | Default | Role |
 |---|---|---|
-| `mixture_num_experts` | 4 | Number of regression experts, at least two |
-| `mixture_init` | `uniform` | Initial assignment, with deterministic symmetry breaking |
+| `mixture_num_experts` | 2 | Number of regression experts, at least two |
+| `mixture_init` | `auto` | Choose an initialization by eligible feature count |
 | `mixture_warmup_iters` | 5 | Rounds using the initial responsibilities |
 | `mixture_estimate_variance` | true | Estimate the noise scale of each expert |
 | `mixture_e_step_loss` | `auto` | Use L1 for absolute error, quantile loss for quantile regression, otherwise L2 |
 | `mixture_hard_m_step` | true | Restrict tree fitting to assigned samples when feasible. Gradient weighting still uses responsibilities |
 | `mixture_gate_max_depth` | 3 | Maximum gate tree depth |
-| `mixture_gate_num_leaves` | 8 | Maximum leaves per gate tree |
-| `mixture_gate_learning_rate` | 0.1 | Gate shrinkage |
+| `mixture_gate_num_leaves` | 4 | Maximum leaves per gate tree |
+| `mixture_gate_learning_rate` | 0.0 | Inherit `learning_rate` at zero, override with a positive rate |
 | `mixture_gate_mse_weight` | 0.0 | Add squared mixture error to gate cross-entropy after warmup. Compare 0 and 1 on validation data. Requires regression, GBDT gate, no Markov smoothing or leaf refit. |
 | `mixture_gate_lambda_l2` | 1.0 | L2 regularization for gate leaves |
 | `mixture_r_smoothing` | `none` | For chronological data, try `ema` |
@@ -24,7 +24,7 @@ Enable MoE with `boosting="mixture"`. Start with K and keep the remaining defaul
 
 ## Experimental settings
 
-The default gate is a multiclass GBDT. `mixture_gate_type="leaf_reuse"` trains that gate on leaf-aggregated targets. `"none"` is an input-independent baseline. Expert Choice, dropout, diversity penalties, [temperature annealing](advanced-progressive.md) and refitting can change how the experts specialize. Compare one change at a time against a held-out baseline. See the [leaf-budget comparison](ablation.md).
+The default gate is a multiclass GBDT. `mixture_gate_type="none"` is an input-independent baseline. See [Expert Choice](advanced-routing.md) and [temperature annealing](advanced-progressive.md). `mixture_refit_every_n=0` disables leaf refitting. A positive interval refits at positive multiples of that interval after warmup, counting rounds from zero.
 
 ## Smoothing Methods
 
@@ -33,20 +33,23 @@ The default gate is a multiclass GBDT. `mixture_gate_type="leaf_reuse"` trains t
 | `none` | `r_t = r_t` (no change) | i.i.d. data, regime determinable from X |
 | `ema` | `r_t = λ·r_{t-1} + (1-λ)·r_t` | Time-series with persistent regimes |
 | `markov` | `p_t = (1-λ) g_t + λ g_{t-1}` | Regime transitions follow Markov chain |
-| `momentum` | `r_t = λ·r_{t-1} + (1-λ)·r_t + β·Δr` | Trending regime changes |
+
 
 ## Initialization Methods
 
 | Mode | Description |
 |------|-------------|
-| `uniform` (default) | Equal `1/K` responsibility, symmetry broken by a deterministic perturbation |
-| `interaction` | Split on changes in the weighted regression slope of another binned numeric feature. Skips categorical features and features with missing bins. Requires `mixture_warmup_iters >= 1`. Search cost is quadratic in feature count. Falls back to `uniform` with a warning if fewer than K groups can be formed. |
-| `projected_interaction` | Refine an interaction split with a second axis. Requires consistent slope changes across two training folds and a gain above a search penalty. Uses equal responsibilities without perturbation if K groups are unsupported. Same feature and warmup requirements as `interaction`. |
+| `auto` (default) | Use `projected_interaction` with 2–32 numeric features without missing bins, otherwise `kmeans_features`. Keep at least one warmup round for interaction search. |
+| `uniform` | Equal `1/K` responsibility, symmetry broken by a deterministic perturbation |
+| `interaction` | Split on changes in the weighted regression slope of another binned numeric feature. Skips categorical features and features with missing bins. Requires `mixture_warmup_iters >= 1`. Search cost is quadratic in feature count. |
+| `projected_interaction` | Refine an interaction split with a second axis. Requires consistent slope changes across two training folds and a gain above a search penalty. Same feature and warmup requirements as `interaction`. |
 | `random` | Random assignment of each sample to one expert |
 | `quantile` | Assign by label quantiles (y-dependent — caution: target leakage) |
 | `balanced_kmeans` | Balanced clustering on features and labels |
 | `gmm` | Gaussian mixture clustering on features and labels |
-| `tree_hierarchical` | Deep tree → leaf clustering → hierarchical merge into K groups |
+
+
+Both interaction methods keep partial splits. If fewer than K groups are found, experts assigned to the same group share its responsibility equally. With no split, every row starts at 1/K without perturbation.
 
 The `kmeans_features` and `gmm_features` variants exclude labels when initializing clusters.
 

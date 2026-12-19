@@ -103,7 +103,7 @@ def matrix(X, y) -> list[Result]:
         cases.append((f"moe/hard={hard}", {**common_moe, "mixture_hard_m_step": hard}))
 
     # --- Gate types ---
-    for gt in ("gbdt", "none", "leaf_reuse"):
+    for gt in ("gbdt", "none"):
         cases.append((f"moe/gate={gt}", {**common_moe, "mixture_gate_type": gt}))
 
     # --- Routing modes ---
@@ -111,14 +111,14 @@ def matrix(X, y) -> list[Result]:
         cases.append((f"moe/route={rm}", {**common_moe, "mixture_routing_mode": rm}))
 
     # --- Smoothing ---
-    for sm in ("none", "ema", "markov", "momentum"):
+    for sm in ("none", "ema", "markov"):
         extra = {"mixture_r_smoothing": sm}
         if sm != "none":
             extra["mixture_smoothing_lambda"] = 0.5
         cases.append((f"moe/smooth={sm}", {**common_moe, **extra}))
 
     # --- Init methods ---
-    for init in ("uniform", "random", "quantile", "balanced_kmeans", "gmm", "tree_hierarchical"):
+    for init in ("uniform", "random", "quantile", "balanced_kmeans", "gmm", "interaction", "projected_interaction"):
         cases.append((f"moe/init={init}", {**common_moe, "mixture_init": init}))
 
     # --- Per-expert structural HP (MoE-PE) ---
@@ -135,9 +135,6 @@ def matrix(X, y) -> list[Result]:
     )
 
     # --- Regularizations / advanced ---
-    cases.append(("moe/diversity_lambda", {**common_moe, "mixture_diversity_lambda": 0.3}))
-    cases.append(("moe/gate_entropy", {**common_moe, "mixture_gate_entropy_lambda": 0.05}))
-    cases.append(("moe/expert_dropout", {**common_moe, "mixture_expert_dropout_rate": 0.2}))
     cases.append(("moe/load_balance", {**common_moe, "mixture_load_balance_alpha": 0.5}))
     cases.append(
         (
@@ -149,18 +146,8 @@ def matrix(X, y) -> list[Result]:
             },
         )
     )
-    cases.append(
-        (
-            "moe/dropout_curriculum",
-            {
-                **common_moe,
-                "mixture_expert_dropout_rate": 0.2,
-                "mixture_dropout_schedule": "linear",
-                "mixture_dropout_rate_min": 0.0,
-                "mixture_dropout_rate_max": 0.3,
-            },
-        )
-    )
+    cases.append(("moe/predictive_gate", {**common_moe, "mixture_gate_mse_weight": 1.0}))
+    cases.append(("moe/refit", {**common_moe, "mixture_refit_every_n": 10}))
 
     # Run each case in two flavors: quant off (baseline), quant on (use_quantized_grad)
     for name, params in cases:

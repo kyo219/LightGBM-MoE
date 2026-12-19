@@ -892,9 +892,7 @@ def create_objective_moe(
         collapse_stopper_kwargs = {}
 
     def objective(trial):
-        smoothing = trial.suggest_categorical("mixture_r_smoothing", ["none", "ema", "markov"])
         num_experts = trial.suggest_int("mixture_num_experts", 2, 4)
-        routing_mode = trial.suggest_categorical("mixture_routing_mode", ["token_choice", "expert_choice"])
 
         params = {
             "objective": "regression",
@@ -909,34 +907,10 @@ def create_objective_moe(
             "bagging_fraction": trial.suggest_float("bagging_fraction", 0.5, 1.0),
             "bagging_freq": trial.suggest_int("bagging_freq", 0, 7),
             "mixture_num_experts": num_experts,
-            "mixture_e_step_alpha": trial.suggest_float("mixture_e_step_alpha", 0.1, 3.0),
-            "mixture_e_step_mode": trial.suggest_categorical("mixture_e_step_mode", ["em", "loss_only"]),
-            "mixture_warmup_iters": trial.suggest_int("mixture_warmup_iters", 5, 50),
-            "mixture_balance_factor": trial.suggest_int("mixture_balance_factor", 2, 10),
-            "mixture_r_smoothing": smoothing,
-            "mixture_smoothing_lambda": trial.suggest_float("mixture_smoothing_lambda", 0.0, 0.9)
-            if smoothing != "none"
-            else 0.0,
-            "extra_trees": trial.suggest_categorical("extra_trees", [True, False]),
-            "mixture_routing_mode": routing_mode,
-            # Diversity regularization to ensure expert differentiation
-            "mixture_diversity_lambda": trial.suggest_float("mixture_diversity_lambda", 0.0, 0.5),
-            # Gate parameters - wider search for stronger regime detection
-            "mixture_gate_max_depth": trial.suggest_int("mixture_gate_max_depth", 2, 10),
-            "mixture_gate_num_leaves": trial.suggest_int("mixture_gate_num_leaves", 4, 64),
-            "mixture_gate_learning_rate": trial.suggest_float("mixture_gate_learning_rate", 0.01, 0.5, log=True),
-            "mixture_gate_lambda_l2": trial.suggest_float("mixture_gate_lambda_l2", 1e-3, 10.0, log=True),
-            "mixture_gate_iters_per_round": trial.suggest_int("mixture_gate_iters_per_round", 1, 3),
+            "mixture_init": trial.suggest_categorical("mixture_init", ["interaction", "projected_interaction"]),
+            "mixture_gate_num_leaves": trial.suggest_categorical("mixture_gate_num_leaves", [2, 4, 6, 8]),
+            "mixture_gate_mse_weight": trial.suggest_categorical("mixture_gate_mse_weight", [0.0, 1.0]),
         }
-
-        # Expert Choice specific parameters
-        if routing_mode == "expert_choice":
-            params["mixture_expert_capacity_factor"] = trial.suggest_float("mixture_expert_capacity_factor", 0.8, 1.5)
-            params["mixture_expert_choice_score"] = "combined"
-            params["mixture_expert_choice_boost"] = trial.suggest_float("mixture_expert_choice_boost", 5.0, 30.0)
-            params["mixture_expert_choice_hard"] = trial.suggest_categorical(
-                "mixture_expert_choice_hard", [True, False]
-            )
 
         if per_expert:
             max_depths = [trial.suggest_int(f"max_depth_{k}", 3, 12) for k in range(num_experts)]
@@ -1007,24 +981,16 @@ def create_objective_moe_expert_choice(
             "bagging_fraction": trial.suggest_float("bagging_fraction", 0.5, 1.0),
             "bagging_freq": trial.suggest_int("bagging_freq", 0, 7),
             "mixture_num_experts": num_experts,
-            "mixture_e_step_alpha": trial.suggest_float("mixture_e_step_alpha", 0.1, 2.0),
-            "mixture_warmup_iters": trial.suggest_int("mixture_warmup_iters", 5, 50),
             "mixture_r_smoothing": "none",
             "extra_trees": trial.suggest_categorical("extra_trees", [True, False]),
             # Expert Choice Routing parameters
             "mixture_routing_mode": "expert_choice",
             "mixture_expert_capacity_factor": trial.suggest_float("mixture_expert_capacity_factor", 0.8, 1.5),
             "mixture_expert_choice_score": "combined",
-            "mixture_expert_choice_boost": trial.suggest_float("mixture_expert_choice_boost", 5.0, 30.0),
             "mixture_expert_choice_hard": trial.suggest_categorical("mixture_expert_choice_hard", [True, False]),
-            # Diversity regularization to ensure expert differentiation
-            "mixture_diversity_lambda": trial.suggest_float("mixture_diversity_lambda", 0.0, 0.5),
-            # Gate parameters - wider search for stronger regime detection
-            "mixture_gate_max_depth": trial.suggest_int("mixture_gate_max_depth", 2, 10),
-            "mixture_gate_num_leaves": trial.suggest_int("mixture_gate_num_leaves", 4, 64),
-            "mixture_gate_learning_rate": trial.suggest_float("mixture_gate_learning_rate", 0.01, 0.5, log=True),
-            "mixture_gate_lambda_l2": trial.suggest_float("mixture_gate_lambda_l2", 1e-3, 10.0, log=True),
-            "mixture_gate_iters_per_round": trial.suggest_int("mixture_gate_iters_per_round", 1, 3),
+            "mixture_init": trial.suggest_categorical("mixture_init", ["interaction", "projected_interaction"]),
+            "mixture_gate_num_leaves": trial.suggest_categorical("mixture_gate_num_leaves", [2, 4, 6, 8]),
+            "mixture_gate_mse_weight": trial.suggest_categorical("mixture_gate_mse_weight", [0.0, 1.0]),
         }
 
         if per_expert:
@@ -1382,7 +1348,6 @@ def create_regime_demo(X, y, regime_true, config: BenchmarkConfig, output_path: 
         "boosting": "mixture",
         "verbose": -1,
         "mixture_num_experts": 2,
-        "mixture_e_step_alpha": 1.0,
         "mixture_warmup_iters": 30,
         "mixture_r_smoothing": "none",
         "num_leaves": 31,
@@ -1798,10 +1763,7 @@ def generate_markdown_report(all_results: dict, config: BenchmarkConfig) -> str:
         lines.append(f"- num_leaves: {moe_params.get('num_leaves', 'N/A')}")
         lines.append(f"- min_data_in_leaf: {moe_params.get('min_data_in_leaf', 'N/A')}")
         lines.append(f"- learning_rate: {moe_params.get('learning_rate', 'N/A'):.4f}")
-        lines.append(f"- e_step_alpha: {moe_params.get('mixture_e_step_alpha', 'N/A'):.2f}")
-        lines.append(f"- gate_max_depth: {moe_params.get('mixture_gate_max_depth', 'N/A')}")
         lines.append(f"- gate_num_leaves: {moe_params.get('mixture_gate_num_leaves', 'N/A')}")
-        lines.append(f"- gate_learning_rate: {moe_params.get('mixture_gate_learning_rate', 'N/A'):.4f}")
         lines.append("")
 
         # MoE-PE params (Per-Expert tree)
@@ -1811,9 +1773,7 @@ def generate_markdown_report(all_results: dict, config: BenchmarkConfig) -> str:
         lines.append(f"**MoE-PE (Per-Expert, {pe_routing}):**")
         lines.append(f"- num_experts: {num_experts}")
         lines.append(f"- routing_mode: {pe_routing}")
-        lines.append(f"- gate_max_depth: {pe_params.get('mixture_gate_max_depth', 'N/A')}")
         lines.append(f"- gate_num_leaves: {pe_params.get('mixture_gate_num_leaves', 'N/A')}")
-        lines.append(f"- gate_learning_rate: {pe_params.get('mixture_gate_learning_rate', 'N/A'):.4f}")
 
         # Extract per-expert tree params
         max_depths = [pe_params.get(f"max_depth_{k}", "?") for k in range(num_experts)]
@@ -1895,12 +1855,11 @@ def print_final_summary(all_results: dict):
         print(
             f"  MoE:       K={moe_k}, routing={moe_routing}, depth={moe_params.get('max_depth', '?')}, "
             f"leaves={moe_params.get('num_leaves', '?')}, min_data={moe_params.get('min_data_in_leaf', '?')}, "
-            f"lr={moe_params.get('learning_rate', 0):.4f}, alpha={moe_params.get('mixture_e_step_alpha', '?'):.2f}"
+            f"lr={moe_params.get('learning_rate', 0):.4f}"
         )
         print(
-            f"             gate: depth={moe_params.get('mixture_gate_max_depth', '?')}, "
-            f"leaves={moe_params.get('mixture_gate_num_leaves', '?')}, "
-            f"lr={moe_params.get('mixture_gate_learning_rate', 0):.4f}"
+            f"             gate leaves={moe_params.get('mixture_gate_num_leaves', 4)}, "
+            f"MSE weight={moe_params.get('mixture_gate_mse_weight', 0)}"
         )
 
         # MoE-PE (Per-Expert tree)
@@ -1912,12 +1871,11 @@ def print_final_summary(all_results: dict):
         min_data = [pe_params.get(f"min_data_in_leaf_{k}", "?") for k in range(pe_k)]
         print(
             f"  MoE-PE:    K={pe_k}, routing={pe_routing}, "
-            f"lr={pe_params.get('learning_rate', 0):.4f}, alpha={pe_params.get('mixture_e_step_alpha', '?'):.2f}"
+            f"lr={pe_params.get('learning_rate', 0):.4f}"
         )
         print(
-            f"             gate: depth={pe_params.get('mixture_gate_max_depth', '?')}, "
-            f"leaves={pe_params.get('mixture_gate_num_leaves', '?')}, "
-            f"lr={pe_params.get('mixture_gate_learning_rate', 0):.4f}"
+            f"             gate leaves={pe_params.get('mixture_gate_num_leaves', 4)}, "
+            f"MSE weight={pe_params.get('mixture_gate_mse_weight', 0)}"
         )
         for k in range(pe_k):
             print(f"             E{k}: depth={depths[k]}, leaves={leaves[k]}, min_data={min_data[k]}")

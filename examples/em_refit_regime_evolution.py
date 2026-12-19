@@ -1,7 +1,7 @@
 """Visualize how leaf-refit changes the EM regime trajectory.
 
 Trains four boosters on the same synthetic two-regime regression, varying
-only `(mixture_init, mixture_refit_leaves)`:
+only `(mixture_init, mixture_refit_every_n)`:
 
   1. init=random, refit=off
   2. init=random, refit=on  (always trigger, decay=0)
@@ -13,8 +13,7 @@ few iters and renders the standard 4-panel diagnostic. The four resulting
 PNGs sit side-by-side at ``bench_results/em_refit_regime_evolution_*.png``,
 showing the EM trajectory under each config.
 
-Gate type is fixed at ``gbdt`` (refit is force-disabled for ``leaf_reuse``;
-this script uses gbdt to keep the comparison clean).
+Gate type is fixed at ``gbdt``.
 """
 
 from __future__ import annotations
@@ -64,7 +63,6 @@ def common_params() -> dict:
         "mixture_gate_type": "gbdt",
         "mixture_estimate_variance": True,
         "mixture_warmup_iters": WARMUP,
-        "mixture_diversity_lambda": 0.1,
         "objective": "regression",
         "num_leaves": 16,
         "learning_rate": 0.1,
@@ -80,9 +78,7 @@ def run_one(name: str, init: str, refit: bool, X, y, out_dir: str) -> tuple[floa
     """Train + record + plot. Returns (final train RMSE, final ||r-r_init||_F norm)."""
     params = dict(common_params(), mixture_init=init)
     if refit:
-        params["mixture_refit_leaves"] = True
-        params["mixture_refit_decay_rate"] = 0.0
-        params["mixture_refit_trigger"] = "always"
+        params["mixture_refit_every_n"] = 1
     rec = RegimeEvolutionRecorder(every=2, max_snapshots=40)
     bst = lgb.train(params, lgb.Dataset(X, label=y), num_boost_round=NUM_BOOST_ROUND, callbacks=[rec])
     pred = bst.predict(X)

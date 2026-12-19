@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 # coding: utf-8
 """
-Benchmark: Gate Type Comparison (gbdt vs none vs leaf_reuse)
+Benchmark: Gate Type Comparison (gbdt vs none)
 
-3つのgate typeをOptunaで公平に比較。
+2つのgate typeをOptunaで公平に比較。
 gate_type以外のMoEパラメータはOptuna探索。
 
 Usage:
@@ -150,17 +150,12 @@ def create_objective_moe(X, y, cfg, gate_type):
             # MoE params
             "boosting": "mixture",
             "mixture_num_experts": trial.suggest_int("mixture_num_experts", 2, 4),
-            "mixture_e_step_alpha": trial.suggest_float("mixture_e_step_alpha", 0.1, 2.0),
-            "mixture_warmup_iters": trial.suggest_int("mixture_warmup_iters", 5, 50),
-            "mixture_hard_m_step": True,
-            "mixture_r_smoothing": "none",
-            "mixture_init": trial.suggest_categorical("mixture_init", ["uniform", "quantile", "balanced_kmeans"]),
+            "mixture_init": trial.suggest_categorical("mixture_init", ["interaction", "projected_interaction"]),
             # Gate config (fixed per study)
             "mixture_gate_type": gate_type,
-            "mixture_gate_max_depth": trial.suggest_int("mixture_gate_max_depth", 2, 6),
-            "mixture_gate_num_leaves": trial.suggest_int("mixture_gate_num_leaves", 4, 32),
-            "mixture_gate_learning_rate": trial.suggest_float("mixture_gate_learning_rate", 0.01, 0.3, log=True),
         }
+        if gate_type == "gbdt":
+            params["mixture_gate_num_leaves"] = trial.suggest_categorical("mixture_gate_num_leaves", [2, 4, 6, 8])
         return evaluate_cv(X, y, params, cfg)
 
     return objective
@@ -189,7 +184,7 @@ def main():
     )
 
     print("=" * 72)
-    print("  Gate Type Benchmark: gbdt vs none vs leaf_reuse")
+    print("  Gate Type Benchmark: gbdt vs none")
     print(f"  Optuna trials={cfg.n_trials}, CV splits={cfg.n_splits}, rounds={cfg.num_boost_round}")
     print("=" * 72)
 
@@ -213,7 +208,7 @@ def main():
         print(f"  Standard GBDT:    RMSE={study.best_value:.4f}  ({elapsed:.1f}s)")
 
         # MoE with each gate type
-        for gate_type in ["gbdt", "none", "leaf_reuse"]:
+        for gate_type in ["gbdt", "none"]:
             t0 = time.perf_counter()
             study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=cfg.seed))
             study.optimize(create_objective_moe(X, y, cfg, gate_type), n_trials=cfg.n_trials, n_jobs=cfg.n_jobs)

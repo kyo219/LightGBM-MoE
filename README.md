@@ -46,7 +46,7 @@ import lightgbm_moe as lgb
 
 params = {
     'boosting': 'mixture',           # Enable MoE mode
-    'mixture_num_experts': 3,        # Number of experts (search 2-6 for your data)
+    'mixture_num_experts': 2,        # Number of experts (search 2-4 for your data)
     'objective': 'regression',
     'metric': 'rmse',
     'verbose': -1,
@@ -71,7 +71,11 @@ expert_preds = model.predict_expert_pred(X_test)    # Expert predictions (N, K)
 
 ## Choosing a model
 
-Start by varying `mixture_num_experts` from 2 to 4. Gate probabilities are weights inferred from the input. Training responsibilities also depend on observed labels. Regime IDs can change between fits.
+The standard search varies four of the 31 MoE settings. Defaults are `mixture_num_experts=2`, `mixture_init="auto"`, `mixture_gate_num_leaves=4` and `mixture_gate_mse_weight=0`. The gate inherits the global learning rate by default.
+
+`auto` uses `projected_interaction` for 2–32 numeric features without missing bins and `kmeans_features` otherwise. The upper limit bounds the cost of the pairwise search.
+
+Gate probabilities are weights inferred from the input. Training responsibilities also depend on observed labels. Regime IDs can change between fits.
 
 - For time series, order rows chronologically and reserve a final holdout. `select_num_experts` compares K and round counts on expanding windows. Set `gap` for your forecast horizon.
 - For persistent regimes, try `mixture_r_smoothing="ema"` and `mixture_smoothing_lambda`. EMA smooths training responsibilities.
@@ -83,11 +87,11 @@ For boundaries involving two inputs, try `mixture_init="projected_interaction"`.
 
 ## Evaluation and limitations
 
-In a [small comparison with a common leaf budget](docs/moe/ablation.md), single LightGBM achieved 1.018 RMSE and standard MoE achieved 1.622 on synthetic switching data. These results depend on the chosen configuration. The [historical wide study](bench_results/wide_v081/) used different total tree budgets and predates the early-stopping fixes.
+In a [small comparison with a common leaf budget](docs/moe/ablation.md), single LightGBM achieved 1.018 RMSE on synthetic switching data, compared with 1.622 for the earlier MoE configuration and 0.645 for the current one. On the control, single LightGBM scored 0.527 and MoE scored 0.539. These results depend on the chosen configuration. The [historical wide study](bench_results/wide_v081/) used different total tree budgets and predates the early-stopping fixes.
 
 In a [follow-up study (Japanese)](docs/moe/routing-study.ja.md), changing only the initialization at K=3 reduced RMSE from 1.622 to 0.917. After tuning each method on ten fresh seeds, single LightGBM scored 0.788 and K=2 with `interaction` scored 0.567. Single LightGBM won on all ten seeds without regime switching.
 
-Training supports single-output regression. Classification and custom objectives are unsupported. Leaf reuse, Expert Choice, refit and regrow are experimental. See the [migration guide](docs/moe/migration.md) for configuration, Auto-K and pruning changes.
+Training supports single-output regression. Classification and custom objectives are unsupported. Expert Choice and periodic refit are experimental. See the [migration guide](docs/moe/migration.md) for configuration, Auto-K and pruning changes.
 
 ## Documentation
 
@@ -100,7 +104,7 @@ Training supports single-output regression. Classification and custom objectives
 | Expert collapse prevention & `diagnose_moe` | [docs/moe/advanced-collapse.md](docs/moe/advanced-collapse.md) |
 | SHAP analysis for MoE components | [docs/moe/shap.md](docs/moe/shap.md) |
 | `int8` & `use_quantized_grad` compatibility (8-axis matrix) | [docs/moe/int8-compat.md](docs/moe/int8-compat.md) |
-| Architecture & EM-loop deep dive (incl. v0.7 leaf-refit §2.7) | [docs/moe/architecture.md](docs/moe/architecture.md) |
+| Architecture & EM-loop deep dive | [docs/moe/architecture.md](docs/moe/architecture.md) |
 | v0.8 partition re-grow design (math + impl plan) | [docs/v0.8/partition_regrow_design.md](docs/v0.8/partition_regrow_design.md) |
 | v0.7 leaf-refit acceptance bench | [bench_results/v0_7_acceptance_FINAL.md](bench_results/v0_7_acceptance_FINAL.md) |
 | v0.8 acceptance bench (per-config + bad-init recovery) | [bench_results/v0_8_acceptance_FINAL.md](bench_results/v0_8_acceptance_FINAL.md) |

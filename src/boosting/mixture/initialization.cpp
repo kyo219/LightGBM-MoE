@@ -238,7 +238,12 @@ bool InitByInteraction(const Dataset& data, int k, int min_rows, bool projected,
     candidates.back() = find(groups.back());
     const auto it = std::max_element(candidates.begin(), candidates.end(),
         [](const SlopeSplit& a, const SlopeSplit& b) { return a.gain < b.gain; });
-    if (it->feature < 0) return false;
+    if (it->feature < 0) {
+      if (groups.size() == 1) return false;
+      Log::Warning("Found %d supported partitions for K=%d. Sharing each partition "
+                   "among experts without splitting by row index.", static_cast<int>(groups.size()), k);
+      break;
+    }
     const size_t parent = it - candidates.begin();
     std::unique_ptr<BinIterator> split(data.FeatureIterator(it->feature));
     std::unique_ptr<BinIterator> second(it->second < 0 ? nullptr : data.FeatureIterator(it->second));
@@ -259,8 +264,14 @@ bool InitByInteraction(const Dataset& data, int k, int min_rows, bool projected,
     }
   }
   std::fill(r->begin(), r->end(), 0.0);
-  for (int j = 0; j < k; ++j) {
-    for (auto row : groups[j]) (*r)[static_cast<size_t>(row) * k + j] = 1.0;
+  const int count = static_cast<int>(groups.size());
+  for (int j = 0; j < count; ++j) {
+    const int copies = 1 + (k - 1 - j) / count;
+    for (auto row : groups[j]) {
+      for (int expert = j; expert < k; expert += count) {
+        (*r)[static_cast<size_t>(row) * k + expert] = 1.0 / copies;
+      }
+    }
   }
   return true;
 }
@@ -268,28 +279,41 @@ bool InitByInteraction(const Dataset& data, int k, int min_rows, bool projected,
 }  // namespace
 
 void MixtureGBDT::InitResponsibilities() {
-  const bool projected = config_->mixture_init == "projected_interaction";
-  if (projected || config_->mixture_init == "interaction") {
+  std::string init = config_->mixture_init;
+  if (init == "auto") {
+    int numeric = 0;
+    for (int f = 0; f < train_data_->num_features(); ++f) {
+      const auto* mapper = train_data_->FeatureBinMapper(f);
+      if (mapper->bin_type() == NumericalBin && mapper->missing_type() == MissingType::None) ++numeric;
+    }
+    // Bound the default quadratic scan. Explicit interaction modes have no cap.
+    init = numeric >= 2 && numeric <= 32 ? "projected_interaction" : "kmeans_features";
+  }
+  const bool projected = init == "projected_interaction";
+  if (projected || init == "interaction") {
     if (config_->mixture_warmup_iters == 0) {
       Log::Fatal("Interaction initialization needs mixture_warmup_iters >= 1 "
                  "so the first E-step does not overwrite its partition");
     }
-    if (InitByInteraction(*train_data_, num_experts_, std::max(2, config_->min_data_in_leaf),
-                          projected, &responsibilities_)) {
-      return;
-    }
-    if (projected) {
-      // Keep K, but do not manufacture a partition from the row order.
-      Log::Warning("No supported partition into %d groups. Starting all experts "
-                   "with equal responsibilities.", num_experts_);
+    if (!InitByInteraction(*train_data_, num_experts_, std::max(2, config_->min_data_in_leaf),
+                           projected, &responsibilities_)) {
+      Log::Warning("No supported interaction split. Starting with equal responsibilities.");
       std::fill(responsibilities_.begin(), responsibilities_.end(), 1.0 / num_experts_);
-      return;
     }
-    Log::Warning("Insufficient numeric slope splits for interaction init. Using uniform init.");
+    return;
   }
   const label_t* labels = train_data_->metadata().label();
+  const auto* weights = train_data_->metadata().weights();
+  std::vector<label_t> masked;
+  if (weights) {
+    masked.assign(labels, labels + num_data_);
+    for (data_size_t i = 0; i < num_data_; ++i) {
+      if (weights[i] == 0) masked[i] = 0;
+    }
+    labels = masked.data();
+  }
 
-  if (config_->mixture_init == "quantile") {
+  if (init == "quantile") {
     // Quantile-based initialization: assign samples to experts based on label quantiles
     // This breaks symmetry by giving each expert a different subset of data
     Log::Info("MixtureGBDT: Using quantile-based initialization");
@@ -317,7 +341,7 @@ void MixtureGBDT::InitResponsibilities() {
         }
       }
     }
-  } else if (config_->mixture_init == "random") {
+  } else if (init == "random") {
     // Random initialization: randomly assign samples to experts
     Log::Info("MixtureGBDT: Using random initialization");
 
@@ -337,7 +361,7 @@ void MixtureGBDT::InitResponsibilities() {
         }
       }
     }
-  } else if (config_->mixture_init == "balanced_kmeans") {
+  } else if (init == "balanced_kmeans") {
     // Balanced K-Means on (features, label). Each expert gets exactly N/K
     // samples. The label is concatenated as an extra dimension, which biases
     // clusters toward y-magnitude — useful when y is the strongest signal,
@@ -345,7 +369,7 @@ void MixtureGBDT::InitResponsibilities() {
     Log::Info("MixtureGBDT: Using Balanced K-Means init on features + label");
     InitResponsibilitiesBalancedKMeans(labels, /*include_label=*/true);
 
-  } else if (config_->mixture_init == "kmeans_features") {
+  } else if (init == "kmeans_features") {
     // Balanced K-Means on raw features only. Discovers regimes as regions
     // in X-space, independent of y-magnitude. Recommended for regime-
     // switching problems where the regime is a function of features
@@ -354,27 +378,19 @@ void MixtureGBDT::InitResponsibilities() {
               "(regime discovery in X-space)");
     InitResponsibilitiesBalancedKMeans(labels, /*include_label=*/false);
 
-  } else if (config_->mixture_init == "gmm") {
+  } else if (init == "gmm") {
     // GMM on (features, label). Soft responsibilities aligned with EM
     // theory (Jacobs 1991), but again y is included as a dim so y-magnitude
     // dominates the partition.
     Log::Info("MixtureGBDT: Using GMM init on features + label");
     InitResponsibilitiesGMM(labels, /*include_label=*/true);
 
-  } else if (config_->mixture_init == "gmm_features") {
+  } else if (init == "gmm_features") {
     // GMM on raw features only — the cleanest probabilistic regime-init
     // when regimes live in X-space.
     Log::Info("MixtureGBDT: Using GMM init on features only "
               "(regime discovery in X-space)");
     InitResponsibilitiesGMM(labels, /*include_label=*/false);
-
-  } else if (config_->mixture_init == "tree_hierarchical") {
-    // Tree-based hierarchical clustering initialization
-    // Trains a deep decision tree, then clusters leaves by mean y
-    // Reference: Similar to MoEfication's co-activation graph approach
-    Log::Info("MixtureGBDT: Using tree-based hierarchical clustering initialization");
-
-    InitResponsibilitiesTreeHierarchical(labels);
 
   } else {
     // Default: uniform initialization
@@ -390,11 +406,7 @@ void MixtureGBDT::InitResponsibilities() {
     }
   }
 
-  // After whichever scheme just ran, ensure r is not pathologically uniform
-  // — that's an EM fixed point that empirically left the model frozen for
-  // `mixture_init=uniform` even with hard_m_step / variance estimation /
-  // diversity_lambda turned up (verified in examples/em_init_sensitivity.py).
-  // The breaker is a no-op when r is already non-uniform.
+  // Uniform responsibilities are an EM fixed point. Interaction methods return earlier.
   BreakUniformSymmetryIfNeeded();
 }
 
@@ -1023,202 +1035,6 @@ void MixtureGBDT::InitResponsibilitiesGMM(const label_t* labels,
   }
 }
 
-
-void MixtureGBDT::InitResponsibilitiesTreeHierarchical(const label_t* labels) {
-  // Hierarchical clustering initialization based on label distribution
-  //
-  // Algorithm:
-  // 1. Create fine-grained bins based on label values (like tree leaves)
-  // 2. Compute mean y and count for each bin
-  // 3. Build distance matrix between bins (|mean_y_i - mean_y_j|)
-  // 4. Agglomerative hierarchical clustering (average linkage) to merge bins into K groups
-  // 5. Assign samples to experts based on their bin's cluster
-  //
-  // This provides a principled way to partition the label space into K regions
-  // that are as homogeneous as possible within each cluster.
-
-  const int K = num_experts_;
-  const data_size_t N = num_data_;
-
-  // Step 1: Create fine-grained bins based on label values
-  // Use more bins than experts for fine-grained initial partitioning
-  const int num_bins = std::max(64, K * 16);
-
-  // Sort samples by label to find bin boundaries
-  std::vector<data_size_t> sorted_indices(N);
-  std::iota(sorted_indices.begin(), sorted_indices.end(), 0);
-  std::sort(sorted_indices.begin(), sorted_indices.end(),
-            [labels](data_size_t a, data_size_t b) { return labels[a] < labels[b]; });
-
-  // Assign samples to bins (equal-frequency binning)
-  std::vector<int> bin_assignment(N);
-  std::vector<std::vector<data_size_t>> bin_samples(num_bins);
-  std::vector<double> bin_mean_y(num_bins, 0.0);
-  std::vector<int> bin_count(num_bins, 0);
-
-  for (data_size_t rank = 0; rank < N; ++rank) {
-    data_size_t i = sorted_indices[rank];
-    int bin = static_cast<int>(static_cast<int64_t>(rank) * num_bins / N);
-    if (bin >= num_bins) bin = num_bins - 1;
-    bin_assignment[i] = bin;
-    bin_samples[bin].push_back(i);
-    bin_mean_y[bin] += labels[i];
-    bin_count[bin]++;
-  }
-
-  // Compute mean y for each bin
-  for (int b = 0; b < num_bins; ++b) {
-    if (bin_count[b] > 0) {
-      bin_mean_y[b] /= bin_count[b];
-    }
-  }
-
-  Log::Info("MixtureGBDT: Created %d bins for hierarchical clustering", num_bins);
-
-  // Step 2: Hierarchical clustering (agglomerative with average linkage)
-  // We'll merge bins until we have K clusters
-
-  if (num_bins <= K) {
-    // If we have fewer bins than experts, assign each bin to a different expert
-    Log::Warning("MixtureGBDT: Only %d bins, less than K=%d experts", num_bins, K);
-
-    // Sort bins by mean y and distribute
-    std::vector<std::pair<double, int>> bin_order;
-    for (int b = 0; b < num_bins; ++b) {
-      bin_order.push_back({bin_mean_y[b], b});
-    }
-    std::sort(bin_order.begin(), bin_order.end());
-
-    std::vector<int> bin_to_expert(num_bins);
-    for (size_t i = 0; i < bin_order.size(); ++i) {
-      int expert = static_cast<int>(i * K / num_bins);
-      if (expert >= K) expert = K - 1;
-      bin_to_expert[bin_order[i].second] = expert;
-    }
-
-    // Assign responsibilities
-    const double base_r = 0.05 / K;
-    const double main_r = 1.0 - base_r * K;
-
-    for (data_size_t i = 0; i < N; ++i) {
-      int bin = bin_assignment[i];
-      int assigned_expert = bin_to_expert[bin];
-      for (int k = 0; k < K; ++k) {
-        responsibilities_[i * num_experts_ + k] = (k == assigned_expert) ? main_r + base_r : base_r;
-      }
-    }
-  } else {
-    // Hierarchical clustering to merge bins into K clusters
-    // Using agglomerative clustering with average linkage
-
-    // Initialize: each bin is its own cluster
-    // cluster_members[c] = list of bin indices in cluster c
-    std::vector<std::vector<int>> cluster_members(num_bins);
-    for (int b = 0; b < num_bins; ++b) {
-      cluster_members[b].push_back(b);
-    }
-
-    // Compute initial cluster centroids (mean y of cluster)
-    std::vector<double> cluster_centroid(num_bins);
-    std::vector<int> cluster_weight(num_bins);  // Total sample count in cluster
-    for (int b = 0; b < num_bins; ++b) {
-      cluster_centroid[b] = bin_mean_y[b];
-      cluster_weight[b] = bin_count[b];
-    }
-
-    // Track active clusters
-    std::vector<bool> active(num_bins, true);
-    int num_active = num_bins;
-
-    // Merge until K clusters remain
-    while (num_active > K) {
-      // Find closest pair of clusters
-      double min_dist = std::numeric_limits<double>::max();
-      int merge_i = -1, merge_j = -1;
-
-      for (int i = 0; i < num_bins; ++i) {
-        if (!active[i]) continue;
-        for (int j = i + 1; j < num_bins; ++j) {
-          if (!active[j]) continue;
-
-          // Distance = |centroid_i - centroid_j|
-          double dist = std::abs(cluster_centroid[i] - cluster_centroid[j]);
-
-          if (dist < min_dist) {
-            min_dist = dist;
-            merge_i = i;
-            merge_j = j;
-          }
-        }
-      }
-
-      if (merge_i < 0 || merge_j < 0) break;
-
-      // Merge cluster j into cluster i
-      // Update centroid using weighted average
-      double new_weight = cluster_weight[merge_i] + cluster_weight[merge_j];
-      cluster_centroid[merge_i] = (cluster_centroid[merge_i] * cluster_weight[merge_i] +
-                                    cluster_centroid[merge_j] * cluster_weight[merge_j]) / new_weight;
-      cluster_weight[merge_i] = static_cast<int>(new_weight);
-
-      // Move members from j to i
-      for (int bin_idx : cluster_members[merge_j]) {
-        cluster_members[merge_i].push_back(bin_idx);
-      }
-      cluster_members[merge_j].clear();
-
-      // Deactivate cluster j
-      active[merge_j] = false;
-      num_active--;
-    }
-
-    // Create bin -> expert mapping
-    std::vector<int> bin_to_expert(num_bins);
-    int expert_idx = 0;
-
-    // Sort clusters by centroid for consistent ordering
-    std::vector<std::pair<double, int>> cluster_order;
-    for (int i = 0; i < num_bins; ++i) {
-      if (active[i]) {
-        cluster_order.push_back({cluster_centroid[i], i});
-      }
-    }
-    std::sort(cluster_order.begin(), cluster_order.end());
-
-    for (const auto& [centroid, cluster_idx] : cluster_order) {
-      for (int bin_local_idx : cluster_members[cluster_idx]) {
-        bin_to_expert[bin_local_idx] = expert_idx;
-      }
-      expert_idx++;
-    }
-
-    // Assign responsibilities
-    const double base_r = 0.05 / K;
-    const double main_r = 1.0 - base_r * K;
-
-    for (data_size_t i = 0; i < N; ++i) {
-      int bin = bin_assignment[i];
-      int assigned_expert = bin_to_expert[bin];
-      for (int k = 0; k < K; ++k) {
-        responsibilities_[i * num_experts_ + k] = (k == assigned_expert) ? main_r + base_r : base_r;
-      }
-    }
-
-    // Log cluster sizes
-    std::vector<int> expert_counts(K, 0);
-    for (data_size_t i = 0; i < N; ++i) {
-      int bin = bin_assignment[i];
-      expert_counts[bin_to_expert[bin]]++;
-    }
-
-    std::string count_str;
-    for (int k = 0; k < K; ++k) {
-      count_str += std::to_string(expert_counts[k]);
-      if (k < K - 1) count_str += ", ";
-    }
-    Log::Info("MixtureGBDT: Tree hierarchical cluster sizes = [%s]", count_str.c_str());
-  }
-}
 
 void MixtureGBDT::BreakUniformSymmetryIfNeeded() {
   // Detect: every responsibility row is essentially uniform (within tol).

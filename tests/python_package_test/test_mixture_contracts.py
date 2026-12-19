@@ -7,7 +7,7 @@ import lightgbm_moe as lgb
 from lightgbm_moe.basic import LightGBMError
 
 
-@pytest.fixture()
+@pytest.fixture
 def data():
     rng = np.random.default_rng(42)
     x = rng.normal(size=(600, 5))
@@ -40,7 +40,7 @@ def fit(data, stop=False, rounds=30, **options):
     )
 
 
-@pytest.mark.parametrize("gate", ["gbdt", "none", "leaf_reuse"])
+@pytest.mark.parametrize("gate", ["gbdt", "none"])
 def test_training_rmse_matches_prediction(data, gate):
     x, y = data
     model = fit(data, mixture_gate_type=gate)
@@ -50,7 +50,7 @@ def test_training_rmse_matches_prediction(data, gate):
 
 @pytest.mark.parametrize(
     "opts",
-    [{}, {"mixture_gate_temperature_init": 3.0, "mixture_gate_temperature_final": 0.3}, {"mixture_refit_leaves": True}],
+    [{}, {"mixture_gate_temperature_init": 3.0, "mixture_gate_temperature_final": 0.3}, {"mixture_refit_every_n": 1}],
     ids=["default", "annealing", "refit"],
 )
 def test_best_score_matches_returned_model(data, opts):
@@ -107,8 +107,7 @@ def test_checkpoint_multiple_metrics_and_cv(data, refit):
         "mixture_num_experts": 2,
         "mixture_gate_iters_per_round": 2,
         "mixture_gate_temperature_init": 2.0,
-        "mixture_refit_leaves": refit,
-        "mixture_regrow_oldest_trees": refit,
+        "mixture_refit_every_n": int(refit),
         "metric": ["rmse", "l1"],
         "num_threads": 1,
         "verbosity": -1,
@@ -175,7 +174,7 @@ def test_cli_checkpoint(data, tmp_path, patience):
             f"early_stopping_round={patience}",
             "metric=rmse",
             "objective=regression",
-            "mixture_refit_leaves=true",
+            "mixture_refit_every_n=1",
             "mixture_gate_temperature_init=2",
             "output_model=best.txt",
             "num_threads=1",
@@ -186,3 +185,45 @@ def test_cli_checkpoint(data, tmp_path, patience):
     model = lgb.Booster(model_file=tmp_path / "best.txt")
     assert model.current_iteration() == 1
     assert model.num_trees() == 6
+
+
+def test_training_surface_and_legacy_leaf_reuse(data):
+    native = {k for k in lgb.basic._ConfigAliases._get_all_param_aliases() if k.startswith("mixture_")}
+    assert len(native) == 31
+    retired = (
+        "refit_leaves refit_decay_rate refit_l2_reg refit_trigger elbo_drop_threshold elbo_plateau_threshold "
+        "elbo_window elbo_min_iter_for_plateau regrow_oldest_trees regrow_per_fire regrow_min_remaining "
+        "regrow_mode gate_entropy_lambda diversity_lambda expert_dropout_rate dropout_schedule dropout_rate_min "
+        "dropout_rate_max expert_choice_boost"
+    ).split()
+    for name in retired:
+        key = "mixture_" + name
+        with pytest.raises(LightGBMError, match=key):
+            fit(data, **{key: 0})
+    for key, mode in [
+        ("mixture_gate_type", "leaf_reuse"),
+        ("mixture_init", "tree_hierarchical"),
+        ("mixture_r_smoothing", "momentum"),
+    ]:
+        with pytest.raises(LightGBMError, match=key):
+            fit(data, **{key: mode})
+    model = fit(data)
+    legacy = model.model_to_string().replace("mixture_gate_type=gbdt\n", "mixture_gate_type=leaf_reuse\n")
+    restored = lgb.Booster(model_str=legacy)
+    np.testing.assert_allclose(restored.predict(data[0]), model.predict(data[0]))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("mixture_e_step_loss", "l1"), ("mixture_expert_capacity_factor", 0.5), ("mixture_expert_num_leaves", [3])],
+)
+def test_invalid_dynamic_changes_are_rejected(data, key, value):
+    x, y = data
+    m = lgb.Booster({"boosting": "mixture", "num_threads": 1}, lgb.Dataset(x, label=y))
+    with pytest.raises(LightGBMError, match=key):
+        m.reset_parameter({key: value})
+
+
+def test_temperature_reaches_configured_endpoint(data):
+    m = fit(data, rounds=4, mixture_gate_temperature_init=2, mixture_gate_temperature_final=0.5)
+    assert "mixture_gate_temperature=0.5\n" in m.model_to_string()

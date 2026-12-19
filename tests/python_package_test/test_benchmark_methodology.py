@@ -191,3 +191,12 @@ def test_cv_gap_embargo(study):
     for tr, va in tscv.split(X):
         # at least a 1-row embargo between train end and valid start
         assert va.min() - tr.max() >= study.CV_GAP + 1
+
+
+def test_categorical_stats_distinguish_boolean_values():
+    from comparative_study import categorical_value_stats
+
+    trials = [{"params": {"extra_trees": i < 3}, "rmse": i + 1.0} for i in range(6)]
+    result = categorical_value_stats(trials, "extra_trees")
+    assert result["best"]["value"] == "True"
+    assert result["best"]["p_value"] < 0.05

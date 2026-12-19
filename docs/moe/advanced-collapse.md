@@ -4,53 +4,11 @@ When experts converge to similar predictions or one expert dominates, the MoE ha
 
 ---
 
-## 1. Prevention Parameters
+## 1. Check specialization on validation data
 
-| Parameter | When to Use | Effect |
-|-----------|-------------|--------|
-| `mixture_gate_entropy_lambda` | Gate assigns all samples to one expert early | Forces gate to be less confident, giving experts time to differentiate |
-| `mixture_expert_dropout_rate` | One expert dominates and others stop learning | Randomly disables experts during training, forcing all to be useful |
-| `mixture_diversity_lambda` | Experts predict similar values | Adds gradient penalty pushing expert outputs apart |
-| `mixture_hard_m_step=true` (default) | — | Each sample's gradient goes only to argmax expert. Already enforced by default. |
-| `mixture_routing_mode='expert_choice'` | One expert gets all samples | Each expert selects its top samples (perfect load balance) |
+Begin with two experts. Compare the routed prediction with the unweighted mean of `predict_expert_pred(X)` and with a single LightGBM at a similar leaf budget. Inspect the gate probabilities alongside the differences between expert predictions. A concentrated gate alone can also reflect genuinely rare regimes.
 
-### Example: anti-collapse config
-
-```python
-params = {
-    'boosting': 'mixture',
-    'mixture_num_experts': 2,
-    'objective': 'regression',
-
-    # Collapse prevention
-    'mixture_gate_entropy_lambda': 0.05,   # Encourage uncertain gate predictions
-    'mixture_expert_dropout_rate': 0.2,    # 20% chance to drop each expert per iteration
-    'mixture_diversity_lambda': 0.3,       # Push expert predictions apart
-
-    # Other helpful settings
-    'mixture_warmup_iters': 20,            # Allow experts to differentiate first
-    'mixture_balance_factor': 5,           # More aggressive load balancing
-}
-```
-
-### How they work
-
-**Gate Entropy Regularization** (`mixture_gate_entropy_lambda`):
-- Adds a penalty when gate is too confident: `grad += λ * (p - 1/K)`
-- Pushes gate probabilities toward uniform `1/K`
-- Effect decreases as experts become genuinely specialized
-
-**Expert Dropout** (`mixture_expert_dropout_rate`):
-- Each iteration, randomly drops experts (zero gradients)
-- Dropped experts don't update, forcing others to cover their samples
-- At least one expert is always kept
-- Similar to dropout in neural networks
-
-**Diversity Regularization** (`mixture_diversity_lambda`):
-- Adds: `grad += λ * Σ_{j≠k} r_j * (f_k - f_j) / (K-1)`
-- Each expert's gradient gets pushed away from the weighted average of others
-
----
+If experts agree on almost every row, inspect the initial partition and try `mixture_init="kmeans_features"`. If experts differ but the gate cannot use those differences, compare `mixture_gate_num_leaves` and, for L2 regression, `mixture_gate_mse_weight` values of 0 and 1.
 
 ## 2. Collapse Stopper (Optuna Callback)
 
@@ -224,7 +182,7 @@ Verdict: Effective Switching
 |---------|-----------|----------------|
 | **Effective Switching** | `specialization_rate > 0.6` AND `confidence_ratio > 0.5` AND `routing_gain > 1%` AND NOT `collapsed` | Working as intended |
 | **Not Switching (Collapsed)** | `collapsed` OR `utilization_min < 0.01` OR `specialization_rate < 0.3` | Experts collapsed, dead expert, or random routing |
-| **Weak Switching** | Everything else | Some switching but not strong. Try increasing `mixture_diversity_lambda` or adjusting gate LR |
+| **Weak Switching** | Everything else | Some switching but not strong. Check the validation gain from routing |
 
 ### Return Value
 

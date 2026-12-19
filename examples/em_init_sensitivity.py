@@ -125,7 +125,6 @@ def train_one(X, y, init_scheme, n_rounds=120, seed=42):
         "verbose": -1,
         "mixture_init": init_scheme,
         "mixture_warmup_iters": 5,
-        "mixture_diversity_lambda": 0.05,
         "learning_rate": 0.05,
         "seed": seed,
         "deterministic": True,

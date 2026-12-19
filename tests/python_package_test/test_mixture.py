@@ -403,20 +403,7 @@ class TestMixtureWithDifferentObjectives:
 
 
 class TestMixtureRefitLeaves:
-    """Test v0.7 leaf-value refit on each E-step (issue #37).
-
-    The refit pass rewrites every existing expert and gate tree's leaf values
-    against the current responsibilities r_ik before the next tree is appended.
-    These tests verify three properties:
-
-    1. Default-off is bit-identical to v0.6.0 behavior (no regression on the
-       existing append-only path).
-    2. ``mixture_refit_decay_rate=1.0`` is a true no-op (leaves are kept at
-       their old values; refit becomes a structural pass-through).
-    3. ``mixture_refit_decay_rate=0.0`` (full refit) actually moves predictions
-       — proves the refit is wired in and reaches all trees, not silently
-       skipped.
-    """
+    """A single interval controls all replay of expert and gate leaves."""
 
     @staticmethod
     def _base_params():
@@ -434,210 +421,20 @@ class TestMixtureRefitLeaves:
             "force_col_wise": True,
         }
 
-    def test_refit_default_off_bit_identical(self):
-        """Refit flag defaults to False; predictions identical to baseline."""
-        X, y, _ = make_toy_regression_data(n_samples=300, random_state=7)
+    def test_refit_interval(self):
+        x, y, _ = make_toy_regression_data(n_samples=300, random_state=7)
 
-        # Baseline (no refit-related params at all).
-        baseline = lgb.train(self._base_params(), lgb.Dataset(X, label=y), num_boost_round=20)
-        # Same training but with refit_leaves explicitly False.
-        explicit_off = lgb.train(
-            dict(self._base_params(), mixture_refit_leaves=False),
-            lgb.Dataset(X, label=y),
-            num_boost_round=20,
-        )
-        np.testing.assert_array_equal(
-            baseline.predict(X),
-            explicit_off.predict(X),
-            err_msg="mixture_refit_leaves=False should be bit-identical to omitting the flag",
-        )
+        def predict(rounds, **options):
+            params = {**self._base_params(), "mixture_init": "quantile", **options}
+            return lgb.train(params, lgb.Dataset(x, label=y), num_boost_round=rounds).predict(x)
 
-    def test_refit_decay_one_is_no_op(self):
-        """decay=1.0 keeps all old leaves; predictions identical to refit=False."""
-        X, y, _ = make_toy_regression_data(n_samples=300, random_state=7)
-
-        baseline = lgb.train(self._base_params(), lgb.Dataset(X, label=y), num_boost_round=20)
-        no_op = lgb.train(
-            dict(self._base_params(), mixture_refit_leaves=True, mixture_refit_decay_rate=1.0),
-            lgb.Dataset(X, label=y),
-            num_boost_round=20,
-        )
-        # decay=1.0 means new_v = 1.0 * old_v + 0.0 * fit_v, an exact pass-through.
-        # Refit machinery still runs (score reset + replay) but every leaf ends
-        # up at its original value, so AddScore restores the exact same scores.
-        np.testing.assert_array_equal(
-            baseline.predict(X),
-            no_op.predict(X),
-            err_msg="decay=1.0 should be bit-identical to refit=False",
-        )
-
-    def test_refit_decay_zero_changes_predictions(self):
-        """Full refit (decay=0.0) is wired in and actually mutates leaves."""
-        X, y, _ = make_toy_regression_data(n_samples=300, random_state=7)
-
-        baseline = lgb.train(self._base_params(), lgb.Dataset(X, label=y), num_boost_round=20)
-        refit_full = lgb.train(
-            dict(self._base_params(), mixture_refit_leaves=True, mixture_refit_decay_rate=0.0),
-            lgb.Dataset(X, label=y),
-            num_boost_round=20,
-        )
-        diff = np.abs(baseline.predict(X) - refit_full.predict(X)).max()
-        # The two should differ — if they don't, refit is silently a no-op
-        # (e.g. wired but never reached past warmup, or the replay landed at
-        # the same fixed point as append-only — neither is the intended v0.7
-        # behavior). A loose threshold (1e-3) is intentional: it tolerates
-        # tiny numerical noise on small datasets but catches "refit didn't fire".
-        assert diff > 1e-3, f"refit_leaves=True with decay=0.0 should change predictions, got max abs diff = {diff:.2e}"
-        # Sanity: still produces valid output.
-        assert not np.any(np.isnan(refit_full.predict(X)))
-
-    def test_refit_trigger_every_n(self):
-        """`every_n` trigger fires every N iters past warmup, not every iter.
-
-        every_n=1 ⇔ always (fires every post-warmup iter).
-        every_n=5 fires at iters 5, 10, 15, … past warmup → strictly fewer
-        refits than always, so predictions differ from BOTH always and
-        no-refit.
-        every_n=10000 (no fire within the run length) ⇔ no_refit.
-        """
-        X, y, _ = make_toy_regression_data(n_samples=300, random_state=7)
-
-        always = lgb.train(
-            dict(
-                self._base_params(),
-                mixture_refit_leaves=True,
-                mixture_refit_decay_rate=0.0,
-                mixture_refit_trigger="always",
-            ),
-            lgb.Dataset(X, label=y),
-            num_boost_round=20,
-        )
-        every1 = lgb.train(
-            dict(
-                self._base_params(),
-                mixture_refit_leaves=True,
-                mixture_refit_decay_rate=0.0,
-                mixture_refit_trigger="every_n",
-                mixture_refit_every_n=1,
-            ),
-            lgb.Dataset(X, label=y),
-            num_boost_round=20,
-        )
-        every5 = lgb.train(
-            dict(
-                self._base_params(),
-                mixture_refit_leaves=True,
-                mixture_refit_decay_rate=0.0,
-                mixture_refit_trigger="every_n",
-                mixture_refit_every_n=5,
-            ),
-            lgb.Dataset(X, label=y),
-            num_boost_round=20,
-        )
-        every_huge = lgb.train(
-            dict(
-                self._base_params(),
-                mixture_refit_leaves=True,
-                mixture_refit_decay_rate=0.0,
-                mixture_refit_trigger="every_n",
-                mixture_refit_every_n=10000,
-            ),
-            lgb.Dataset(X, label=y),
-            num_boost_round=20,
-        )
-        no_refit = lgb.train(self._base_params(), lgb.Dataset(X, label=y), num_boost_round=20)
-
-        # every_n=1 should be bit-identical to always — both fire on every
-        # post-warmup iter, identical decay/l2_reg, identical seed.
-        np.testing.assert_array_equal(
-            always.predict(X),
-            every1.predict(X),
-            err_msg="every_n=1 should match always",
-        )
-        # every_n=5: fires at iters 5/10/15 within the 20-iter run → strict
-        # subset of always's iters, so different state at the end.
-        assert np.abs(always.predict(X) - every5.predict(X)).max() > 1e-6, (
-            "every_n=5 fires fewer times than always — predictions should differ"
-        )
-        assert np.abs(no_refit.predict(X) - every5.predict(X)).max() > 1e-6, (
-            "every_n=5 fires at least once past warmup — should differ from off"
-        )
-        # every_n=10000: never fires within 20 iters → bit-identical to off.
-        np.testing.assert_array_equal(
-            no_refit.predict(X),
-            every_huge.predict(X),
-            err_msg="every_n=10000 never triggers within 20 iters → matches refit-off",
-        )
-
-    def test_refit_trigger_elbo_quiet_when_no_drop(self):
-        """`elbo` trigger doesn't fire when ELBO improves monotonically.
-
-        On a clean synthetic regression where EM converges smoothly, ELBO
-        should NOT drop by >5% — so the elbo trigger never fires, and
-        predictions match refit-off.
-        """
-        X, y, _ = make_toy_regression_data(n_samples=300, random_state=7)
-
-        elbo_trigger = lgb.train(
-            dict(
-                self._base_params(),
-                mixture_refit_leaves=True,
-                mixture_refit_decay_rate=0.0,
-                mixture_refit_trigger="elbo",
-            ),
-            lgb.Dataset(X, label=y),
-            num_boost_round=20,
-        )
-        no_refit = lgb.train(self._base_params(), lgb.Dataset(X, label=y), num_boost_round=20)
-        # If the elbo trigger never fires (clean monotone EM), predictions
-        # are bit-identical to refit-off.
-        np.testing.assert_array_equal(
-            elbo_trigger.predict(X),
-            no_refit.predict(X),
-            err_msg=(
-                "elbo trigger should be quiet on a well-behaved synthetic "
-                "where ELBO improves monotonically — predictions should match "
-                "refit-off baseline"
-            ),
-        )
-
-    def test_refit_leaf_reuse_force_off(self):
-        """`mixture_refit_leaves=true` is force-disabled with gate_type='leaf_reuse'.
-
-        Refit only touches expert leaves (and gbdt-mode gate leaves); leaf_reuse's
-        gate GBDT would stay frozen → routing inconsistency. Init guards this
-        combination by setting refit_leaves=false at config-copy time and
-        emitting a warning. Verified empirically: predictions match a pure
-        refit-off baseline (with same gate_type=leaf_reuse).
-        """
-        X, y, _ = make_toy_regression_data(n_samples=300, random_state=7)
-
-        params_off = dict(
-            self._base_params(),
-            mixture_gate_type="leaf_reuse",
-            mixture_refit_leaves=False,
-            mixture_refit_decay_rate=0.0,
-        )
-        params_on = dict(
-            self._base_params(),
-            mixture_gate_type="leaf_reuse",
-            mixture_refit_leaves=True,
-            mixture_refit_decay_rate=0.0,
-            mixture_refit_trigger="always",
-        )
-        bst_off = lgb.train(params_off, lgb.Dataset(X, label=y), num_boost_round=20)
-        bst_on = lgb.train(params_on, lgb.Dataset(X, label=y), num_boost_round=20)
-
-        # Force-off invariant: with leaf_reuse, the refit_leaves=true config
-        # is silently downgraded to false, so predictions are bit-identical
-        # to the explicit off run.
-        np.testing.assert_array_equal(
-            bst_off.predict(X),
-            bst_on.predict(X),
-            err_msg=(
-                "leaf_reuse + refit_leaves=true should be auto-downgraded to refit_leaves=false; predictions diverged"
-            ),
-        )
+        baseline = predict(20)
+        np.testing.assert_array_equal(baseline, predict(20, mixture_refit_every_n=0))
+        np.testing.assert_array_equal(baseline, predict(20, mixture_refit_every_n=20))
+        np.testing.assert_array_equal(predict(5), predict(5, mixture_refit_every_n=5))
+        assert not np.allclose(predict(6), predict(6, mixture_refit_every_n=5))
+        assert not np.allclose(baseline, predict(20, mixture_refit_every_n=1))
+        assert not np.allclose(predict(20, mixture_refit_every_n=1), predict(20, mixture_refit_every_n=5))
 
     def test_refit_with_validation_does_not_diverge(self):
         """Validation-time predictions stay consistent with the model after refit.
@@ -655,7 +452,7 @@ class TestMixtureRefitLeaves:
         train_data = lgb.Dataset(X, label=y)
         valid_data = lgb.Dataset(X_valid, label=y_valid, reference=train_data)
 
-        params = dict(self._base_params(), mixture_refit_leaves=True, mixture_refit_decay_rate=0.0, metric="rmse")
+        params = dict(self._base_params(), mixture_refit_every_n=1, metric="rmse")
         evals_result = {}
         bst = lgb.train(
             params,

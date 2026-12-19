@@ -384,7 +384,6 @@ bool MixtureGBDT::LoadModelFromString(const char* buffer, size_t len) {
   // Re-derive smoothing-mode flags from the restored config (mirrors Init()
   // line ~266). These flags are not serialized themselves; they are computed.
   use_markov_ = (config_->mixture_r_smoothing == "markov");
-  use_momentum_ = (config_->mixture_r_smoothing == "momentum");
 
   // Initialize experts
   experts_.clear();

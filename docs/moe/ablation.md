@@ -2,9 +2,38 @@
 
 Run `PYTHONPATH=python-package python examples/moe_ablation.py` with the rebuilt library. Three seeds (17, 42, 73) generate 4,000 rows each with six independent Gaussian inputs. The last 800 rows are held out. The conditional mean is `3 sign(x0) x1 + x2` for the switching task and `3 x1 + x2` for the control. Gaussian noise has standard deviation 0.5.
 
-Every model has a cap of 720 leaves. A single model uses up to 90 eight-leaf trees. The ensemble averages three independently seeded models with 85% feature sampling and 240 leaves each. MoE uses three six-leaf experts and three two-leaf gate trees per round. Training stops before another full round could exceed the cap. Leaf counts include the gate. The budget does not equalize training time.
+Every model has a cap of 720 leaves. A single model uses up to 90 eight-leaf trees. The ensemble averages three independently seeded models with 85% feature sampling and 240 leaves each. The current MoE uses two six-leaf experts and two four-leaf gate trees per round. `previous_study` replays the previous comparison with `uniform` initialization, three six-leaf experts and three two-leaf gate trees. All other MoE variants change one setting relative to `moe`. Training stops before another full round could exceed the budget. Training time can differ.
 
-Each row after `moe` changes one setting from the standard MoE run, except that regrow requires refit. The script reports the mean and sample standard deviation of holdout RMSE. Lower is better.
+| Data | Model | RMSE (mean ± SD) | Actual leaves (min–max) |
+|---|---|---:|---:|
+| switch | single | 1.0177 ± 0.1199 | 720–720 |
+| switch | ensemble | 1.9464 ± 0.1318 | 720–720 |
+| switch | moe | 0.6449 ± 0.0188 | 720–720 |
+| switch | previous_study | 1.6222 ± 0.1473 | 720–720 |
+| switch | quantile | 2.3486 ± 0.1601 | 720–720 |
+| switch | gmm_features | 1.0037 ± 0.2968 | 720–720 |
+| switch | soft | 0.6705 ± 0.0215 | 720–720 |
+| switch | balance | 0.6475 ± 0.0189 | 720–720 |
+| switch | expert_choice | 0.6498 ± 0.0110 | 720–720 |
+| switch | refit | 0.6435 ± 0.0182 | 720–720 |
+| switch | predictive | 0.6009 ± 0.0185 | 720–720 |
+| control | single | 0.5269 ± 0.0071 | 720–720 |
+| control | ensemble | 0.6592 ± 0.0338 | 720–720 |
+| control | moe | 0.5392 ± 0.0095 | 714–714 |
+| control | previous_study | 0.8547 ± 0.0861 | 720–720 |
+| control | quantile | 0.6063 ± 0.0148 | 720–720 |
+| control | gmm_features | 0.6276 ± 0.0175 | 720–720 |
+| control | soft | 0.5392 ± 0.0095 | 714–714 |
+| control | balance | 0.5392 ± 0.0095 | 714–714 |
+| control | expert_choice | 0.5392 ± 0.0095 | 714–714 |
+| control | refit | 0.5392 ± 0.0095 | 714–714 |
+| control | predictive | 0.5392 ± 0.0095 | 714–714 |
+
+On the switching task the current MoE reduced mean holdout RMSE from 1.0177 for single LightGBM to 0.6449. Adding the prediction term reduced it further to 0.6009. The single model still won on the control. This three-seed synthetic comparison tests the combined settings and does not establish gains on other datasets.
+
+## Historical results before parameter removal
+
+The earlier experiment included options retired from training. See [migration](migration.md).
 
 | Data | Model | RMSE (mean ± SD) | Actual leaves (min–max) |
 |---|---|---:|---:|

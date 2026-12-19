@@ -8,8 +8,8 @@ that shows how the regime assignment evolves from the initialization
 
 The renderer adapts to whether the data is time-ordered or tabular:
 
-- **timeseries** (default when ``mixture_r_smoothing`` is ``markov``/``ema``/
-  ``momentum`` or when the user passes a ``time_axis``): the tape's x-axis is
+- **timeseries** (default when ``mixture_r_smoothing`` is ``markov``/``ema``
+  or when the user passes a ``time_axis``): the tape's x-axis is
   time and the top panel is ``y(t)``. Drift across iterations along *time*
   reveals how EM redistributes regime assignments.
 - **tabular**: samples are sorted by the *final* argmax regime, so the tape's
@@ -46,7 +46,7 @@ class RegimeEvolutionRecorder:
     mode : {"auto", "timeseries", "tabular"}, default="auto"
         How :meth:`plot` should interpret the data axis. ``"auto"`` picks
         ``"timeseries"`` when either (a) the booster's params contain
-        ``mixture_r_smoothing in {markov, ema, momentum}`` or (b) the user
+        ``mixture_r_smoothing in {markov, ema}`` or (b) the user
         supplied a ``time_axis``. Otherwise ``"tabular"``.
     time_axis : array-like or {"row_index"} or None, default=None
         For timeseries mode: the x-axis values to use on the tape and the
@@ -410,7 +410,7 @@ class RegimeEvolutionRecorder:
         if self.mode != "auto":
             return self.mode
         smoothing = (params or {}).get("mixture_r_smoothing", "none")
-        if smoothing in ("markov", "ema", "momentum"):
+        if smoothing in ("markov", "ema"):
             return "timeseries"
         if self.time_axis is not None:
             return "timeseries"

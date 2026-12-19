@@ -10,7 +10,7 @@ comparative_study.py — naive vs naive-ensemble vs MoE 大規模比較 + ハイ
   - **naive-ensemble**: K (=2〜4) 個の標準 GBDT を異なる seed で訓練して予測を平均。
     MoE と同じ K-way 多モデル容量を持ち「単純平均で十分か / gating が真に効くか」の
     fair な ablation。同一ハイパラ + per-member seed のみ変える seed-ensemble。
-  - **moe**: K experts + gate (token / expert choice 横断)
+  - **moe**: K experts + GBDT gate (Token Choice)
 
   - どっちが精度が良いか (best / median RMSE)
   - どっちが速いか (per-trial train time の中央値)
@@ -20,7 +20,7 @@ comparative_study.py — naive vs naive-ensemble vs MoE 大規模比較 + ハイ
       D. numeric の quartile 別平均 RMSE  (sweet spot 検出)
       E. Optuna slice plot                (各パラメータ値 vs RMSE 散布図)
 
-mixture_init は {random, gmm, tree_hierarchical} に限定 (uniform/quantile/balanced_kmeans 除外)。
+通常探索では専門家数、初期化、ゲート葉数、予測誤差の重みを比較する。
 
 Determinism note (--n-jobs default=1):
     Earlier versions defaulted to n_jobs=6 to "speed up" Optuna. In practice,
@@ -105,25 +105,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 # =============================================================================
 # Search space constants (per user spec)
 # =============================================================================
-INIT_CHOICES = ["random", "gmm", "tree_hierarchical", "uniform"]
-GATE_CHOICES = ["gbdt", "leaf_reuse"]
-ROUTING_CHOICES = ["token_choice", "expert_choice"]
-E_STEP_MODES = ["em", "loss_only", "gate_only"]
-SMOOTHING_CHOICES = ["none", "ema"]
-
-# "wide" search space (--moe-space wide). Differences vs standard:
-#   - mixture_init gains gmm_features / kmeans_features — the values the
-#     README Limitations section RECOMMENDS but the study never searched
-#     (found in the methodology audit).
-#   - K widened to 2–6 (README: "search 2-6 for your data").
-#   - Previously-frozen knobs enter the space: gate temperature annealing
-#     (T_init + final/init ratio — parameterized as a ratio so the Optuna
-#     value space stays static), Dirichlet shrinkage
-#     (mixture_gate_entropy_lambda), expert dropout (constant schedule), and
-#     the auxiliary load-balance penalty (mixture_load_balance_alpha).
-# Wide mode adds ~6 dimensions, so give it proportionally more trials —
-# search-space dilution is real (measured in the v0.8 500-trial study).
-WIDE_INIT_CHOICES = ["random", "gmm", "gmm_features", "kmeans_features", "tree_hierarchical", "uniform"]
+INIT_CHOICES = ["interaction", "projected_interaction"]
+WIDE_INIT_CHOICES = [*INIT_CHOICES, "gmm_features", "kmeans_features"]
 
 
 # =============================================================================
@@ -325,41 +308,14 @@ def make_moe_objective(
     cfg: BenchmarkConfig,
     trial_log: list,
     refit_mode: str = "off",
-    refit_decay: float = 0.0,
     space: str = "standard",
 ):
-    """Build an Optuna objective that trains MoE.
-
-    `refit_mode` controls how the v0.7 / v0.8 refit + regrow machinery is
-    handled across the search:
-
-      - "search"  : (v0.8 default) refit_leaves / refit_trigger / regrow*
-                    are themselves Optuna search variables. Each trial
-                    samples its own refit/regrow configuration along with
-                    the rest of the MoE hyperparameters. This is what the
-                    v0.8 study uses to ask: "if Optuna can pick refit and
-                    regrow alongside everything else, do v0.8 features
-                    rise to the top?"
-      - "off"     : force ``mixture_refit_leaves=false`` (v0.6 baseline,
-                    used to reproduce the v0.6 README headline numbers
-                    without contamination)
-      - "always" / "elbo" / "every_n":
-                    force a specific refit trigger; regrow / decay are
-                    NOT searched (compatible with the legacy v0.7
-                    ablation runs in bench_results/study_v07_*_report.md)
-
-    `refit_decay` is only used when refit_mode is one of the legacy
-    forced-on triggers; in "search" mode the decay is itself a search
-    variable.
-    """
+    """Search four core MoE settings and optionally vary secondary settings."""
     wide = space == "wide"
     init_choices = WIDE_INIT_CHOICES if wide else INIT_CHOICES
     k_max = 6 if wide else 4
 
     def objective(trial):
-        smoothing = trial.suggest_categorical("mixture_r_smoothing", SMOOTHING_CHOICES)
-        routing_mode = trial.suggest_categorical("mixture_routing_mode", ROUTING_CHOICES) if wide else "token_choice"
-        gate_type = trial.suggest_categorical("mixture_gate_type", GATE_CHOICES) if wide else "gbdt"
         num_experts = trial.suggest_int("mixture_num_experts", 2, k_max)
 
         params = {
@@ -380,107 +336,18 @@ def make_moe_objective(
             "extra_trees": trial.suggest_categorical("extra_trees", [True, False]),
             "mixture_init": trial.suggest_categorical("mixture_init", init_choices),
             "mixture_num_experts": num_experts,
-            # NOTE (audit fix): mixture_e_step_alpha used to be searched here
-            # (0.1–3.0), but it is IGNORED whenever mixture_estimate_variance
-            # is true — which is the default and was never in the search
-            # space. Every trial therefore carried a dead dimension that
-            # wasted TPE budget and produced meaningless fANOVA / quartile
-            # rows for `mixture_e_step_alpha` in past reports.
-            "mixture_e_step_mode": trial.suggest_categorical("mixture_e_step_mode", E_STEP_MODES),
-            "mixture_warmup_iters": trial.suggest_int("mixture_warmup_iters", 5, 50),
-            "mixture_balance_factor": trial.suggest_int("mixture_balance_factor", 2, 10),
-            "mixture_r_smoothing": smoothing,
-            "mixture_smoothing_lambda": (
-                trial.suggest_float("mixture_smoothing_lambda", 0.0, 0.9) if smoothing != "none" else 0.0
-            ),
-            "mixture_diversity_lambda": trial.suggest_float("mixture_diversity_lambda", 0.0, 0.5),
-            "mixture_routing_mode": routing_mode,
-            "mixture_hard_m_step": trial.suggest_categorical("mixture_hard_m_step", [True, False]),
-            "mixture_gate_type": gate_type,
+            "mixture_gate_num_leaves": trial.suggest_categorical("mixture_gate_num_leaves", [2, 4, 6, 8]),
         }
-
         if wide:
-            # Previously frozen knobs (methodology audit follow-up).
-            params["mixture_expert_dropout_rate"] = trial.suggest_float("mixture_expert_dropout_rate", 0.0, 0.3)
-            params["mixture_load_balance_alpha"] = trial.suggest_float("mixture_load_balance_alpha", 0.0, 0.5)
-
-        if gate_type in ("gbdt", "leaf_reuse"):
-            params["mixture_gate_max_depth"] = trial.suggest_int("mixture_gate_max_depth", 2, 10)
-            params["mixture_gate_num_leaves"] = trial.suggest_int("mixture_gate_num_leaves", 4, 64)
-            params["mixture_gate_learning_rate"] = trial.suggest_float(
-                "mixture_gate_learning_rate", 0.01, 0.5, log=True
-            )
-            params["mixture_gate_lambda_l2"] = trial.suggest_float("mixture_gate_lambda_l2", 1e-3, 10.0, log=True)
-            params["mixture_gate_iters_per_round"] = trial.suggest_int("mixture_gate_iters_per_round", 1, 3)
-            if wide:
-                # Dirichlet shrinkage toward uniform routing (anti-collapse).
-                params["mixture_gate_entropy_lambda"] = trial.suggest_float("mixture_gate_entropy_lambda", 0.0, 0.3)
-                # Temperature annealing, parameterized as (T_init, final/init
-                # ratio) so the value space is static for TPE. ratio=1.0 means
-                # no annealing; T defaults to 1.0/1.0 in standard mode.
-                t_init = trial.suggest_float("mixture_gate_temperature_init", 0.5, 3.0)
-                t_ratio = trial.suggest_float("gate_temp_final_ratio", 0.2, 1.0)
-                params["mixture_gate_temperature_init"] = t_init
-                params["mixture_gate_temperature_final"] = t_init * t_ratio
-
-        if routing_mode == "expert_choice":
-            params["mixture_expert_capacity_factor"] = trial.suggest_float("mixture_expert_capacity_factor", 0.8, 1.5)
-            params["mixture_expert_choice_score"] = "combined"
-            params["mixture_expert_choice_boost"] = trial.suggest_float("mixture_expert_choice_boost", 5.0, 30.0)
-            params["mixture_expert_choice_hard"] = trial.suggest_categorical(
-                "mixture_expert_choice_hard", [True, False]
-            )
-
-        # v0.7 leaf-refit + v0.8 partition re-grow.
-        #
-        # Three modes for this block:
-        #   - refit_mode == "off":     leaf refit forced off, no regrow.
-        #                              Reproduces v0.6 baseline.
-        #   - refit_mode == "search":  Optuna samples the refit/regrow
-        #                              knobs as part of the trial. This is
-        #                              the v0.8 study mode — lets the
-        #                              optimizer decide whether a tuned
-        #                              config benefits from refit/regrow
-        #                              and at what configuration.
-        #   - refit_mode in {always,elbo,every_n}: legacy v0.7 ablation
-        #                              path; trigger forced, regrow off.
-        if refit_mode == "search" and gate_type == "gbdt":
-            refit_on = trial.suggest_categorical("mixture_refit_leaves", [True, False])
-            if refit_on:
-                trigger = trial.suggest_categorical("mixture_refit_trigger", ["always", "elbo", "every_n"])
-                params["mixture_refit_leaves"] = True
-                params["mixture_refit_trigger"] = trigger
-                # decay is mostly best at 0.0 (full replace) per v0.7
-                # acceptance — search a narrow range around it.
-                params["mixture_refit_decay_rate"] = trial.suggest_float("mixture_refit_decay_rate", 0.0, 0.5)
-
-                if trigger == "elbo":
-                    # v0.8 elbo trigger has its own threshold + window
-                    # knobs. Search log-uniform over a sensible range —
-                    # 0.001-0.05 for drop, 0.0001-0.01 for plateau.
-                    params["mixture_elbo_drop_threshold"] = trial.suggest_float(
-                        "mixture_elbo_drop_threshold", 1e-3, 5e-2, log=True
-                    )
-                    params["mixture_elbo_plateau_threshold"] = trial.suggest_float(
-                        "mixture_elbo_plateau_threshold", 1e-4, 1e-2, log=True
-                    )
-                    params["mixture_elbo_window"] = trial.suggest_int("mixture_elbo_window", 5, 20)
-                elif trigger == "every_n":
-                    params["mixture_refit_every_n"] = trial.suggest_int("mixture_refit_every_n", 5, 30)
-
-                # v0.8 partition re-grow — only meaningful when refit is on.
-                # leaf_reuse + regrow is auto-disabled at C++ Init (warning),
-                # so no Python-side guard is needed.
-                regrow_on = trial.suggest_categorical("mixture_regrow_oldest_trees", [True, False])
-                if regrow_on:
-                    params["mixture_regrow_oldest_trees"] = True
-                    params["mixture_regrow_per_fire"] = trial.suggest_int("mixture_regrow_per_fire", 1, 5)
-        elif refit_mode != "off" and gate_type == "gbdt":
-            # Legacy v0.7 forced-trigger path (back-compat for older
-            # ablation scripts).
-            params["mixture_refit_leaves"] = True
-            params["mixture_refit_trigger"] = refit_mode
-            params["mixture_refit_decay_rate"] = refit_decay
+            params["mixture_hard_m_step"] = trial.suggest_categorical("mixture_hard_m_step", [True, False])
+            params["mixture_gate_lambda_l2"] = trial.suggest_float("mixture_gate_lambda_l2", 0.1, 10.0, log=True)
+            params["mixture_warmup_iters"] = trial.suggest_int("mixture_warmup_iters", 2, 10)
+        if refit_mode == "search":
+            params["mixture_refit_every_n"] = trial.suggest_categorical("mixture_refit_every_n", [0, 5, 10])
+        elif refit_mode != "off":
+            params["mixture_refit_every_n"] = 1 if refit_mode == "always" else 10
+        if not params.get("mixture_refit_every_n"):
+            params["mixture_gate_mse_weight"] = trial.suggest_categorical("mixture_gate_mse_weight", [0.0, 1.0])
 
         rmse, train_s, fold_rmses, n_failed = evaluate_cv_timed(X, y, params, cfg.n_splits, cfg.num_boost_round)
         trial_log.append(
@@ -522,7 +389,7 @@ def categorical_value_stats(trials: list[dict], param: str) -> dict:
 
     by_val: dict = {}
     for t in finite:
-        by_val.setdefault(t["params"][param], []).append(t["rmse"])
+        by_val.setdefault(str(t["params"][param]), []).append(t["rmse"])
 
     per_value = {}
     for v, rmses in by_val.items():
@@ -538,12 +405,8 @@ def categorical_value_stats(trials: list[dict], param: str) -> dict:
 
     sorted_vals = sorted(per_value.items(), key=lambda kv: kv[1]["mean"])
     best_val, runner_up = sorted_vals[0][0], sorted_vals[1][0]
-    best_rmses = by_val[
-        type(list(by_val.keys())[0])(best_val) if not isinstance(list(by_val.keys())[0], str) else best_val
-    ]
-    runner_rmses = by_val[
-        type(list(by_val.keys())[0])(runner_up) if not isinstance(list(by_val.keys())[0], str) else runner_up
-    ]
+    best_rmses = by_val[best_val]
+    runner_rmses = by_val[runner_up]
 
     try:
         t_stat, p_val = stats.ttest_ind(best_rmses, runner_rmses, equal_var=False)
@@ -640,45 +503,30 @@ def aggregate_variant(name: str, trials: list[dict], study) -> dict:
         "importance": fanova_importance(study),
     }
 
-    cat_params = (
-        [
-            "mixture_gate_type",
-            "mixture_routing_mode",
-            "mixture_e_step_mode",
-            "mixture_init",
-            "mixture_r_smoothing",
-            "mixture_hard_m_step",
-            "extra_trees",
-        ]
-        if name == "moe"
-        else ["extra_trees"]
-    )
-    out["categorical_stats"] = {p: categorical_value_stats(trials, p) for p in cat_params}
-
-    num_params = (
-        [
+    cat_params = ["extra_trees"]
+    num_params = [
+        "learning_rate",
+        "num_leaves",
+        "max_depth",
+        "min_data_in_leaf",
+        "lambda_l1",
+        "lambda_l2",
+        "feature_fraction",
+        "bagging_fraction",
+    ]
+    if name.startswith("moe"):
+        cat_params.extend([
             "mixture_num_experts",
-            "mixture_diversity_lambda",
-            "mixture_warmup_iters",
-            "mixture_balance_factor",
-            "learning_rate",
-            "num_leaves",
-            "max_depth",
-            "min_data_in_leaf",
-        ]
-        if name == "moe"
-        else [
-            "learning_rate",
-            "num_leaves",
-            "max_depth",
-            "min_data_in_leaf",
-            "lambda_l1",
-            "lambda_l2",
-            "feature_fraction",
-            "bagging_fraction",
-        ]
-    )
-    out["numeric_quartiles"] = {p: numeric_quartile_stats(trials, p) for p in num_params}
+            "mixture_init",
+            "mixture_gate_num_leaves",
+            "mixture_gate_mse_weight",
+            "mixture_hard_m_step",
+            "mixture_refit_every_n",
+        ])
+        num_params.extend(["mixture_warmup_iters", "mixture_gate_lambda_l2"])
+    used = {key for t in finite for key in t["params"]}
+    out["categorical_stats"] = {p: categorical_value_stats(trials, p) for p in cat_params if p in used}
+    out["numeric_quartiles"] = {p: numeric_quartile_stats(trials, p) for p in num_params if p in used}
 
     return out
 
@@ -994,7 +842,6 @@ def run_study(
     # variants are unaffected — so for an ablation it's typical to skip them
     # via --variants moe to save 2/3 of the compute.
     refit_mode = getattr(cfg, "moe_refit_mode", "off")
-    refit_decay = getattr(cfg, "moe_refit_decay", 0.0)
     # "search" and "off" both keep the canonical "moe" variant name so the
     # v0.8 study output is directly comparable to the v0.6 README JSON.
     # Forced-trigger ablation modes get a distinguishing suffix.
@@ -1011,14 +858,12 @@ def run_study(
                 cfg,
                 log,
                 refit_mode=refit_mode,
-                refit_decay=refit_decay,
                 space=getattr(cfg, "moe_space", "standard"),
             ),
         ),
     ]
     selected_variants = getattr(cfg, "variants", None)
     if selected_variants:
-        # Match by prefix so "moe" selects "moe-refit-elbo" too.
         all_variants = [
             v for v in all_variants if any(v[0] == s or v[0].startswith(s + "-") for s in selected_variants)
         ]
@@ -1142,37 +987,17 @@ def main():
         help=f"Comma-separated subset of: {','.join(DATASET_GENERATORS.keys())}",
     )
     p.add_argument("--out", type=str, required=True)
-    # v0.7 leaf-refit + v0.8 partition-regrow handling.
-    #
-    # "search" (v0.8 default): Optuna samples mixture_refit_leaves /
-    #     mixture_refit_trigger / mixture_regrow_oldest_trees / etc.
-    #     alongside the rest of the MoE hyperparameters. Used for the v0.8
-    #     500-trial study — answers "do v0.8 features rise to the top?"
-    # "off": force ``mixture_refit_leaves=false``, no regrow. Reproduces
-    #     the v0.6 baseline. Use this to re-run the v0.6 README headline.
-    # "always" / "elbo" / "every_n": legacy v0.7 forced-trigger ablation
-    #     (the variant key becomes "moe-refit-<mode>" so a baseline run
-    #     plus an ablation run can be merged). Regrow is OFF in this path.
     p.add_argument(
         "--moe-refit-mode",
-        choices=["search", "off", "always", "elbo", "every_n"],
+        choices=["search", "off", "always", "every_n"],
         default="off",
-        help="how to handle the v0.7/v0.8 refit + regrow knobs. default 'off'. Use 'search' for experimental refit and regrow",
-    )
-    p.add_argument(
-        "--moe-refit-decay",
-        type=float,
-        default=0.0,
-        help="leaf blend factor (0=replace, 1=no-op); used when mode != off",
+        help="Refit every round, every ten rounds, or search intervals 0, 5 and 10",
     )
     p.add_argument(
         "--moe-space",
         choices=["standard", "wide"],
         default="standard",
-        help="MoE search space. 'wide' adds gmm_features/kmeans_features "
-        "inits, K up to 6, gate temperature annealing, entropy "
-        "lambda, expert dropout, load-balance alpha (~6 extra "
-        "dims — budget more trials)",
+        help="Wide adds feature clustering, K up to 6, hard M-step, gate L2 and warmup length",
     )
     p.add_argument(
         "--variants",
@@ -1215,7 +1040,6 @@ def main():
     for seed in seeds:
         cfg = BenchmarkConfig(n_trials=args.trials, seed=seed, n_splits=args.splits, num_boost_round=args.rounds)
         cfg.moe_refit_mode = args.moe_refit_mode
-        cfg.moe_refit_decay = args.moe_refit_decay
         cfg.moe_space = args.moe_space
         cfg.variants = [v.strip() for v in args.variants.split(",")] if args.variants else None
         for ds_name in selected:

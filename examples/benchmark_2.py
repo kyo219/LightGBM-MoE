@@ -256,22 +256,6 @@ def create_objective_moe(
         collapse_stopper_kwargs = {}
 
     def objective(trial):
-        # Search initialization method
-        mixture_init = trial.suggest_categorical(
-            "mixture_init",
-            [
-                "uniform",
-                "quantile",
-                "random",
-                "balanced_kmeans",
-                "gmm",
-                "tree_hierarchical",
-            ],
-        )
-
-        # Search routing mode
-        routing_mode = trial.suggest_categorical("mixture_routing_mode", ["token_choice", "expert_choice"])
-
         num_experts = trial.suggest_int("mixture_num_experts", 2, 4)
 
         params = {
@@ -292,27 +276,10 @@ def create_objective_moe(
             "bagging_freq": trial.suggest_int("bagging_freq", 0, 7),
             # MoE specific
             "mixture_num_experts": num_experts,
-            "mixture_init": mixture_init,
-            "mixture_routing_mode": routing_mode,
-            "mixture_e_step_alpha": trial.suggest_float("mixture_e_step_alpha", 0.1, 2.0),
-            "mixture_warmup_iters": trial.suggest_int("mixture_warmup_iters", 5, 50),
-            "mixture_balance_factor": trial.suggest_int("mixture_balance_factor", 2, 10),
-            "mixture_r_smoothing": "none",
-            "extra_trees": trial.suggest_categorical("extra_trees", [True, False]),
-            # Gate parameters
-            "mixture_gate_max_depth": trial.suggest_int("mixture_gate_max_depth", 2, 6),
-            "mixture_gate_num_leaves": trial.suggest_int("mixture_gate_num_leaves", 4, 32),
-            "mixture_gate_learning_rate": trial.suggest_float("mixture_gate_learning_rate", 0.01, 0.3, log=True),
+            "mixture_init": trial.suggest_categorical("mixture_init", ["interaction", "projected_interaction"]),
+            "mixture_gate_num_leaves": trial.suggest_categorical("mixture_gate_num_leaves", [2, 4, 6, 8]),
+            "mixture_gate_mse_weight": trial.suggest_categorical("mixture_gate_mse_weight", [0.0, 1.0]),
         }
-
-        # Expert Choice specific parameters
-        if routing_mode == "expert_choice":
-            params["mixture_expert_capacity_factor"] = trial.suggest_float("mixture_expert_capacity_factor", 0.8, 1.5)
-            params["mixture_expert_choice_score"] = "gate"
-            params["mixture_expert_choice_boost"] = trial.suggest_float("mixture_expert_choice_boost", 5.0, 30.0)
-            params["mixture_expert_choice_hard"] = trial.suggest_categorical(
-                "mixture_expert_choice_hard", [True, False]
-            )
 
         return evaluate_cv(
             X,

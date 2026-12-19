@@ -75,7 +75,6 @@ def run_timeseries():
         "mixture_warmup_iters": 5,
         "mixture_r_smoothing": "markov",
         "mixture_smoothing_lambda": 0.3,
-        "mixture_diversity_lambda": 0.05,
         "learning_rate": 0.05,
     }
     lgb.train(
@@ -127,7 +126,6 @@ def run_tabular():
         "verbose": -1,
         "mixture_init": "kmeans_features",
         "mixture_warmup_iters": 5,
-        "mixture_diversity_lambda": 0.05,
         "learning_rate": 0.05,
     }
     lgb.train(

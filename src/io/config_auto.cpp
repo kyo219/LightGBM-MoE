@@ -342,19 +342,7 @@ const std::unordered_set<std::string>& Config::parameter_set() {
   "mixture_r_smoothing",
   "mixture_smoothing_lambda",
   "mixture_warmup_iters",
-  "mixture_refit_leaves",
-  "mixture_refit_decay_rate",
-  "mixture_refit_l2_reg",
-  "mixture_refit_trigger",
   "mixture_refit_every_n",
-  "mixture_elbo_drop_threshold",
-  "mixture_elbo_plateau_threshold",
-  "mixture_elbo_window",
-  "mixture_elbo_min_iter_for_plateau",
-  "mixture_regrow_oldest_trees",
-  "mixture_regrow_per_fire",
-  "mixture_regrow_min_remaining",
-  "mixture_regrow_mode",
   "mixture_gate_max_depth",
   "mixture_gate_num_leaves",
   "mixture_gate_learning_rate",
@@ -364,19 +352,12 @@ const std::unordered_set<std::string>& Config::parameter_set() {
   "mixture_expert_min_data_in_leaf",
   "mixture_expert_min_gain_to_split",
   "mixture_expert_extra_trees",
-  "mixture_gate_entropy_lambda",
   "mixture_hard_m_step",
-  "mixture_diversity_lambda",
   "mixture_gate_type",
   "mixture_gate_mse_weight",
-  "mixture_expert_dropout_rate",
-  "mixture_dropout_schedule",
-  "mixture_dropout_rate_min",
-  "mixture_dropout_rate_max",
   "mixture_routing_mode",
   "mixture_expert_capacity_factor",
   "mixture_expert_choice_score",
-  "mixture_expert_choice_boost",
   "mixture_expert_choice_hard",
   "mixture_gate_temperature_init",
   "mixture_gate_temperature_final",
@@ -762,41 +743,8 @@ void Config::GetMembersFromString(const std::unordered_map<std::string, std::str
   GetInt(params, "mixture_warmup_iters", &mixture_warmup_iters);
   CHECK_GE(mixture_warmup_iters, 0);
 
-  GetBool(params, "mixture_refit_leaves", &mixture_refit_leaves);
-
-  GetDouble(params, "mixture_refit_decay_rate", &mixture_refit_decay_rate);
-  CHECK_GE(mixture_refit_decay_rate, 0.0);
-  CHECK_LE(mixture_refit_decay_rate, 1.0);
-
-  GetDouble(params, "mixture_refit_l2_reg", &mixture_refit_l2_reg);
-  CHECK_GE(mixture_refit_l2_reg, 0.0);
-
-  GetString(params, "mixture_refit_trigger", &mixture_refit_trigger);
-
   GetInt(params, "mixture_refit_every_n", &mixture_refit_every_n);
-  CHECK_GT(mixture_refit_every_n, 0);
-
-  GetDouble(params, "mixture_elbo_drop_threshold", &mixture_elbo_drop_threshold);
-  CHECK_GE(mixture_elbo_drop_threshold, 0.0);
-
-  GetDouble(params, "mixture_elbo_plateau_threshold", &mixture_elbo_plateau_threshold);
-  CHECK_GE(mixture_elbo_plateau_threshold, 0.0);
-
-  GetInt(params, "mixture_elbo_window", &mixture_elbo_window);
-  CHECK_GE(mixture_elbo_window, 2);
-
-  GetInt(params, "mixture_elbo_min_iter_for_plateau", &mixture_elbo_min_iter_for_plateau);
-  CHECK_GE(mixture_elbo_min_iter_for_plateau, 0);
-
-  GetBool(params, "mixture_regrow_oldest_trees", &mixture_regrow_oldest_trees);
-
-  GetInt(params, "mixture_regrow_per_fire", &mixture_regrow_per_fire);
-  CHECK_GT(mixture_regrow_per_fire, 0);
-
-  GetInt(params, "mixture_regrow_min_remaining", &mixture_regrow_min_remaining);
-  CHECK_GE(mixture_regrow_min_remaining, 0);
-
-  GetString(params, "mixture_regrow_mode", &mixture_regrow_mode);
+  CHECK_GE(mixture_refit_every_n, 0);
 
   GetInt(params, "mixture_gate_max_depth", &mixture_gate_max_depth);
   CHECK_GT(mixture_gate_max_depth, 0);
@@ -805,7 +753,7 @@ void Config::GetMembersFromString(const std::unordered_map<std::string, std::str
   CHECK_GT(mixture_gate_num_leaves, 1);
 
   GetDouble(params, "mixture_gate_learning_rate", &mixture_gate_learning_rate);
-  CHECK_GT(mixture_gate_learning_rate, 0.0);
+  CHECK_GE(mixture_gate_learning_rate, 0.0);
 
   GetDouble(params, "mixture_gate_lambda_l2", &mixture_gate_lambda_l2);
   CHECK_GE(mixture_gate_lambda_l2, 0.0);
@@ -830,34 +778,12 @@ void Config::GetMembersFromString(const std::unordered_map<std::string, std::str
     mixture_expert_extra_trees = Common::StringToArray<int>(tmp_str, ',');
   }
 
-  GetDouble(params, "mixture_gate_entropy_lambda", &mixture_gate_entropy_lambda);
-  CHECK_GE(mixture_gate_entropy_lambda, 0.0);
-  CHECK_LE(mixture_gate_entropy_lambda, 1.0);
-
   GetBool(params, "mixture_hard_m_step", &mixture_hard_m_step);
-
-  GetDouble(params, "mixture_diversity_lambda", &mixture_diversity_lambda);
-  CHECK_GE(mixture_diversity_lambda, 0.0);
-  CHECK_LE(mixture_diversity_lambda, 1.0);
 
   GetString(params, "mixture_gate_type", &mixture_gate_type);
 
   GetDouble(params, "mixture_gate_mse_weight", &mixture_gate_mse_weight);
   CHECK_GE(mixture_gate_mse_weight, 0.0);
-
-  GetDouble(params, "mixture_expert_dropout_rate", &mixture_expert_dropout_rate);
-  CHECK_GE(mixture_expert_dropout_rate, 0.0);
-  CHECK_LT(mixture_expert_dropout_rate, 1.0);
-
-  GetString(params, "mixture_dropout_schedule", &mixture_dropout_schedule);
-
-  GetDouble(params, "mixture_dropout_rate_min", &mixture_dropout_rate_min);
-  CHECK_GE(mixture_dropout_rate_min, 0.0);
-  CHECK_LT(mixture_dropout_rate_min, 1.0);
-
-  GetDouble(params, "mixture_dropout_rate_max", &mixture_dropout_rate_max);
-  CHECK_GE(mixture_dropout_rate_max, 0.0);
-  CHECK_LT(mixture_dropout_rate_max, 1.0);
 
   GetString(params, "mixture_routing_mode", &mixture_routing_mode);
 
@@ -866,10 +792,6 @@ void Config::GetMembersFromString(const std::unordered_map<std::string, std::str
   CHECK_LE(mixture_expert_capacity_factor, 3.0);
 
   GetString(params, "mixture_expert_choice_score", &mixture_expert_choice_score);
-
-  GetDouble(params, "mixture_expert_choice_boost", &mixture_expert_choice_boost);
-  CHECK_GT(mixture_expert_choice_boost, 1.0);
-  CHECK_LE(mixture_expert_choice_boost, 100.0);
 
   GetBool(params, "mixture_expert_choice_hard", &mixture_expert_choice_hard);
 
@@ -1010,19 +932,7 @@ std::string Config::SaveMembersToString() const {
   str_buf << "[mixture_r_smoothing: " << mixture_r_smoothing << "]\n";
   str_buf << "[mixture_smoothing_lambda: " << mixture_smoothing_lambda << "]\n";
   str_buf << "[mixture_warmup_iters: " << mixture_warmup_iters << "]\n";
-  str_buf << "[mixture_refit_leaves: " << mixture_refit_leaves << "]\n";
-  str_buf << "[mixture_refit_decay_rate: " << mixture_refit_decay_rate << "]\n";
-  str_buf << "[mixture_refit_l2_reg: " << mixture_refit_l2_reg << "]\n";
-  str_buf << "[mixture_refit_trigger: " << mixture_refit_trigger << "]\n";
   str_buf << "[mixture_refit_every_n: " << mixture_refit_every_n << "]\n";
-  str_buf << "[mixture_elbo_drop_threshold: " << mixture_elbo_drop_threshold << "]\n";
-  str_buf << "[mixture_elbo_plateau_threshold: " << mixture_elbo_plateau_threshold << "]\n";
-  str_buf << "[mixture_elbo_window: " << mixture_elbo_window << "]\n";
-  str_buf << "[mixture_elbo_min_iter_for_plateau: " << mixture_elbo_min_iter_for_plateau << "]\n";
-  str_buf << "[mixture_regrow_oldest_trees: " << mixture_regrow_oldest_trees << "]\n";
-  str_buf << "[mixture_regrow_per_fire: " << mixture_regrow_per_fire << "]\n";
-  str_buf << "[mixture_regrow_min_remaining: " << mixture_regrow_min_remaining << "]\n";
-  str_buf << "[mixture_regrow_mode: " << mixture_regrow_mode << "]\n";
   str_buf << "[mixture_gate_max_depth: " << mixture_gate_max_depth << "]\n";
   str_buf << "[mixture_gate_num_leaves: " << mixture_gate_num_leaves << "]\n";
   str_buf << "[mixture_gate_learning_rate: " << mixture_gate_learning_rate << "]\n";
@@ -1032,19 +942,12 @@ std::string Config::SaveMembersToString() const {
   str_buf << "[mixture_expert_min_data_in_leaf: " << Common::Join(mixture_expert_min_data_in_leaf, ",") << "]\n";
   str_buf << "[mixture_expert_min_gain_to_split: " << Common::Join(mixture_expert_min_gain_to_split, ",") << "]\n";
   str_buf << "[mixture_expert_extra_trees: " << Common::Join(mixture_expert_extra_trees, ",") << "]\n";
-  str_buf << "[mixture_gate_entropy_lambda: " << mixture_gate_entropy_lambda << "]\n";
   str_buf << "[mixture_hard_m_step: " << mixture_hard_m_step << "]\n";
-  str_buf << "[mixture_diversity_lambda: " << mixture_diversity_lambda << "]\n";
   str_buf << "[mixture_gate_type: " << mixture_gate_type << "]\n";
   str_buf << "[mixture_gate_mse_weight: " << mixture_gate_mse_weight << "]\n";
-  str_buf << "[mixture_expert_dropout_rate: " << mixture_expert_dropout_rate << "]\n";
-  str_buf << "[mixture_dropout_schedule: " << mixture_dropout_schedule << "]\n";
-  str_buf << "[mixture_dropout_rate_min: " << mixture_dropout_rate_min << "]\n";
-  str_buf << "[mixture_dropout_rate_max: " << mixture_dropout_rate_max << "]\n";
   str_buf << "[mixture_routing_mode: " << mixture_routing_mode << "]\n";
   str_buf << "[mixture_expert_capacity_factor: " << mixture_expert_capacity_factor << "]\n";
   str_buf << "[mixture_expert_choice_score: " << mixture_expert_choice_score << "]\n";
-  str_buf << "[mixture_expert_choice_boost: " << mixture_expert_choice_boost << "]\n";
   str_buf << "[mixture_expert_choice_hard: " << mixture_expert_choice_hard << "]\n";
   str_buf << "[mixture_gate_temperature_init: " << mixture_gate_temperature_init << "]\n";
   str_buf << "[mixture_gate_temperature_final: " << mixture_gate_temperature_final << "]\n";
@@ -1206,19 +1109,7 @@ const std::unordered_map<std::string, std::vector<std::string>>& Config::paramet
     {"mixture_r_smoothing", {}},
     {"mixture_smoothing_lambda", {}},
     {"mixture_warmup_iters", {}},
-    {"mixture_refit_leaves", {}},
-    {"mixture_refit_decay_rate", {}},
-    {"mixture_refit_l2_reg", {}},
-    {"mixture_refit_trigger", {}},
     {"mixture_refit_every_n", {}},
-    {"mixture_elbo_drop_threshold", {}},
-    {"mixture_elbo_plateau_threshold", {}},
-    {"mixture_elbo_window", {}},
-    {"mixture_elbo_min_iter_for_plateau", {}},
-    {"mixture_regrow_oldest_trees", {}},
-    {"mixture_regrow_per_fire", {}},
-    {"mixture_regrow_min_remaining", {}},
-    {"mixture_regrow_mode", {}},
     {"mixture_gate_max_depth", {}},
     {"mixture_gate_num_leaves", {}},
     {"mixture_gate_learning_rate", {}},
@@ -1228,19 +1119,12 @@ const std::unordered_map<std::string, std::vector<std::string>>& Config::paramet
     {"mixture_expert_min_data_in_leaf", {}},
     {"mixture_expert_min_gain_to_split", {}},
     {"mixture_expert_extra_trees", {}},
-    {"mixture_gate_entropy_lambda", {}},
     {"mixture_hard_m_step", {}},
-    {"mixture_diversity_lambda", {}},
     {"mixture_gate_type", {}},
     {"mixture_gate_mse_weight", {}},
-    {"mixture_expert_dropout_rate", {}},
-    {"mixture_dropout_schedule", {}},
-    {"mixture_dropout_rate_min", {}},
-    {"mixture_dropout_rate_max", {}},
     {"mixture_routing_mode", {}},
     {"mixture_expert_capacity_factor", {}},
     {"mixture_expert_choice_score", {}},
-    {"mixture_expert_choice_boost", {}},
     {"mixture_expert_choice_hard", {}},
     {"mixture_gate_temperature_init", {}},
     {"mixture_gate_temperature_final", {}},
@@ -1402,19 +1286,7 @@ const std::unordered_map<std::string, std::string>& Config::ParameterTypes() {
     {"mixture_r_smoothing", "string"},
     {"mixture_smoothing_lambda", "double"},
     {"mixture_warmup_iters", "int"},
-    {"mixture_refit_leaves", "bool"},
-    {"mixture_refit_decay_rate", "double"},
-    {"mixture_refit_l2_reg", "double"},
-    {"mixture_refit_trigger", "string"},
     {"mixture_refit_every_n", "int"},
-    {"mixture_elbo_drop_threshold", "double"},
-    {"mixture_elbo_plateau_threshold", "double"},
-    {"mixture_elbo_window", "int"},
-    {"mixture_elbo_min_iter_for_plateau", "int"},
-    {"mixture_regrow_oldest_trees", "bool"},
-    {"mixture_regrow_per_fire", "int"},
-    {"mixture_regrow_min_remaining", "int"},
-    {"mixture_regrow_mode", "string"},
     {"mixture_gate_max_depth", "int"},
     {"mixture_gate_num_leaves", "int"},
     {"mixture_gate_learning_rate", "double"},
@@ -1424,19 +1296,12 @@ const std::unordered_map<std::string, std::string>& Config::ParameterTypes() {
     {"mixture_expert_min_data_in_leaf", "vector<int>"},
     {"mixture_expert_min_gain_to_split", "vector<double>"},
     {"mixture_expert_extra_trees", "vector<int>"},
-    {"mixture_gate_entropy_lambda", "double"},
     {"mixture_hard_m_step", "bool"},
-    {"mixture_diversity_lambda", "double"},
     {"mixture_gate_type", "string"},
     {"mixture_gate_mse_weight", "double"},
-    {"mixture_expert_dropout_rate", "double"},
-    {"mixture_dropout_schedule", "string"},
-    {"mixture_dropout_rate_min", "double"},
-    {"mixture_dropout_rate_max", "double"},
     {"mixture_routing_mode", "string"},
     {"mixture_expert_capacity_factor", "double"},
     {"mixture_expert_choice_score", "string"},
-    {"mixture_expert_choice_boost", "double"},
     {"mixture_expert_choice_hard", "bool"},
     {"mixture_gate_temperature_init", "double"},
     {"mixture_gate_temperature_final", "double"},

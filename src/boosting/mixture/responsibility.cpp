@@ -13,7 +13,6 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
-#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,6 +46,7 @@ void MixtureGBDT::EStep() {
   // Use mixture_load_balance_alpha > 0 to enable auxiliary load balancing loss.
   // Alternatively, use Expert Choice routing (mixture_routing_mode="expert_choice").
   const label_t* labels = train_data_->metadata().label();
+  const auto* weights = train_data_->metadata().weights();
   const double alpha = config_->mixture_e_step_alpha;
   const double lb_alpha = config_->mixture_load_balance_alpha;
   const bool estimate_var = config_->mixture_estimate_variance;
@@ -119,7 +119,7 @@ void MixtureGBDT::EStep() {
       for (int k = 0; k < num_experts_; ++k) {
         double score = 0.0;
 
-        if (mode_kind == 1) {
+        if (mode_kind == 1 || (weights && weights[i] == 0)) {
         // Prior π_k(x) = bias-free softmax of gate logits. The load-balance
         // bias is a routing nudge (DeepSeek), not a probabilistic prior;
         // mixing it into the responsibility softmax forces the gate to
@@ -161,6 +161,7 @@ void MixtureGBDT::UpdateExpertVariances() {
   if (!config_->mixture_estimate_variance) return;
 
   const label_t* labels = train_data_->metadata().label();
+  const auto* weights = train_data_->metadata().weights();
   // Standard MoE M-step for the noise scale (per Jordan-Jacobs):
   //   σ_k² = Σ_i r_ik (y_i - f_k(x_i))² / Σ_i r_ik
   //   b_k  = Σ_i r_ik |y_i - f_k(x_i)| / Σ_i r_ik       (Laplace)
@@ -208,8 +209,9 @@ void MixtureGBDT::UpdateExpertVariances() {
         } else {
           residual_term = diff * diff;
         }
-        num_acc_t[k] += r * residual_term;
-        den_acc_t[k] += r;
+        const double mass = weights ? weights[i] * r : r;
+        num_acc_t[k] += mass * residual_term;
+        den_acc_t[k] += mass;
       }
     }
   }
@@ -246,6 +248,7 @@ double MixtureGBDT::ComputeMarginalLogLikelihood() const {
     return -std::numeric_limits<double>::infinity();
   }
   const label_t* labels = train_data_->metadata().label();
+  const auto* weights = train_data_->metadata().weights();
   const bool estimate_var = config_->mixture_estimate_variance;
 
   std::vector<double> log_norm(num_experts_, 0.0);
@@ -309,14 +312,16 @@ double MixtureGBDT::ComputeMarginalLogLikelihood() const {
       for (int k = 0; k < num_experts_; ++k) {
         sum_exp += std::exp(terms[k] - max_term);
       }
-      total += max_term + std::log(sum_exp + kMixtureEpsilon);
+      total += (weights ? weights[i] : 1.0) * (max_term + std::log(sum_exp + kMixtureEpsilon));
     }
   }
   return total;
 }
 
 void MixtureGBDT::UpdateExpertLoad() {
-  // Compute current load per expert (mean responsibility)
+  const auto* weights = train_data_->metadata().weights();
+  const double mass = weights ? std::accumulate(weights, weights + num_data_, 0.0) : num_data_;
+  if (mass <= 0) Log::Fatal("Mixture training requires positive total row weight");
   const int num_threads = OMP_NUM_THREADS();
   const size_t scratch_size = static_cast<size_t>(num_threads) * num_experts_;
   if (expert_load_thread_scratch_.size() != scratch_size) {
@@ -332,7 +337,7 @@ void MixtureGBDT::UpdateExpertLoad() {
     #pragma omp for schedule(static)
     for (data_size_t i = 0; i < num_data_; ++i) {
       for (int k = 0; k < num_experts_; ++k) {
-        local[k] += responsibilities_[i * num_experts_ + k];
+        local[k] += (weights ? weights[i] : 1.0) * responsibilities_[i * num_experts_ + k];
       }
     }
   }
@@ -342,7 +347,7 @@ void MixtureGBDT::UpdateExpertLoad() {
     for (int t = 0; t < num_threads; ++t) {
       total += expert_load_thread_scratch_[static_cast<size_t>(t) * num_experts_ + k];
     }
-    expert_load_[k] = total / num_data_;  // Normalize to [0, 1], sums to 1
+    expert_load_[k] = total / mass;  // Normalize to [0, 1], sums to 1
   }
 
   // Log for debugging
@@ -368,6 +373,7 @@ void MixtureGBDT::EStepExpertChoice() {
 
 void MixtureGBDT::ComputeAffinityScores() {
   const label_t* labels = train_data_->metadata().label();
+  const auto* weights = train_data_->metadata().weights();
   const double alpha = config_->mixture_e_step_alpha;
   const std::string& score_type = config_->mixture_expert_choice_score;
   const bool estimate_var = config_->mixture_estimate_variance;
@@ -410,7 +416,7 @@ void MixtureGBDT::ComputeAffinityScores() {
         score += std::log(gate_prob + kMixtureEpsilon);
       }
 
-      if (score_type == "loss" || score_type == "combined") {
+      if ((!weights || weights[i] > 0) && (score_type == "loss" || score_type == "combined")) {
         double expert_p = expert_pred_sm_[i * num_experts_ + k];
         double loss = ComputePointwiseLoss(labels[i], expert_p);
         if (estimate_var) {
@@ -432,118 +438,42 @@ void MixtureGBDT::SelectTopSamplesPerExpert() {
   std::fill(expert_selection_mask_.begin(),
             expert_selection_mask_.end(), 0);
 
-  // Compute score statistics to set appropriate noise scale
-  double score_std = 0.0;
-  {
-    double sum = 0.0, sum_sq = 0.0;
-    size_t count = static_cast<size_t>(num_data_) * num_experts_;
-    for (size_t i = 0; i < count; ++i) {
-      sum += affinity_scores_[i];
-      sum_sq += affinity_scores_[i] * affinity_scores_[i];
-    }
-    double mean = sum / count;
-    double variance = sum_sq / count - mean * mean;
-    score_std = std::sqrt(std::max(variance, 1e-10));
-  }
-
-  // Adaptive noise scale based on score variance
-  // Early iterations: higher noise (when scores are similar)
-  // Later iterations: lower noise (when scores are more distinct)
-  const int warmup_iters = config_->mixture_warmup_iters;
-  double noise_scale;
-  if (iter_ < warmup_iters) {
-    // During warmup: noise proportional to score std, with minimum
-    // This ensures differentiation even when scores are nearly identical
-    noise_scale = std::max(score_std * 0.5, 0.1);
-  } else {
-    // After warmup: small noise for tie-breaking only
-    noise_scale = score_std * 0.01 + 1e-6;
-  }
-
-  // Member scratch, fully overwritten per expert — the old per-expert local
-  // was K allocations of N x 16 bytes every expert-choice iteration.
-  std::vector<std::pair<double, data_size_t>>& scores_idx =
-      expert_choice_rank_scratch_;
-  if (static_cast<data_size_t>(scores_idx.size()) != num_data_) {
-    scores_idx.resize(num_data_);
-  }
-
+  const auto* weights = train_data_->metadata().weights();
+  auto& ranked = expert_choice_rank_scratch_;
+  ranked.reserve(num_data_);
   for (int k = 0; k < num_experts_; ++k) {
-    // Use expert-specific seed for noise (different each iteration and expert)
-    std::mt19937 rng(config_->seed + k * 10000 + iter_ * 100);
-    std::normal_distribution<double> noise_dist(0.0, noise_scale);
-
+    ranked.clear();
     for (data_size_t i = 0; i < num_data_; ++i) {
-      double score = affinity_scores_[i * num_experts_ + k];
-      // Add noise to break ties and force differentiation
-      score += noise_dist(rng);
-      scores_idx[i] = {score, i};
+      if (weights && weights[i] == 0) continue;
+      ranked.emplace_back(affinity_scores_[static_cast<size_t>(i) * num_experts_ + k], i);
     }
-
-    // Partial sort for top-C (O(N) average)
-    int C = std::min(expert_capacity_, static_cast<int>(num_data_));
-    std::nth_element(
-        scores_idx.begin(),
-        scores_idx.begin() + C,
-        scores_idx.end(),
-        [](const auto& a, const auto& b) { return a.first > b.first; });
-
-    // Mark selected samples
-    for (int c = 0; c < C; ++c) {
-      data_size_t idx = scores_idx[c].second;
-      expert_selection_mask_[idx * num_experts_ + k] = 1;
+    const size_t count = std::min<size_t>(expert_capacity_, ranked.size());
+    if (count < ranked.size()) {
+      std::nth_element(ranked.begin(), ranked.begin() + count, ranked.end(),
+                       [](const auto& a, const auto& b) { return a > b; });
+    }
+    for (size_t j = 0; j < count; ++j) {
+      expert_selection_mask_[static_cast<size_t>(ranked[j].second) * num_experts_ + k] = 1;
     }
   }
 }
 
 void MixtureGBDT::ConvertSelectionToResponsibilities() {
-  const double boost = config_->mixture_expert_choice_boost;
-  const bool hard_routing = config_->mixture_expert_choice_hard;
-  const double min_r = hard_routing ? 0.0 : (1.0 / (num_experts_ * boost));
-
+  // Soft selection multiplies the odds of selected experts by K. Apply the
+  // bonus in log space so a change of label units cannot shift the odds.
+  const bool hard = config_->mixture_expert_choice_hard;
+  const double bonus = std::log(static_cast<double>(num_experts_));
   #pragma omp parallel for num_threads(OMP_NUM_THREADS()) schedule(static)
   for (data_size_t i = 0; i < num_data_; ++i) {
-    double sum = 0.0;
-    int num_selected = 0;
-
-    // Assign based on selection
+    const auto off = static_cast<size_t>(i) * num_experts_;
+    auto* scores = affinity_scores_.data() + off;
+    const auto* selected = expert_selection_mask_.data() + off;
+    const bool covered = std::any_of(selected, selected + num_experts_, [](int v) { return v != 0; });
     for (int k = 0; k < num_experts_; ++k) {
-      size_t idx = i * num_experts_ + k;
-      if (expert_selection_mask_[idx] == 1) {
-        // Selected: high responsibility
-        if (hard_routing) {
-          // Hard routing: use affinity score directly (will be normalized)
-          responsibilities_[idx] = std::exp(affinity_scores_[idx]);
-        } else {
-          // Soft routing: boost selected samples
-          responsibilities_[idx] = std::exp(affinity_scores_[idx]) * boost;
-        }
-        num_selected++;
-      } else {
-        // Not selected: zero (hard) or minimum (soft)
-        responsibilities_[idx] = min_r;
-      }
-      sum += responsibilities_[idx];
+      if (hard && covered && !selected[k]) scores[k] = -std::numeric_limits<double>::infinity();
+      if (!hard && selected[k]) scores[k] += bonus;
     }
-
-    // Handle edge case: sample not selected by any expert (hard routing)
-    if (hard_routing && num_selected == 0) {
-      // Uniform distribution as fallback
-      for (int k = 0; k < num_experts_; ++k) {
-        responsibilities_[i * num_experts_ + k] = 1.0 / num_experts_;
-      }
-    } else {
-      // Normalize (sum = 1). Epsilon floor is defensive: in practice sum > 0
-      // because soft routing guarantees min_r > 0 for non-selected experts and
-      // hard routing's num_selected == 0 path is handled above. Underflow is
-      // only possible if every selected expert has affinity ≪ -700 (exp → 0)
-      // — vanishingly unlikely given gate logits are bounded — but the cost
-      // of floor()ing is zero and it forecloses one NaN-propagation route.
-      const double inv_sum = 1.0 / std::max(sum, kMixtureEpsilon);
-      for (int k = 0; k < num_experts_; ++k) {
-        responsibilities_[i * num_experts_ + k] *= inv_sum;
-      }
-    }
+    Softmax(scores, num_experts_, responsibilities_.data() + off);
   }
 }
 
@@ -565,49 +495,9 @@ void MixtureGBDT::SmoothResponsibilities() {
                                  lambda * responsibilities_[prev_idx];
         sum += responsibilities_[idx];
       }
-      // Renormalize. Mathematically sum ≡ 1 here (convex combination of two
-      // already-normalized rows), so the epsilon floor is purely defensive
-      // against floating-point pathologies — but it matches the momentum
-      // branch below, which has carried the same guard for a while.
       const double inv_sum = 1.0 / std::max(sum, kMixtureEpsilon);
       for (int k = 0; k < num_experts_; ++k) {
         responsibilities_[i * num_experts_ + k] *= inv_sum;
-      }
-    }
-  } else if (config_->mixture_r_smoothing == "momentum") {
-    // Momentum smoothing: EMA with trend (direction of change)
-    // extrapolated[i] = r[i-1] + lambda * (r[i-1] - r[i-2])
-    // r_smooth[i] = (1-lambda)*r[i] + lambda*extrapolated[i]
-    // This captures "inertia" - if regime is trending in a direction, continue that trend
-
-    for (data_size_t i = 1; i < num_data_; ++i) {
-      double sum = 0.0;
-      for (int k = 0; k < num_experts_; ++k) {
-        size_t idx = i * num_experts_ + k;
-        size_t prev_idx = (i - 1) * num_experts_ + k;
-
-        double extrapolated;
-        if (i >= 2) {
-          // Use trend from previous samples
-          size_t prev2_idx = (i - 2) * num_experts_ + k;
-          double trend = responsibilities_[prev_idx] - responsibilities_[prev2_idx];
-          extrapolated = responsibilities_[prev_idx] + lambda * trend;
-        } else {
-          // Not enough history, just use previous value
-          extrapolated = responsibilities_[prev_idx];
-        }
-
-        // Blend current with extrapolated
-        responsibilities_[idx] = (1.0 - lambda) * responsibilities_[idx] +
-                                 lambda * extrapolated;
-        // Clip to valid range
-        if (responsibilities_[idx] < 0.0) responsibilities_[idx] = 0.0;
-        if (responsibilities_[idx] > 1.0) responsibilities_[idx] = 1.0;
-        sum += responsibilities_[idx];
-      }
-      // Renormalize
-      for (int k = 0; k < num_experts_; ++k) {
-        responsibilities_[i * num_experts_ + k] /= (sum + kMixtureEpsilon);
       }
     }
   }
