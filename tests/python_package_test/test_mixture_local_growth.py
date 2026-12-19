@@ -1,8 +1,21 @@
 """Regression tests for the experimental additive corrections."""
 
+import json
+import subprocess
+import sys
+
 import numpy as np
 import pytest
-from lightgbm_moe.local_growth import Expert, Linear, LocalModel, fit, stable_gain
+from lightgbm_moe import local_growth
+from lightgbm_moe.local_growth import (
+    Expert,
+    GatedLinear,
+    Linear,
+    LocalModel,
+    fit,
+    fit_adaptive,
+    stable_gain,
+)
 
 
 def dataset(kind):
@@ -134,3 +147,154 @@ def test_checkpoint_can_undo_ordinary_trees_after_expert(tmp_path):
     only_shared = restored.checkpoint(test, restored.contributions(test)[:, 0])
     assert len(only_shared.blocks) == 0
     assert not only_shared.prune(test, target).experts
+
+
+def test_adaptive_gate_and_fresh_process_inference(tmp_path):
+    rng = np.random.default_rng(19)
+    x = rng.normal(size=(6000, 8))
+    active = np.maximum(x[:, 0], x[:, 1]) > 1.8
+    y = 3 * x[:, 2] + x[:, 3] + rng.normal(size=len(x)) * 0.5
+    y += 3 * active * x[:, 2:].sum(axis=1)
+    model = fit_adaptive(
+        x[:4000],
+        y[:4000],
+        validation=(x[4000:4500], y[4000:4500]),
+        calibration=(x[4500:5000], y[4500:5000]),
+        stages=4,
+    )
+    assert model.selection["reason"] == "accepted"
+    assert model.selection["retained_experts"] == len(model.experts)
+    gate = next(e for e in model.experts if isinstance(e, GatedLinear))
+    test = x[5000:]
+    w = gate.weight(test)
+    assert np.all((0 <= w) & (w <= 1))
+    # Check both arms separately. A single threshold cannot identify both.
+    for j in (0, 1):
+        assert w[(test[:, j] > 1.8) & (test[:, 1 - j] <= 1.8)].mean() > 0.6
+    assert w[~active[5000:]].mean() < 0.2
+    path = tmp_path / "adaptive.json"
+    model.save_model(path)
+    assert LocalModel.load_model(path).selection == model.selection
+    np.save(tmp_path / "features.npy", test)
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import sys
+from pathlib import Path
+import numpy as np
+from lightgbm_moe.local_growth import LocalModel
+folder = Path(sys.argv[1])
+model = LocalModel.load_model(folder / 'adaptive.json')
+np.save(folder / 'result.npy', model.contributions(np.load(folder / 'features.npy')))
+""",
+            str(tmp_path),
+        ],
+        check=True,
+    )
+    values = np.load(tmp_path / "result.npy")
+    np.testing.assert_allclose(values, model.contributions(test), atol=1e-10)
+    np.testing.assert_allclose(values.sum(axis=1), model.predict(test), atol=1e-10)
+    # Removing this correction should leave all shared updates intact.
+    target = model.predict(test) - gate.predict(test)
+    reduced = model.prune(test, target, tolerance=0)
+    assert not any(isinstance(e, GatedLinear) for e in reduced.experts)
+    np.testing.assert_allclose(reduced.predict(test), target, atol=1e-10)
+
+
+def test_adaptive_rejects_expert_when_calibration_prefers_global():
+    x, y = dataset("local")
+    valid = x[4000:4500], y[4000:4500]
+    check = x[4500:5000]
+    shared = fit(x[:4000], y[:4000], *valid, stages=4, local=False)
+    model = fit_adaptive(
+        x[:4000],
+        y[:4000],
+        validation=valid,
+        calibration=(check, shared.predict(check)),
+        stages=4,
+    )
+    assert model.selection["grown_experts"] > 0
+    assert model.selection["reason"] != "accepted"
+    assert model.selection["candidate_path"] != [s["choice"] for s in model.history]
+    assert not model.experts
+    np.testing.assert_allclose(model.predict(x[5000:]), shared.predict(x[5000:]))
+
+
+def test_adaptive_disjoint_splits_and_constant_data(tmp_path):
+    x = np.ones((100, 3), dtype=int)
+    y = np.full(100, 7)
+    valid = x[60:80], y[60:80]
+    with pytest.raises(ValueError, match="disjoint"):
+        fit_adaptive(x[:60], y[:60], validation=valid, calibration=(x[75:], y[75:]))
+    with pytest.raises(ValueError, match="calibration"):
+        fit_adaptive(
+            x[:60], y[:60], validation=valid, calibration=(x[80:], y[80:, None])
+        )
+    m = fit_adaptive(x[:60], y[:60], validation=valid, calibration=(x[80:], y[80:]))
+    assert m.selection["reason"] == "no_expert"
+    assert not m.experts
+    np.testing.assert_allclose(m.predict(x), 7)
+    path = tmp_path / "legacy.json"
+    m.save_model(path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload.pop("selection")
+    payload["version"] = 1
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    restored = LocalModel.load_model(path)
+    assert restored.selection is None
+    np.testing.assert_allclose(restored.predict(x), 7)
+
+
+def test_frozen_control_refits_effects_without_rediscovering_gates(monkeypatch):
+    x, y = dataset("local")
+    proposals = local_growth._proposals
+    calls = []
+
+    def record(*args):
+        calls.append(list(proposals(*args)))
+        return calls[-1]
+
+    monkeypatch.setattr(local_growth, "_proposals", record)
+    args = x[:4000], y[:4000], x[4000:5000], y[4000:5000]
+    fixed = fit(*args, stages=4, learned_gate=True, freeze_gates=True)
+    assert len(calls) == 1 and len(fixed.history) > 1
+    assert fixed.experts
+    for expert in fixed.experts:
+        assert any(
+            np.array_equal(expert.weight(x[5000:]), seed.weight(x[5000:]))
+            for seed in calls[0]
+        )
+    assert all(s["candidates"] == len(calls[0]) for s in fixed.history)
+    calls.clear()
+    adaptive = fit(*args, stages=4, learned_gate=True)
+    assert len(calls) == len(adaptive.history) > 1
+    assert adaptive.history[0] == fixed.history[0]
+
+
+def test_second_region_is_discovered_after_the_first_correction():
+    rng = np.random.default_rng(9616)
+    x = rng.normal(size=(6000, 10))
+    strong = x[:, :2].max(axis=1) > 1.8
+    weak = x[:, 2:4].max(axis=1) > 1.8
+    y = 3 * x[:, 4] + x[:, 5] + 0.5 * rng.normal(size=len(x))
+    y += 6 * strong * x[:, 4:].sum(axis=1)
+    y += 3 * weak * (x[:, 4:] @ np.tile([1, -1], 3))
+    model = fit_adaptive(
+        x[:4000],
+        y[:4000],
+        validation=(x[4000:4500], y[4000:4500]),
+        calibration=(x[4500:5000], y[4500:5000]),
+    )
+    residual = y[:4000] - model.initial.predict(x[:4000], num_threads=1)
+    initial = local_growth._proposals(
+        x[:4000], residual, regional=True, learned_gate=True, product=True
+    )
+
+    def overlap(gate, mask):
+        selected = gate.weight(x[5000:]) > 0.5
+        return (selected & mask[5000:]).sum() / (selected | mask[5000:]).sum()
+
+    assert max(overlap(e, weak) for e in initial) < 0.2
+    assert overlap(model.experts[0], strong) > 0.5
+    assert max(overlap(e, weak) for e in model.experts[1:]) > 0.5

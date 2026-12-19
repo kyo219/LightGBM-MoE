@@ -1,7 +1,7 @@
 """Experimental additive local experts. No mixture booster or native patch required."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +9,7 @@ import numpy as np
 from .basic import Booster, Dataset
 from .engine import train
 
-__all__ = ["LocalModel", "fit"]
+__all__ = ["LocalModel", "fit", "fit_adaptive"]
 
 
 def trees(x, y, n, leaves=8, rate=0.15, *, weight=None, average=False):
@@ -55,13 +55,14 @@ def directions(x, r):
             left, s, right = np.linalg.svd(sums / np.sqrt(cnt + 8), full_matrices=False)
             if s[0] <= 1e-10:
                 continue
-            for effect, z in ((j, left[:, 0][u]), (k, right[0][v])):
-                if z.std() > 1e-8:
-                    candidates.append((s[0], effect, (z - z.mean()) / z.std()))
+            # Keep bin scores, not two full training vectors per pair.
+            candidates.extend([(s[0], j, left[:, 0].copy()), (s[0], k, right[0].copy())])
     ranked = []
-    for _, j, z in sorted(candidates, key=lambda item: -item[0]):
+    for _, j, scores in sorted(candidates, key=lambda item: -item[0]):
         if all(j != other for other, _ in ranked):
-            ranked.append((j, z))
+            z = scores[codes[j]]
+            if z.std() > 1e-8:
+                ranked.append((j, (z - z.mean()) / z.std()))
         if len(ranked) == 2:
             break
     return ranked
@@ -125,7 +126,26 @@ class Linear:
         return (x[:, self.axis] > self.cut) == self.right
 
     def predict(self, x):
-        return self.weight(x) * (((x - self.center) / self.scale) @ self.coef[:-1] + self.coef[-1])
+        return self.weight(x) * self.effect(x)
+
+    def effect(self, x):
+        return ((x - self.center) / self.scale) @ self.coef[:-1] + self.coef[-1]
+
+
+@dataclass
+class GatedLinear(Linear):
+    """The threshold identifies the seed. Only the learned gate routes predictions."""
+
+    gate: Booster
+
+    def weight(self, x):
+        return np.clip(pred(self.gate, x), 0.0, 1.0)
+
+
+def _ridge(design, target):
+    penalty = np.eye(design.shape[1]) * 5
+    penalty[-1, -1] = 0.0
+    return np.linalg.solve(design.T @ design + penalty, design.T @ target)
 
 
 def linear(x, r, axis=-1, cut=0.0, right=True):
@@ -135,9 +155,7 @@ def linear(x, r, axis=-1, cut=0.0, right=True):
     scale = sub.std(axis=0)
     scale[scale < 1e-9] = 1
     design = np.column_stack([(sub - center) / scale, np.ones(len(sub))])
-    penalty = np.eye(design.shape[1]) * 5
-    penalty[-1, -1] = 0.0
-    beta = np.linalg.solve(design.T @ design + penalty, design.T @ r[mask])
+    beta = _ridge(design, r[mask])
     return Linear(axis, cut, right, center, scale, beta)
 
 
@@ -172,6 +190,58 @@ def regions(x, r):
             yield linear(x, r, j, cut, side)
 
 
+def _learn_gates(x, r, seeds):
+    """Alternate a gate and a ridge update once, using only training residuals."""
+    # For each axis, start with the side where a linear effect helps most per row.
+    best = {}
+    for seed in seeds:
+        mask = seed.weight(x)
+        effect = seed.effect(x)
+        gain = np.mean((effect * (2 * r - effect))[mask])
+        if gain > 0 and (seed.axis not in best or gain > best[seed.axis][0]):
+            best[seed.axis] = gain, seed, effect
+    for _, seed, effect in best.values():
+        rms = np.sqrt(np.mean(effect**2))
+        if rms < 1e-12:
+            continue
+        # Fit r ~ gate(x) * effect(x), then refit the effect at fixed gate.
+        gate = coefficient(x, r / rms, effect / rms, 24, 5)
+        p = np.clip(pred(gate, x), 0.0, 1.0)
+        if np.count_nonzero(p > 0.5) < max(32, 3 * x.shape[1]):
+            continue
+        center = np.average(x, axis=0, weights=p**2)
+        scale = np.sqrt(np.average((x - center) ** 2, axis=0, weights=p**2))
+        scale[scale < 1e-9] = 1
+        beta = _gated_ridge(x, r, p, center, scale)
+        yield GatedLinear(seed.axis, seed.cut, seed.right, center, scale, beta, gate)
+
+
+def _gated_ridge(x, r, weights, center, scale):
+    design = np.column_stack([(x - center) / scale, np.ones(len(x))])
+    return _ridge(weights[:, None] * design, r)
+
+
+def _refit_effect(seed, x, r):
+    """Refit only the correction for an initial gate, for the frozen control."""
+    if isinstance(seed, Expert):
+        effect = coefficient(x[:, [seed.axis]], r, seed.weight(x), 12, 6)
+        return replace(seed, correction=effect)
+    if isinstance(seed, GatedLinear):
+        beta = _gated_ridge(x, r, seed.weight(x), seed.center, seed.scale)
+        return replace(seed, coef=beta)
+    return linear(x, r, seed.axis, seed.cut, seed.right)
+
+
+def _proposals(x, r, regional, learned_gate, product):
+    if regional:
+        seeds = list(regions(x, r))
+        yield from seeds
+        if learned_gate:
+            yield from _learn_gates(x, r, seeds)
+    if product:
+        yield from discover(x, r)
+
+
 def correction(block, x):
     return pred(block, x) if isinstance(block, Booster) else block.predict(x)
 
@@ -183,6 +253,7 @@ class LocalModel:
     initial: Booster
     blocks: list
     history: list
+    selection: dict | None = None
 
     def predict(self, x):
         """Sum the shared trees and all accepted corrections."""
@@ -198,7 +269,7 @@ class LocalModel:
         return np.column_stack([pred(self.initial, x), *[correction(b, x) for b in self.blocks]])
 
     def _features(self, x):
-        x = np.asarray(x)
+        x = np.asarray(x, dtype=np.float64)
         if x.ndim != 2 or x.shape[1] != self.initial.num_feature() or not np.isfinite(x).all():
             raise ValueError("Expected finite features in training column order")
         return x
@@ -245,7 +316,7 @@ class LocalModel:
         """
         x, y, history, stages = self._calibration(x, y, tolerance)
         contributions = self.contributions(x)
-        remaining = {i for i, step in enumerate(stages) if step["choice"] in ("product", "local_linear")}
+        remaining = {i for i, b in enumerate(self.blocks) if _is_local(b)}
         keep = np.ones(len(self.blocks), dtype=bool)
 
         def losses(err):
@@ -279,7 +350,7 @@ class LocalModel:
             elif isinstance(b, Linear):
                 records.append(
                     {
-                        "type": "linear",
+                        "type": "gated_linear" if isinstance(b, GatedLinear) else "linear",
                         "axis": b.axis,
                         "cut": float(b.cut),
                         "right": b.right,
@@ -288,6 +359,8 @@ class LocalModel:
                         "coef": b.coef.tolist(),
                     }
                 )
+                if isinstance(b, GatedLinear):
+                    records[-1]["gate"] = b.gate.model_to_string()
             else:
                 records.append(
                     {
@@ -299,14 +372,20 @@ class LocalModel:
                         "correction": b.correction.model_to_string(),
                     }
                 )
-        payload = {"version": 1, "initial": self.initial.model_to_string(), "blocks": records, "history": self.history}
+        payload = {
+            "version": 2,
+            "initial": self.initial.model_to_string(),
+            "blocks": records,
+            "history": self.history,
+            "selection": self.selection,
+        }
         Path(filename).write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
 
     @classmethod
     def load_model(cls, filename):
         """Restore a local growth model saved by this implementation."""
         obj = json.loads(Path(filename).read_text(encoding="utf-8"))
-        if obj.get("version") != 1:
+        if obj.get("version") not in (1, 2):
             raise ValueError("Unsupported local growth model version")
         initial = Booster(model_str=obj["initial"])
         blocks = []
@@ -314,22 +393,30 @@ class LocalModel:
             kind = item.pop("type")
             if kind == "trees":
                 blocks.append(Booster(model_str=item["model"]))
-            elif kind == "linear":
+            elif kind in ("linear", "gated_linear"):
                 for key in ("center", "scale", "coef"):
                     item[key] = np.asarray(item[key], dtype=float)
-                blocks.append(Linear(**item))
+                if kind == "gated_linear":
+                    item["gate"] = Booster(model_str=item["gate"])
+                    blocks.append(GatedLinear(**item))
+                else:
+                    blocks.append(Linear(**item))
             elif kind == "product":
                 for key in ("gate", "correction"):
                     item[key] = Booster(model_str=item[key])
                 blocks.append(Expert(**item))
             else:
                 raise ValueError("Unknown correction type")
-        return cls(initial, blocks, obj["history"])
+        return cls(initial, blocks, obj["history"], obj.get("selection"))
 
     @property
     def experts(self):
         """Return only the local corrections in training order."""
-        return [block for block in self.blocks if not isinstance(block, Booster) and block.axis >= 0]
+        return [block for block in self.blocks if _is_local(block)]
+
+
+def _is_local(block):
+    return not isinstance(block, Booster) and block.axis >= 0
 
 
 def stable_gain(reference, candidate, weights):
@@ -354,6 +441,8 @@ def fit(
     product=True,
     regional=True,
     stable=True,
+    learned_gate=False,
+    freeze_gates=False,
 ):
     """Grow a regression ensemble from 16 shared trees and zero local experts.
 
@@ -361,7 +450,10 @@ def fit(
     target vectors. Reserve separate rows for testing. Each stage compares
     ordinary trees, an optional global linear correction and local experts.
     Set local=False for the matched global-only control. regional and product
-    enable the two expert families. stable=True screens for concentrated gains.
+    enable the two expert families. learned_gate adds gated ridge candidates
+    from the regional seeds. stable=True screens for concentrated gains.
+    freeze_gates=True reuses all first-stage gates and refits their effects
+    at each stage as an experimental control for repeated discovery.
     The validation rows choose the architecture and are not used for refitting.
     """
     if not isinstance(stages, int) or isinstance(stages, bool) or stages < 0:
@@ -383,8 +475,9 @@ def fit(
     model = LocalModel(initial, [], [])
     r = y - pred(initial, x)
     err = labels - pred(initial, valid)
+    frozen = None
     for stage in range(stages):
-        # A general block costs 24*8 leaves. An expert costs 24*5 + 12*6.
+        # A general block costs 24*8 leaves. A product costs 24*5 + 12*6.
         general = trees(x, r, 24)
         general_error = err - pred(general, valid)
         before = np.mean(err**2)
@@ -400,13 +493,16 @@ def fit(
             if mse < best:
                 choice, chosen, newerr, best = "global_linear", line, error, mse
         guard = err if choice == "stop" else newerr
-        threshold = 0.99 * best
+        shared = best
+        threshold = 0.99 * shared
         proposals = []
         if local:
-            if regional:
-                proposals.extend(regions(x, r))
-            if product:
-                proposals.extend(discover(x, r))
+            if frozen is None:
+                proposals = list(_proposals(x, r, regional, learned_gate, product))
+                if freeze_gates:
+                    frozen = proposals
+            else:
+                proposals = [_refit_effect(seed, x, r) for seed in frozen]
         for expert in proposals:
             residual = err - expert.predict(valid)
             loss = np.mean(residual**2)
@@ -419,7 +515,7 @@ def fit(
                 continue
             if stable and not stable_gain(guard, residual, expert.weight(valid)):
                 continue
-            choice = "local_linear" if isinstance(expert, Linear) else "product"
+            choice = {Linear: "local_linear", GatedLinear: "gated_linear", Expert: "product"}[type(expert)]
             chosen, newerr, best = expert, residual, loss
         model.history.append(
             {
@@ -427,9 +523,10 @@ def fit(
                 "choice": choice,
                 "before": np.sqrt(before),
                 "ordinary": np.sqrt(ordinary),
+                "best_shared": np.sqrt(shared),
                 "after": np.sqrt(best),
                 "candidates": len(proposals),
-                "axis": chosen.axis if choice in ("local_linear", "product") else None,
+                "axis": chosen.axis if _is_local(chosen) else None,
             }
         )
         if choice == "stop":
@@ -438,3 +535,59 @@ def fit(
         r = r - correction(chosen, x)
         err = newerr
     return model
+
+
+def fit_adaptive(x, y, *, validation, calibration, stages=10, learned_gate=True, freeze_gates=False):
+    """Fit and select an additive regressor on three disjoint sets of rows.
+
+    Supply (features, targets) pairs for validation (growth) and calibration
+    (prefix length and comparison with a global-only fit). Keep a fourth
+    set for testing. Rows must be in time order for temporal applications.
+    Only overlapping array views can be detected here. Splitting by row,
+    group or time without leakage remains the caller's responsibility.
+
+    The returned LocalModel records the calibration decision in selection.
+    Its history describes the returned path, including any truncated stages.
+    Set learned_gate=False to disable multivariate gates on linear corrections.
+    Use freeze_gates=True for the fixed-initial-gates comparison only.
+    """
+    valid, labels = validation
+    check, target = calibration
+    for train_rows, valid_rows, check_rows in ((x, valid, check), (y, labels, target)):
+        if (
+            np.shares_memory(train_rows, valid_rows)
+            or np.shares_memory(train_rows, check_rows)
+            or np.shares_memory(valid_rows, check_rows)
+        ):
+            raise ValueError("Training, validation and calibration rows must be disjoint")
+    target = np.asarray(target, dtype=np.float64)
+    candidate = fit(x, y, valid, labels, stages=stages, learned_gate=learned_gate, freeze_gates=freeze_gates)
+    local = candidate.checkpoint(check, target)
+    if not candidate.experts:
+        # Until the first expert wins, both runs follow exactly the same path.
+        base = local
+    else:
+        base = fit(x, y, valid, labels, stages=stages, local=False).checkpoint(check, target)
+    reference = (base.predict(check) - target) ** 2
+    trial = (local.predict(check) - target) ** 2
+    if not local.experts:
+        reason = "no_expert"
+    elif trial.mean() >= 0.99 * reference.mean():
+        reason = "insufficient_gain"
+    elif any(
+        a.mean() > 1.01 * b.mean() for a, b in zip(np.array_split(trial, 2), np.array_split(reference, 2), strict=True)
+    ):
+        reason = "unstable_gain"
+    else:
+        reason = "accepted"
+    selected = local if reason == "accepted" else base
+    selected.selection = {
+        "reason": reason,
+        "global_rmse": float(np.sqrt(reference.mean())),
+        "candidate_rmse": float(np.sqrt(trial.mean())),
+        "candidate_path": [s["choice"] for s in candidate.history],
+        "grown_experts": len(candidate.experts),
+        "checkpoint_experts": len(local.experts),
+        "retained_experts": len(selected.experts),
+    }
+    return selected

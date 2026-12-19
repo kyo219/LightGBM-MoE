@@ -8,7 +8,7 @@ on:
       - 'docs/**'
       - 'bench_results/**'
   pull_request:
-    branches: [master]
+    branches: [master, 'release/**']
     paths-ignore:
       - '**.md'
       - 'docs/**'
