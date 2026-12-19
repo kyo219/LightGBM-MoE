@@ -26,6 +26,6 @@ def tune_moe(x_train, y_train, x_valid, y_valid):
     return study
 ```
 
-These initializers need at least two eligible numeric features. For wide data or few eligible features use `kmeans_features` or `gmm_features`. Keep `mixture_gate_mse_weight=0` when using refit, Markov smoothing or a non-L2 objective.
+These initializers need at least two eligible numeric features. For wide data, try `auto` to screen slope candidates. With fewer than two eligible features, compare `kmeans_features` and `gmm_features`. Keep `mixture_gate_mse_weight=0` when using refit, Markov smoothing or a non-L2 objective.
 
 [comparative_study.py](../../examples/comparative_study.py) also tunes shared LightGBM parameters. Use `--moe-space wide` to vary additional settings or `--moe-refit-mode search` for a conditional interval search. See [migration](migration.md) before reusing a saved study.

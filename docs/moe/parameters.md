@@ -27,17 +27,18 @@ For chronological inputs, a positive λ gives `p[t] = (1−λ) g[t] + λ g[t−1
 
 | Mode | Description |
 |------|-------------|
-| `auto` (default) | Use `projected_interaction` with 2–32 numeric features without missing bins, otherwise `kmeans_features`. Keep at least one warmup round for interaction search. |
+| `auto` (default) | Use projected slope splits with at least two eligible numeric features, otherwise `kmeans_features`. Above 32 eligible features, screen slope candidates as described below. |
 | `interaction` | Split on changes in the weighted regression slope of another binned numeric feature. Skips categorical features and features with missing bins. Requires `mixture_warmup_iters >= 1`. Search cost is quadratic in feature count. |
 | `projected_interaction` | Refine an interaction split with a second axis. Requires consistent slope changes across two training folds and a gain above a search penalty. Same feature and warmup requirements as `interaction`. |
-| `random` | Random assignment of each sample to one expert |
-| `quantile` | Assign by training label quantiles. Check whether the gate can recover this partition from inputs |
-| `balanced_kmeans` | Balanced clustering on features and labels |
-| `gmm` | Gaussian mixture clustering on features and labels |
+| `kmeans_features` | Weighted K-means++ followed by nearest-centroid assignment on standardized binned features |
+| `gmm_features` | Fit a diagonal Gaussian mixture on features starting from those clusters |
+| `gmm` | Fit the same mixture with the training label as an additional dimension |
+
+For wide data, `auto` ranks eligible features by the greater absolute correlation with the label in two comparisons, using binned feature values and labels, then their squared deviations from the weighted means. It tests the top 32 slope features against all eligible split axes. This heuristic can miss interactions. Explicit `projected_interaction` scans all pairs.
 
 Both interaction methods keep partial splits. If fewer than K groups are found, experts assigned to the same group share its responsibility equally. With no split, every row starts at 1/K without perturbation.
 
-The `kmeans_features` and `gmm_features` variants exclude labels when initializing clusters.
+All clustering modes use row weights and have no cluster size quotas. The GMM starts with observed cluster masses and imposes no probability floor on individual assignments. When fewer than K distinct positive-weight inputs exist, experts can share a group. With no usable features, feature-only clustering gives each row equal probabilities. Equal probabilities express a lack of information and do not partition the rows by index.
 
 ## Prediction APIs
 

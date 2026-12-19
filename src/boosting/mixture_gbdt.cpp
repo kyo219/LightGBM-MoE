@@ -69,7 +69,7 @@ void ValidateMixtureConfig(const Config& config) {
                    name, value.c_str(), valid_str.c_str());
     };
     check_enum("mixture_init", config.mixture_init,
-               {"auto", "interaction", "projected_interaction", "quantile", "random", "balanced_kmeans",
+               {"auto", "interaction", "projected_interaction",
                 "kmeans_features", "gmm", "gmm_features"});
   }
 }

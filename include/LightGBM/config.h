@@ -1160,15 +1160,12 @@ struct Config {
   int mixture_num_experts = 2;
 
   // type = enum
-  // options = auto, interaction, projected_interaction, quantile, random, balanced_kmeans, kmeans_features, gmm, gmm_features
+  // options = auto, interaction, projected_interaction, kmeans_features, gmm, gmm_features
   // desc = initialization method for expert responsibilities
-  // desc = ``auto``: use projected_interaction with 2 to 32 numeric features without missing bins, otherwise kmeans_features
+  // desc = ``auto``: use projected_interaction with at least two numeric features without missing bins, otherwise kmeans_features. Above 32 eligible features, screen the slope candidates to 32 and keep all split axes
   // desc = ``interaction``: find numeric thresholds where the fitted slope of another binned feature changes (quadratic in feature count)
   // desc = ``projected_interaction``: refine a slope split with a second numeric feature, scoring slope changes across two training folds
-  // desc = ``quantile``: assign samples to experts based on label quantiles
-  // desc = ``random``: randomly assign samples to experts
-  // desc = ``balanced_kmeans``: use Balanced K-Means clustering on features + label
-  // desc = ``kmeans_features``: Balanced K-Means on binned features only (regime discovery in X-space)
+  // desc = ``kmeans_features``: nearest-centroid clustering on binned features, with no cluster size quotas
   // desc = ``gmm``: use Gaussian Mixture Model on features + label (theoretical EM alignment)
   // desc = ``gmm_features``: GMM on binned features only (recommended when the regime is a function of X)
   std::string mixture_init = "auto";

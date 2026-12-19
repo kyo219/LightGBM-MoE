@@ -101,7 +101,7 @@ def matrix(X, y) -> list[Result]:
     cases.append(("moe/markov", {**common_moe, "mixture_smoothing_lambda": 0.5}))
 
     # --- Init methods ---
-    for init in ("kmeans_features", "gmm_features", "random", "quantile", "balanced_kmeans", "gmm", "interaction", "projected_interaction"):
+    for init in ("kmeans_features", "gmm_features", "gmm", "interaction", "projected_interaction"):
         cases.append((f"moe/init={init}", {**common_moe, "mixture_init": init}))
 
     cases.append(

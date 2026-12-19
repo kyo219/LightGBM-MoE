@@ -1414,23 +1414,17 @@ Mixture-of-Experts Parameters
 
    -  each expert is a separate GBDT that specializes in different regimes
 
--  ``mixture_init`` :raw-html:`<a id="mixture_init" title="Permalink to this parameter" href="#mixture_init">&#x1F517;&#xFE0E;</a>`, default = ``auto``, type = enum, options: ``auto``, ``interaction``, ``projected_interaction``, ``quantile``, ``random``, ``balanced_kmeans``, ``kmeans_features``, ``gmm``, ``gmm_features``
+-  ``mixture_init`` :raw-html:`<a id="mixture_init" title="Permalink to this parameter" href="#mixture_init">&#x1F517;&#xFE0E;</a>`, default = ``auto``, type = enum, options: ``auto``, ``interaction``, ``projected_interaction``, ``kmeans_features``, ``gmm``, ``gmm_features``
 
    -  initialization method for expert responsibilities
 
-   -  ``auto``: use projected_interaction with 2 to 32 numeric features without missing bins, otherwise kmeans_features
+   -  ``auto``: use projected_interaction with at least two numeric features without missing bins, otherwise kmeans_features. Above 32 eligible features, screen the slope candidates to 32 and keep all split axes
 
    -  ``interaction``: find numeric thresholds where the fitted slope of another binned feature changes (quadratic in feature count)
 
    -  ``projected_interaction``: refine a slope split with a second numeric feature, scoring slope changes across two training folds
 
-   -  ``quantile``: assign samples to experts based on label quantiles
-
-   -  ``random``: randomly assign samples to experts
-
-   -  ``balanced_kmeans``: use Balanced K-Means clustering on features + label
-
-   -  ``kmeans_features``: Balanced K-Means on binned features only (regime discovery in X-space)
+   -  ``kmeans_features``: nearest-centroid clustering on binned features, with no cluster size quotas
 
    -  ``gmm``: use Gaussian Mixture Model on features + label (theoretical EM alignment)
 

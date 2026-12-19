@@ -162,7 +162,7 @@ class MixtureGBDT : public GBDTBase {
    * What "current" means depends on the callback timing relative to the EM
    * loop:
    *   - Iter 0..warmup_iters-1: r holds the InitResponsibilities output
-   *     (e.g. GMM / kmeans / quantile clustering of the labels). The E-step
+   *     (e.g. slope partitions or feature clusters). The E-step
    *     does not run during warmup, so this is the *initialization* you can
    *     plot as the "before EM" baseline.
    *   - Iter >= warmup_iters: r is the latest E-step posterior, recomputed
@@ -233,23 +233,8 @@ class MixtureGBDT : public GBDTBase {
    */
   void InitResponsibilities();
 
-  /*!
-   * \brief Initialize responsibilities using Balanced K-Means.
-   * \param labels Label array
-   * \param include_label If true, label is concatenated as an extra feature
-   *   dimension (legacy "balanced_kmeans" behavior — biases clusters toward
-   *   y-magnitude). If false, clustering uses binned features only — proper
-   *   regime discovery in X-space.
-   */
-  void InitResponsibilitiesBalancedKMeans(const label_t* labels, bool include_label);
-
-  /*!
-   * \brief Initialize responsibilities using GMM.
-   * \param labels Label array
-   * \param include_label If true, label is included as an extra dimension
-   *   (legacy "gmm" behavior). If false, GMM is fit on features only.
-   */
-  void InitResponsibilitiesGMM(const label_t* labels, bool include_label);
+  // Fit nearest-centroid groups and optionally refine them with a GMM.
+  void InitByClustering(bool fit_gmm, bool include_label);
 
   /*!
    * \brief Forward pass: compute expert predictions and gate probabilities

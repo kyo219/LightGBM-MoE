@@ -22,7 +22,11 @@ Old model files remain usable for prediction, including models trained with `lea
 | `elbo_drop_threshold`, `elbo_plateau_threshold`, `elbo_window`, `elbo_min_iter_for_plateau` | Likelihood is diagnostic only. |
 | `regrow_oldest_trees`, `regrow_per_fire`, `regrow_min_remaining`, `regrow_mode` | Remove these settings. Existing splits stay fixed. |
 
-Replace `init="uniform"` or `init="tree_hierarchical"` with `auto`. All initializers require `warmup_iters >= 1`. Quantile routing now includes the scale normalization of the asymmetric Laplace density. Retraining can change predictions.
+Replace `init="uniform"`, `"tree_hierarchical"`, `"balanced_kmeans"`, `"quantile"` or `"random"` with `auto`. The regression objective `objective="quantile"` remains available.
+
+`kmeans_features` now assigns rows to the nearest center without a capacity limit. GMM initialization uses these clusters to estimate initial mixing weights. On wide inputs, `auto` screens slope candidates instead of switching to clustering. See the [initialization comparison (Japanese)](initialization.ja.md).
+
+All initializers require `warmup_iters >= 1`. Quantile routing now includes the scale normalization of the asymmetric Laplace density. Retraining can change predictions.
 
 Previously, `refit_every_n` alone did not enable refitting. Remove any stale interval when migrating a disabled configuration. Positive intervals are incompatible with positive `gate_mse_weight`.
 

@@ -29,9 +29,6 @@ CASES = {
 EXTRA = [
     ("init", {}, mode)
     for mode in (
-        "quantile",
-        "random",
-        "balanced_kmeans",
         "kmeans_features",
         "gmm",
         "gmm_features",
@@ -151,7 +148,7 @@ def checks():
     y = 3 * np.sign(x[:, 0] + x[:, 3]) * x[:, 1] + x[:, 2] + rng.normal(scale=0.5, size=len(x))
 
     try:
-        fit(x, y, seed, BASE, rounds=12, reset={"init": "random"})
+        fit(x, y, seed, BASE, rounds=12, reset={"init": "kmeans_features"})
     except lgb.basic.LightGBMError as exc:
         if "Cannot change" not in str(exc):
             raise

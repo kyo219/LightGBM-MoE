@@ -12,7 +12,7 @@ VARIANTS = {
     "single": {},
     "ensemble": {},
     "moe": {},
-    "quantile": {"mixture_init": "quantile"},
+    "kmeans_features": {"mixture_init": "kmeans_features"},
     "gmm_features": {"mixture_init": "gmm_features"},
     "soft": {"mixture_hard_m_step": False},
     "refit": {"mixture_refit_every_n": 10},

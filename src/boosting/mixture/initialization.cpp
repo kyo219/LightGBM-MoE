@@ -71,11 +71,62 @@ struct SlopeSplit {
   int direction = 0;
 };
 
+// On wide data, keep every potential split axis but bound the number of
+// response features whose slopes we test. A sign change can cancel the
+// global slope, so also screen for correlation of squared deviations.
+std::vector<int> ScreenEffects(const Dataset& data, const std::vector<int>& features) {
+  constexpr size_t limit = 32;
+  if (features.size() <= limit) return features;
+  const auto* y = data.metadata().label();
+  const auto* weights = data.metadata().weights();
+  double mass = 0, mean_y = 0;
+  for (data_size_t i = 0; i < data.num_data(); ++i) {
+    const double w = weights ? weights[i] : 1.0;
+    mass += w;
+    mean_y += w * y[i];
+  }
+  mean_y /= mass;
+
+  std::vector<std::pair<double, int>> ranked;
+  for (int f : features) {
+    std::unique_ptr<BinIterator> it(data.FeatureIterator(f));
+    double mean_x = 0;
+    for (data_size_t i = 0; i < data.num_data(); ++i) {
+      mean_x += (weights ? static_cast<double>(weights[i]) : 1.0) * it->Get(i);
+    }
+    mean_x /= mass;
+    it.reset(data.FeatureIterator(f));
+    double xx = 0, yy = 0, xy = 0, xxxx = 0, yyyy = 0, xxyy = 0;
+    for (data_size_t i = 0; i < data.num_data(); ++i) {
+      const double w = weights ? weights[i] : 1.0;
+      const double u = it->Get(i) - mean_x;
+      const double v = y[i] - mean_y;
+      xx += w * u * u;
+      yy += w * v * v;
+      xy += w * u * v;
+      xxxx += w * u * u * u * u;
+      yyyy += w * v * v * v * v;
+      xxyy += w * u * u * v * v;
+    }
+    auto corr = [](double a, double b, double c) {
+      return a > 0 && b > 0 ? std::abs(c) / std::sqrt(a * b) : 0.0;
+    };
+    const double score = std::max(corr(xx, yy, xy),
+        corr(xxxx - xx * xx / mass, yyyy - yy * yy / mass, xxyy - xx * yy / mass));
+    ranked.emplace_back(-score, f);
+  }
+  std::partial_sort(ranked.begin(), ranked.begin() + limit, ranked.end());
+  std::vector<int> effects;
+  for (size_t i = 0; i < limit; ++i) effects.push_back(ranked[i].second);
+  return effects;
+}
+
 // Scan numeric feature pairs in bin space. Reuse a single histogram instead
 // of materializing N x D x D interactions. Row lists remain in ascending
 // order for sparse bin iterators.
 SlopeSplit FindSlopeSplit(const Dataset& data, const std::vector<data_size_t>& rows,
-                          const std::vector<int>& features, int min_rows) {
+                          const std::vector<int>& features, const std::vector<int>& effects,
+                          int min_rows) {
   SlopeSplit best;
   if (rows.size() / 2 < static_cast<size_t>(min_rows)) return best;
   const auto* y = data.metadata().label();
@@ -85,7 +136,7 @@ SlopeSplit FindSlopeSplit(const Dataset& data, const std::vector<data_size_t>& r
     std::unique_ptr<BinIterator> split(data.FeatureIterator(f));
     for (size_t i = 0; i < rows.size(); ++i) bins[i] = split->Get(rows[i]);
     std::vector<SlopeStats> hist(data.FeatureNumBin(f));
-    for (int d : features) {
+    for (int d : effects) {
       if (d == f) continue;
       std::fill(hist.begin(), hist.end(), SlopeStats{});
       std::unique_ptr<BinIterator> effect(data.FeatureIterator(d));
@@ -214,7 +265,7 @@ void RefineSlopeSplit(const Dataset& data, const std::vector<data_size_t>& rows,
   }
 }
 
-bool InitByInteraction(const Dataset& data, int k, int min_rows, bool projected,
+bool InitByInteraction(const Dataset& data, int k, int min_rows, bool projected, bool screen,
                        std::vector<double>* r) {
   std::vector<int> features;
   for (int f = 0; f < data.num_features(); ++f) {
@@ -224,11 +275,12 @@ bool InitByInteraction(const Dataset& data, int k, int min_rows, bool projected,
     }
   }
   if (features.size() < 2) return false;
+  const auto effects = screen ? ScreenEffects(data, features) : features;
   std::vector<std::vector<data_size_t>> groups(1);
   groups[0].resize(data.num_data());
   std::iota(groups[0].begin(), groups[0].end(), 0);
   auto find = [&](const std::vector<data_size_t>& rows) {
-    auto split = FindSlopeSplit(data, rows, features, min_rows);
+    auto split = FindSlopeSplit(data, rows, features, effects, min_rows);
     if (projected) RefineSlopeSplit(data, rows, features, min_rows, &split);
     return split;
   };
@@ -286,109 +338,18 @@ void MixtureGBDT::InitResponsibilities() {
       const auto* mapper = train_data_->FeatureBinMapper(f);
       if (mapper->bin_type() == NumericalBin && mapper->missing_type() == MissingType::None) ++numeric;
     }
-    // Bound the default quadratic scan. Explicit interaction modes have no cap.
-    init = numeric >= 2 && numeric <= 32 ? "projected_interaction" : "kmeans_features";
+    init = numeric >= 2 ? "projected_interaction" : "kmeans_features";
   }
   const bool projected = init == "projected_interaction";
   if (projected || init == "interaction") {
     if (!InitByInteraction(*train_data_, num_experts_, std::max(2, config_->min_data_in_leaf),
-                           projected, &responsibilities_)) {
+                           projected, config_->mixture_init == "auto", &responsibilities_)) {
       Log::Warning("No supported interaction split. Starting with equal responsibilities.");
       std::fill(responsibilities_.begin(), responsibilities_.end(), 1.0 / num_experts_);
     }
     return;
   }
-  const label_t* labels = train_data_->metadata().label();
-  const auto* weights = train_data_->metadata().weights();
-  std::vector<label_t> masked;
-  if (weights) {
-    masked.assign(labels, labels + num_data_);
-    for (data_size_t i = 0; i < num_data_; ++i) {
-      if (weights[i] == 0) masked[i] = 0;
-    }
-    labels = masked.data();
-  }
-
-  if (init == "quantile") {
-    // Quantile-based initialization: assign samples to experts based on label quantiles
-    // This breaks symmetry by giving each expert a different subset of data
-    Log::Info("MixtureGBDT: Using quantile-based initialization");
-
-    // Sort indices by label value
-    std::vector<data_size_t> sorted_indices(num_data_);
-    std::iota(sorted_indices.begin(), sorted_indices.end(), 0);
-    std::sort(sorted_indices.begin(), sorted_indices.end(),
-              [labels](data_size_t a, data_size_t b) { return labels[a] < labels[b]; });
-
-    // Assign to experts based on quantiles with soft boundaries
-    const double base_r = 0.1 / num_experts_;  // Small base probability for all experts
-    const double main_r = 1.0 - base_r * num_experts_;  // Main probability for assigned expert
-
-    for (data_size_t rank = 0; rank < num_data_; ++rank) {
-      data_size_t i = sorted_indices[rank];
-      int assigned_expert = static_cast<int>(rank * num_experts_ / num_data_);
-      if (assigned_expert >= num_experts_) assigned_expert = num_experts_ - 1;
-
-      for (int k = 0; k < num_experts_; ++k) {
-        if (k == assigned_expert) {
-          responsibilities_[i * num_experts_ + k] = main_r + base_r;
-        } else {
-          responsibilities_[i * num_experts_ + k] = base_r;
-        }
-      }
-    }
-  } else if (init == "random") {
-    // Random initialization: randomly assign samples to experts
-    Log::Info("MixtureGBDT: Using random initialization");
-
-    std::mt19937 rng(config_->seed);
-    std::uniform_int_distribution<int> dist(0, num_experts_ - 1);
-
-    const double base_r = 0.1 / num_experts_;
-    const double main_r = 1.0 - base_r * num_experts_;
-
-    for (data_size_t i = 0; i < num_data_; ++i) {
-      int assigned_expert = dist(rng);
-      for (int k = 0; k < num_experts_; ++k) {
-        if (k == assigned_expert) {
-          responsibilities_[i * num_experts_ + k] = main_r + base_r;
-        } else {
-          responsibilities_[i * num_experts_ + k] = base_r;
-        }
-      }
-    }
-  } else if (init == "balanced_kmeans") {
-    // Balanced K-Means on (features, label). Each expert gets exactly N/K
-    // samples. The label is concatenated as an extra dimension, which biases
-    // clusters toward y-magnitude — useful when y is the strongest signal,
-    // but does NOT discover regimes in X-space alone.
-    Log::Info("MixtureGBDT: Using Balanced K-Means init on features + label");
-    InitResponsibilitiesBalancedKMeans(labels, /*include_label=*/true);
-
-  } else if (init == "kmeans_features") {
-    // Balanced K-Means on raw features only. Discovers regimes as regions
-    // in X-space, independent of y-magnitude. Recommended for regime-
-    // switching problems where the regime is a function of features
-    // (e.g. macro indicators, market microstructure) rather than y itself.
-    Log::Info("MixtureGBDT: Using Balanced K-Means init on features only "
-              "(regime discovery in X-space)");
-    InitResponsibilitiesBalancedKMeans(labels, /*include_label=*/false);
-
-  } else if (init == "gmm") {
-    // GMM on (features, label). Soft responsibilities aligned with EM
-    // theory (Jacobs 1991), but again y is included as a dim so y-magnitude
-    // dominates the partition.
-    Log::Info("MixtureGBDT: Using GMM init on features + label");
-    InitResponsibilitiesGMM(labels, /*include_label=*/true);
-
-  } else if (init == "gmm_features") {
-    // GMM on raw features only — the cleanest probabilistic regime-init
-    // when regimes live in X-space.
-    Log::Info("MixtureGBDT: Using GMM init on features only "
-              "(regime discovery in X-space)");
-    InitResponsibilitiesGMM(labels, /*include_label=*/false);
-
-  }
+  InitByClustering(init != "kmeans_features", init == "gmm");
 }
 
 namespace {
@@ -427,7 +388,7 @@ template <typename BinT>
 CompactBinMatrix<BinT> BuildCompactBinMatrix(const Dataset* train_data,
                                              const label_t* labels,
                                              bool include_label,
-                                             data_size_t N) {
+                                             data_size_t N, const label_t* weights) {
   CompactBinMatrix<BinT> m;
   m.num_features = train_data->num_features();
   m.D = m.num_features + (include_label ? 1 : 0);
@@ -435,19 +396,20 @@ CompactBinMatrix<BinT> BuildCompactBinMatrix(const Dataset* train_data,
   if (include_label) m.label.resize(N);
 
   const int num_threads = OMP_NUM_THREADS();
+  const double mass = weights ? std::accumulate(weights, weights + N, 0.0) : N;
   m.mean.assign(m.D, 0.0);
-  // Sparse BinIterator::RawGet advances mutable cursor state. Parallelize by
+  // Sparse BinIterator::Get advances mutable cursor state. Parallelize by
   // feature so each iterator remains private and rows are visited in order.
   #pragma omp parallel for num_threads(num_threads) schedule(static)
   for (int f = 0; f < m.num_features; ++f) {
     std::unique_ptr<BinIterator> iter(train_data->FeatureIterator(f));
     double sum = 0.0;
     for (data_size_t i = 0; i < N; ++i) {
-      const BinT value = static_cast<BinT>(iter->RawGet(i));
+      const BinT value = static_cast<BinT>(iter->Get(i));
       m.bins[static_cast<size_t>(i) * m.num_features + f] = value;
-      sum += static_cast<double>(value);
+      sum += (weights ? weights[i] : 1.0) * static_cast<double>(value);
     }
-    m.mean[f] = sum / N;
+    m.mean[f] = sum / mass;
   }
 
   if (include_label) {
@@ -456,9 +418,9 @@ CompactBinMatrix<BinT> BuildCompactBinMatrix(const Dataset* train_data,
     for (data_size_t i = 0; i < N; ++i) {
       const double value = static_cast<double>(labels[i]);
       m.label[i] = value;
-      label_sum += value;
+      label_sum += (weights ? weights[i] : 1.0) * value;
     }
-    m.mean[m.num_features] = label_sum / N;
+    m.mean[m.num_features] = label_sum / mass;
   }
 
   std::vector<double> thread_sum(
@@ -472,7 +434,7 @@ CompactBinMatrix<BinT> BuildCompactBinMatrix(const Dataset* train_data,
     for (data_size_t i = 0; i < N; ++i) {
       for (int d = 0; d < m.D; ++d) {
         const double diff = m.Raw(i, d) - m.mean[d];
-        local_ss[d] += diff * diff;
+        local_ss[d] += (weights ? weights[i] : 1.0) * diff * diff;
       }
     }
   }
@@ -484,7 +446,7 @@ CompactBinMatrix<BinT> BuildCompactBinMatrix(const Dataset* train_data,
   }
   m.inv_std.assign(m.D, 1.0);
   for (int d = 0; d < m.D; ++d) {
-    const double s = std::sqrt(stddev[d] / N);
+    const double s = std::sqrt(stddev[d] / mass);
     // Constant dimensions get scale 1 to avoid division by zero
     m.inv_std[d] = (s < 1e-10) ? 1.0 : 1.0 / s;
   }
@@ -501,225 +463,101 @@ inline int MaxFeatureNumBin(const Dataset* train_data) {
 }
 
 template <typename BinT>
-void BalancedKMeansImpl(const CompactBinMatrix<BinT>& X, int K,
-                        data_size_t N, int max_iters, uint32_t seed,
-                        int num_experts, double* responsibilities) {
-  const int D = X.D;
-
-  // Initialize centroids using K-means++
-  std::vector<double> centroids(static_cast<size_t>(K) * D, 0.0);
+int KMeansImpl(const CompactBinMatrix<BinT>& x, int k, data_size_t n, uint32_t seed,
+               const label_t* weights, double* responsibilities) {
+  const int d = x.D;
   std::mt19937 rng(seed);
+  std::vector<double> centers(static_cast<size_t>(k) * d);
+  auto distance = [&](data_size_t i, int c) {
+    double sum = 0;
+    for (int f = 0; f < d; ++f) {
+      const double diff = x.Get(i, f) - centers[static_cast<size_t>(c) * d + f];
+      sum += diff * diff;
+    }
+    return sum;
+  };
 
-  // First centroid: random sample
-  std::uniform_int_distribution<data_size_t> sample_dist(0, N - 1);
-  data_size_t first_idx = sample_dist(rng);
-  for (int d = 0; d < D; ++d) {
-    centroids[0 * D + d] = X.Get(first_idx, d);
+  // Weighted k-means++ seeding. Stop when all distinct inputs are covered.
+  std::vector<double> probability(n, 1.0);
+  if (weights) std::copy(weights, weights + n, probability.begin());
+  int groups = 0;
+  while (groups < k) {
+    std::discrete_distribution<data_size_t> pick(probability.begin(), probability.end());
+    const data_size_t row = pick(rng);
+    const int c = groups++;
+    for (int f = 0; f < d; ++f) centers[static_cast<size_t>(c) * d + f] = x.Get(row, f);
+    if (groups == k) break;
+    double total = 0;
+    for (data_size_t i = 0; i < n; ++i) {
+      const double mass = (weights ? weights[i] : 1.0) * distance(i, c);
+      probability[i] = c == 0 ? mass : std::min(probability[i], mass);
+      total += probability[i];
+    }
+    if (total <= 0) break;
   }
 
-  // Remaining centroids: K-means++ (proportional to squared distance)
-  std::vector<double> min_dist_sq(N, std::numeric_limits<double>::max());
-  for (int k = 1; k < K; ++k) {
-    // Update minimum distances to existing centroids
-    double total_dist = 0.0;
-    for (data_size_t i = 0; i < N; ++i) {
-      double dist_sq = 0.0;
-      for (int d = 0; d < D; ++d) {
-        double diff = X.Get(i, d) - centroids[(k - 1) * D + d];
-        dist_sq += diff * diff;
-      }
-      min_dist_sq[i] = std::min(min_dist_sq[i], dist_sq);
-      total_dist += min_dist_sq[i];
-    }
-
-    // Sample next centroid proportional to squared distance
-    std::uniform_real_distribution<double> prob_dist(0.0, total_dist);
-    double r = prob_dist(rng);
-    double cumsum = 0.0;
-    data_size_t next_idx = 0;
-    for (data_size_t i = 0; i < N; ++i) {
-      cumsum += min_dist_sq[i];
-      if (cumsum >= r) {
-        next_idx = i;
-        break;
-      }
-    }
-    for (int d = 0; d < D; ++d) {
-      centroids[k * D + d] = X.Get(next_idx, d);
-    }
-  }
-
-  // K-means iterations
-  std::vector<int> assignments(N);
-  std::vector<double> distances(static_cast<size_t>(N) * K);
-  std::vector<data_size_t> cluster_sizes(K, 0);
-  std::vector<data_size_t> cluster_capacity(K);
-  std::vector<std::pair<double, data_size_t>> sample_order(N);
-  std::vector<double> new_centroids(static_cast<size_t>(K) * D, 0.0);
-  std::vector<int> counts(K, 0);
-
-  const data_size_t base_size = N / K;
-  const data_size_t remainder = N % K;
-  for (int k = 0; k < K; ++k) {
-    cluster_capacity[k] = base_size + (k < remainder ? 1 : 0);
-  }
-
-  for (int iter = 0; iter < max_iters; ++iter) {
-    // Compute distances to all centroids
-    #pragma omp parallel for num_threads(OMP_NUM_THREADS()) schedule(static)
-    for (data_size_t i = 0; i < N; ++i) {
-      for (int k = 0; k < K; ++k) {
-        double dist_sq = 0.0;
-        for (int d = 0; d < D; ++d) {
-          double diff = X.Get(i, d) - centroids[k * D + d];
-          dist_sq += diff * diff;
-        }
-        distances[i * K + k] = dist_sq;
-      }
-    }
-
-    // Balanced assignment using greedy approach
-    // Target: each cluster gets exactly N/K samples (with remainder distributed)
-    std::fill(cluster_sizes.begin(), cluster_sizes.end(), 0);
-
-    // Sort samples by their minimum distance to any centroid (greedy)
-    for (data_size_t i = 0; i < N; ++i) {
-      double min_d = distances[i * K];
-      for (int k = 1; k < K; ++k) {
-        min_d = std::min(min_d, distances[i * K + k]);
-      }
-      sample_order[i] = {min_d, i};
-    }
-    std::sort(sample_order.begin(), sample_order.end());
-
-    // Assign samples (closest first)
-    std::fill(assignments.begin(), assignments.end(), -1);
-    for (const auto& [min_d, i] : sample_order) {
-      // Find closest available cluster
-      int best_k = -1;
-      double best_dist = std::numeric_limits<double>::max();
-      for (int k = 0; k < K; ++k) {
-        if (cluster_sizes[k] < cluster_capacity[k] && distances[i * K + k] < best_dist) {
-          best_dist = distances[i * K + k];
-          best_k = k;
+  // Lloyd updates. Every row uses the nearest center, even if many other
+  // rows already chose it. Empty clusters keep their previous center.
+  std::vector<int> assignment(n, -1);
+  std::vector<double> sums(centers.size()), mass(groups);
+  for (int iter = 0; iter < 20; ++iter) {
+    int changed = 0;
+    #pragma omp parallel for num_threads(OMP_NUM_THREADS()) schedule(static) reduction(+:changed)
+    for (data_size_t i = 0; i < n; ++i) {
+      int nearest = 0;
+      double best = distance(i, 0);
+      for (int c = 1; c < groups; ++c) {
+        const double dist = distance(i, c);
+        if (dist < best) {
+          best = dist;
+          nearest = c;
         }
       }
-      if (best_k >= 0) {
-        assignments[i] = best_k;
-        cluster_sizes[best_k]++;
-      }
+      changed += assignment[i] != nearest;
+      assignment[i] = nearest;
     }
-
-    // Handle any unassigned (shouldn't happen with proper capacity)
-    for (data_size_t i = 0; i < N; ++i) {
-      if (assignments[i] < 0) {
-        // Find any cluster with room
-        for (int k = 0; k < K; ++k) {
-          if (cluster_sizes[k] < cluster_capacity[k]) {
-            assignments[i] = k;
-            cluster_sizes[k]++;
-            break;
-          }
-        }
-      }
+    if (!changed) break;
+    std::fill(mass.begin(), mass.end(), 0);
+    std::fill(sums.begin(), sums.end(), 0);
+    for (data_size_t i = 0; i < n; ++i) {
+      const int c = assignment[i];
+      const double w = weights ? weights[i] : 1.0;
+      mass[c] += w;
+      for (int f = 0; f < d; ++f) sums[static_cast<size_t>(c) * d + f] += w * x.Get(i, f);
     }
-
-    // Update centroids
-    std::fill(new_centroids.begin(), new_centroids.end(), 0.0);
-    std::fill(counts.begin(), counts.end(), 0);
-
-    for (data_size_t i = 0; i < N; ++i) {
-      int k = assignments[i];
-      for (int d = 0; d < D; ++d) {
-        new_centroids[k * D + d] += X.Get(i, d);
-      }
-      counts[k]++;
-    }
-
-    for (int k = 0; k < K; ++k) {
-      if (counts[k] > 0) {
-        for (int d = 0; d < D; ++d) {
-          new_centroids[k * D + d] /= counts[k];
-        }
-      }
-    }
-
-    // Check convergence
-    double max_shift = 0.0;
-    for (int k = 0; k < K; ++k) {
-      for (int d = 0; d < D; ++d) {
-        max_shift = std::max(max_shift,
-                             std::abs(new_centroids[k * D + d] - centroids[k * D + d]));
-      }
-    }
-    centroids.swap(new_centroids);
-
-    if (max_shift < 1e-6) {
-      Log::Debug("MixtureGBDT: Balanced K-Means converged at iteration %d", iter + 1);
-      break;
-    }
-  }
-
-  // Convert assignments to soft responsibilities
-  const double base_r = 0.05 / K;  // Small base probability
-  const double main_r = 1.0 - base_r * K;  // Main probability for assigned expert
-
-  for (data_size_t i = 0; i < N; ++i) {
-    int assigned_k = assignments[i];
-    for (int k = 0; k < K; ++k) {
-      if (k == assigned_k) {
-        responsibilities[i * num_experts + k] = main_r + base_r;
-      } else {
-        responsibilities[i * num_experts + k] = base_r;
+    for (int c = 0; c < groups; ++c) {
+      if (mass[c] == 0) continue;
+      for (int f = 0; f < d; ++f) {
+        const size_t idx = static_cast<size_t>(c) * d + f;
+        centers[idx] = sums[idx] / mass[c];
       }
     }
   }
 
-  // Log cluster sizes for verification
-  std::vector<int> final_counts(K, 0);
-  for (data_size_t i = 0; i < N; ++i) {
-    final_counts[assignments[i]]++;
+  // When K exceeds the number of distinct inputs, share an entire group
+  // among redundant experts. Never split identical inputs by row number.
+  std::fill_n(responsibilities, static_cast<size_t>(n) * k, 0.0);
+  for (data_size_t i = 0; i < n; ++i) {
+    const int group = assignment[i];
+    const int copies = 1 + (k - 1 - group) / groups;
+    for (int j = group; j < k; j += groups) {
+      responsibilities[static_cast<size_t>(i) * k + j] = 1.0 / copies;
+    }
   }
-  std::string count_str;
-  for (int k = 0; k < K; ++k) {
-    count_str += std::to_string(final_counts[k]);
-    if (k < K - 1) count_str += ", ";
-  }
-  Log::Info("MixtureGBDT: Balanced K-Means cluster sizes = [%s]", count_str.c_str());
+  return groups;
 }
 
+// Start from the actual cluster assignments. Estimate component sizes from
+// those rows before computing the first posterior, including sample weights.
 template <typename BinT>
-void GMMInitImpl(const CompactBinMatrix<BinT>& X, int K, data_size_t N,
-                 int max_iters, double min_variance, int num_experts,
-                 double* responsibilities) {
+void RefineGMM(const CompactBinMatrix<BinT>& X, int K, data_size_t N,
+               const label_t* row_weights, double* gamma) {
   const int D = X.D;
-
-  // Initialize GMM parameters using quantile-based seeding
-  // (sort by first feature or label, then place centroids at quantile positions)
-  std::vector<double> means(static_cast<size_t>(K) * D);      // K x D
-  std::vector<double> variances(static_cast<size_t>(K) * D);  // K x D (diagonal covariance)
-  std::vector<double> weights(K, 1.0 / K);                    // Mixing coefficients
-
-  // Sort indices by the last dimension (the label when include_label=true,
-  // otherwise the last raw feature) purely for quantile seeding
-  std::vector<data_size_t> sorted_idx(N);
-  std::iota(sorted_idx.begin(), sorted_idx.end(), 0);
-  std::sort(sorted_idx.begin(), sorted_idx.end(),
-            [&X, D](data_size_t a, data_size_t b) {
-              return X.Get(a, D - 1) < X.Get(b, D - 1);
-            });
-
-  // Place initial means at quantile positions
-  for (int k = 0; k < K; ++k) {
-    data_size_t quantile_idx = sorted_idx[(k * N + N / 2) / K];
-    for (int d = 0; d < D; ++d) {
-      means[k * D + d] = X.Get(quantile_idx, d);
-      variances[k * D + d] = 1.0;  // Initial variance = 1 (normalized data)
-    }
-  }
-
-  // EM iterations
-  std::vector<double> gamma(static_cast<size_t>(N) * K);  // Responsibilities
+  constexpr double min_variance = 1e-6;
+  constexpr int max_iters = 30;
+  std::vector<double> means(static_cast<size_t>(K) * D);
+  std::vector<double> variances(static_cast<size_t>(K) * D);
+  std::vector<double> weights(K);
   const size_t kd = static_cast<size_t>(K) * D;
   const int num_threads = OMP_NUM_THREADS();
   std::vector<double> log_component(K, 0.0);
@@ -733,8 +571,92 @@ void GMMInitImpl(const CompactBinMatrix<BinT>& X, int K, data_size_t N,
       static_cast<size_t>(num_threads) * kd, 0.0);
 
   for (int iter = 0; iter < max_iters; ++iter) {
+    // M-step: update parameters
+    std::fill(N_k.begin(), N_k.end(), 0.0);
+    std::fill(new_means.begin(), new_means.end(), 0.0);
+    std::fill(thread_Nk.begin(), thread_Nk.end(), 0.0);
+    std::fill(thread_moments.begin(), thread_moments.end(), 0.0);
+
+    // Compute new means
+    #pragma omp parallel num_threads(num_threads)
+    {
+      const int tid = omp_get_thread_num();
+      double* local_Nk = thread_Nk.data() + static_cast<size_t>(tid) * K;
+      double* local_sum = thread_moments.data() + static_cast<size_t>(tid) * kd;
+      #pragma omp for schedule(static)
+      for (data_size_t i = 0; i < N; ++i) {
+        for (int k = 0; k < K; ++k) {
+          const double g = (row_weights ? row_weights[i] : 1.0) * gamma[static_cast<size_t>(i) * K + k];
+          local_Nk[k] += g;
+          const size_t k_off = static_cast<size_t>(k) * D;
+          for (int d = 0; d < D; ++d) {
+            local_sum[k_off + d] += g * X.Get(i, d);
+          }
+        }
+      }
+    }
+    for (int t = 0; t < num_threads; ++t) {
+      const double* local_Nk = thread_Nk.data() + static_cast<size_t>(t) * K;
+      const double* local_sum = thread_moments.data() + static_cast<size_t>(t) * kd;
+      for (int k = 0; k < K; ++k) N_k[k] += local_Nk[k];
+      for (size_t j = 0; j < kd; ++j) new_means[j] += local_sum[j];
+    }
     for (int k = 0; k < K; ++k) {
-      double base = std::log(weights[k] + 1e-300);
+      if (N_k[k] > 0) {
+        for (int d = 0; d < D; ++d) {
+          new_means[k * D + d] /= N_k[k];
+        }
+      }
+    }
+
+    // Compute new variances
+    std::fill(new_variances.begin(), new_variances.end(), 0.0);
+    std::fill(thread_moments.begin(), thread_moments.end(), 0.0);
+    #pragma omp parallel num_threads(num_threads)
+    {
+      const int tid = omp_get_thread_num();
+      double* local_var = thread_moments.data() + static_cast<size_t>(tid) * kd;
+      #pragma omp for schedule(static)
+      for (data_size_t i = 0; i < N; ++i) {
+        for (int k = 0; k < K; ++k) {
+          const double g = (row_weights ? row_weights[i] : 1.0) * gamma[static_cast<size_t>(i) * K + k];
+          const size_t k_off = static_cast<size_t>(k) * D;
+          for (int d = 0; d < D; ++d) {
+            const double diff = X.Get(i, d) - new_means[k_off + d];
+            local_var[k_off + d] += g * diff * diff;
+          }
+        }
+      }
+    }
+    for (int t = 0; t < num_threads; ++t) {
+      const double* local_var = thread_moments.data() + static_cast<size_t>(t) * kd;
+      for (size_t j = 0; j < kd; ++j) new_variances[j] += local_var[j];
+    }
+    for (int k = 0; k < K; ++k) {
+      if (N_k[k] > 0) {
+        for (int d = 0; d < D; ++d) {
+          new_variances[k * D + d] /= N_k[k];
+          new_variances[k * D + d] = std::max(new_variances[k * D + d], min_variance);
+        }
+      }
+    }
+
+    const double total = std::accumulate(N_k.begin(), N_k.end(), 0.0);
+    for (int k = 0; k < K; ++k) weights[k] = N_k[k] / total;
+
+    // Check convergence (mean shift)
+    double max_shift = 0.0;
+    for (int k = 0; k < K; ++k) {
+      for (int d = 0; d < D; ++d) {
+        max_shift = std::max(max_shift, std::abs(new_means[k * D + d] - means[k * D + d]));
+      }
+    }
+
+    means.swap(new_means);
+    variances.swap(new_variances);
+
+    for (int k = 0; k < K; ++k) {
+      double base = weights[k] > 0 ? std::log(weights[k]) : -std::numeric_limits<double>::infinity();
       for (int d = 0; d < D; ++d) {
         const size_t idx = static_cast<size_t>(k) * D + d;
         const double var_k = std::max(variances[idx], min_variance);
@@ -770,127 +692,19 @@ void GMMInitImpl(const CompactBinMatrix<BinT>& X, int K, data_size_t N,
 
         double sum_exp = 0.0;
         for (int k = 0; k < K; ++k) {
-          gamma[i * K + k] = std::exp(log_prob[k] - max_log_prob);
-          sum_exp += gamma[i * K + k];
+          gamma[static_cast<size_t>(i) * K + k] = std::exp(log_prob[k] - max_log_prob);
+          sum_exp += gamma[static_cast<size_t>(i) * K + k];
         }
         const double inv_sum = 1.0 / sum_exp;
         for (int k = 0; k < K; ++k) {
-          gamma[i * K + k] *= inv_sum;
+          gamma[static_cast<size_t>(i) * K + k] *= inv_sum;
         }
       }
     }
 
-    // M-step: update parameters
-    std::fill(N_k.begin(), N_k.end(), 0.0);
-    std::fill(new_means.begin(), new_means.end(), 0.0);
-    std::fill(thread_Nk.begin(), thread_Nk.end(), 0.0);
-    std::fill(thread_moments.begin(), thread_moments.end(), 0.0);
-
-    // Compute new means
-    #pragma omp parallel num_threads(num_threads)
-    {
-      const int tid = omp_get_thread_num();
-      double* local_Nk = thread_Nk.data() + static_cast<size_t>(tid) * K;
-      double* local_sum = thread_moments.data() + static_cast<size_t>(tid) * kd;
-      #pragma omp for schedule(static)
-      for (data_size_t i = 0; i < N; ++i) {
-        for (int k = 0; k < K; ++k) {
-          const double g = gamma[i * K + k];
-          local_Nk[k] += g;
-          const size_t k_off = static_cast<size_t>(k) * D;
-          for (int d = 0; d < D; ++d) {
-            local_sum[k_off + d] += g * X.Get(i, d);
-          }
-        }
-      }
-    }
-    for (int t = 0; t < num_threads; ++t) {
-      const double* local_Nk = thread_Nk.data() + static_cast<size_t>(t) * K;
-      const double* local_sum = thread_moments.data() + static_cast<size_t>(t) * kd;
-      for (int k = 0; k < K; ++k) N_k[k] += local_Nk[k];
-      for (size_t j = 0; j < kd; ++j) new_means[j] += local_sum[j];
-    }
-    for (int k = 0; k < K; ++k) {
-      if (N_k[k] > 1e-10) {
-        for (int d = 0; d < D; ++d) {
-          new_means[k * D + d] /= N_k[k];
-        }
-      }
-    }
-
-    // Compute new variances
-    std::fill(new_variances.begin(), new_variances.end(), 0.0);
-    std::fill(thread_moments.begin(), thread_moments.end(), 0.0);
-    #pragma omp parallel num_threads(num_threads)
-    {
-      const int tid = omp_get_thread_num();
-      double* local_var = thread_moments.data() + static_cast<size_t>(tid) * kd;
-      #pragma omp for schedule(static)
-      for (data_size_t i = 0; i < N; ++i) {
-        for (int k = 0; k < K; ++k) {
-          const double g = gamma[i * K + k];
-          const size_t k_off = static_cast<size_t>(k) * D;
-          for (int d = 0; d < D; ++d) {
-            const double diff = X.Get(i, d) - new_means[k_off + d];
-            local_var[k_off + d] += g * diff * diff;
-          }
-        }
-      }
-    }
-    for (int t = 0; t < num_threads; ++t) {
-      const double* local_var = thread_moments.data() + static_cast<size_t>(t) * kd;
-      for (size_t j = 0; j < kd; ++j) new_variances[j] += local_var[j];
-    }
-    for (int k = 0; k < K; ++k) {
-      if (N_k[k] > 1e-10) {
-        for (int d = 0; d < D; ++d) {
-          new_variances[k * D + d] /= N_k[k];
-          new_variances[k * D + d] = std::max(new_variances[k * D + d], min_variance);
-        }
-      }
-    }
-
-    // Update weights
-    for (int k = 0; k < K; ++k) {
-      weights[k] = N_k[k] / N;
-      weights[k] = std::max(weights[k], 1e-10);  // Prevent zero weight
-    }
-    // Renormalize weights
-    double weight_sum = 0.0;
-    for (int k = 0; k < K; ++k) weight_sum += weights[k];
-    for (int k = 0; k < K; ++k) weights[k] /= weight_sum;
-
-    // Check convergence (mean shift)
-    double max_shift = 0.0;
-    for (int k = 0; k < K; ++k) {
-      for (int d = 0; d < D; ++d) {
-        max_shift = std::max(max_shift, std::abs(new_means[k * D + d] - means[k * D + d]));
-      }
-    }
-
-    means.swap(new_means);
-    variances.swap(new_variances);
-
-    if (max_shift < 1e-6) {
+    if (iter > 0 && max_shift < 1e-6) {
       Log::Debug("MixtureGBDT: GMM converged at iteration %d", iter + 1);
       break;
-    }
-  }
-
-  // Copy final responsibilities (gamma)
-  // Note: GMM gives soft assignments naturally
-  for (data_size_t i = 0; i < N; ++i) {
-    for (int k = 0; k < K; ++k) {
-      // Ensure minimum responsibility
-      responsibilities[i * num_experts + k] = std::max(gamma[i * K + k], 0.01 / K);
-    }
-    // Renormalize
-    double sum = 0.0;
-    for (int k = 0; k < K; ++k) {
-      sum += responsibilities[i * num_experts + k];
-    }
-    for (int k = 0; k < K; ++k) {
-      responsibilities[i * num_experts + k] /= sum;
     }
   }
 
@@ -905,116 +719,28 @@ void GMMInitImpl(const CompactBinMatrix<BinT>& X, int K, data_size_t N,
 
 }  // anonymous namespace
 
-void MixtureGBDT::InitResponsibilitiesBalancedKMeans(const label_t* labels,
-                                                     bool include_label) {
-  // Balanced K-Means with optional label dimension.
-  // Reference: MoEfication (ACL 2022) uses Balanced K-Means for expert assignment.
-  //
-  // Algorithm:
-  // 1. Initialize centroids using K-means++
-  // 2. Iterate: assign samples to nearest centroid
-  // 3. Balance: ensure each cluster has exactly N/K samples (greedy)
-  //
-  // include_label=true:  cluster on (features + label) - biased toward y
-  // include_label=false: cluster on features only - true regime discovery
-  //
-  // Feature values are read via Dataset::FeatureIterator, which returns the
-  // *bin* index for each (feature, sample) pair. The previous implementation
-  // used Dataset::raw_index(f), which is null whenever the dataset wasn't
-  // created with keep_raw_data=true (the LightGBM default is false). With
-  // raw features unavailable, the code emitted a warning and silently fell
-  // back to labels-only clustering - the "K-means on features" mode was
-  // never actually K-means on features for the typical user. Bin indices
-  // are an int discretization of the continuous features (typically 256
-  // bins), which is sufficient resolution for K-means seeding of K experts
-  // and is available regardless of keep_raw_data. The z-score
-  // normalization below absorbs the per-feature scale of the bins.
-
-  const int K = num_experts_;
-  const data_size_t N = num_data_;
-  const int max_iters = 20;
-
-  const int num_features = train_data_->num_features();
-  const int D = num_features + (include_label ? 1 : 0);
-  if (D == 0) {
-    Log::Warning("MixtureGBDT: Cannot run Balanced K-Means with 0 dimensions, "
-                 "falling back to uniform responsibilities");
-    const double uniform_r = 1.0 / num_experts_;
-    for (data_size_t i = 0; i < N; ++i) {
-      for (int k = 0; k < num_experts_; ++k) {
-        responsibilities_[i * num_experts_ + k] = uniform_r;
-      }
-    }
+void MixtureGBDT::InitByClustering(bool fit_gmm, bool include_label) {
+  if (train_data_->num_features() == 0 && !include_label) {
+    std::fill(responsibilities_.begin(), responsibilities_.end(), 1.0 / num_experts_);
     return;
   }
-
-  const uint32_t seed = static_cast<uint32_t>(config_->seed);
-  const int max_num_bin = MaxFeatureNumBin(train_data_);
-  if (max_num_bin <= 256) {
-    BalancedKMeansImpl(
-        BuildCompactBinMatrix<uint8_t>(train_data_, labels, include_label, N),
-        K, N, max_iters, seed, num_experts_, responsibilities_.data());
-  } else if (max_num_bin <= 65536) {
-    BalancedKMeansImpl(
-        BuildCompactBinMatrix<uint16_t>(train_data_, labels, include_label, N),
-        K, N, max_iters, seed, num_experts_, responsibilities_.data());
-  } else {
-    BalancedKMeansImpl(
-        BuildCompactBinMatrix<uint32_t>(train_data_, labels, include_label, N),
-        K, N, max_iters, seed, num_experts_, responsibilities_.data());
-  }
-}
-
-void MixtureGBDT::InitResponsibilitiesGMM(const label_t* labels,
-                                          bool include_label) {
-  // Gaussian Mixture Model initialization
-  // Reference: Classical MoE (Jacobs et al., 1991)
-  //
-  // Algorithm:
-  // 1. Initialize with quantile-seeded centroids
-  // 2. EM iterations:
-  //    E-step: compute posterior probabilities (responsibilities)
-  //    M-step: update means, variances, mixing coefficients
-  // 3. Final posteriors become the initial responsibilities
-  //
-  // Feature values are read via Dataset::FeatureIterator (bin indices), the
-  // same fix used for InitResponsibilitiesBalancedKMeans - see that
-  // function for the rationale on why raw_index() was wrong by default.
-
-  const int K = num_experts_;
-  const data_size_t N = num_data_;
-  const int max_iters = 30;  // EM iterations
-  const double min_variance = 1e-6;  // Prevent collapse
-
-  const int num_features = train_data_->num_features();
-  const int D = num_features + (include_label ? 1 : 0);
-  if (D == 0) {
-    Log::Warning("MixtureGBDT: Cannot run GMM with 0 dimensions, falling "
-                 "back to uniform responsibilities");
-    const double uniform_r = 1.0 / num_experts_;
-    for (data_size_t i = 0; i < N; ++i) {
-      for (int k = 0; k < num_experts_; ++k) {
-        responsibilities_[i * num_experts_ + k] = uniform_r;
-      }
+  const auto* weights = train_data_->metadata().weights();
+  const auto* labels = train_data_->metadata().label();
+  auto run = [&](auto bin) {
+    auto x = BuildCompactBinMatrix<decltype(bin)>(train_data_, labels, include_label, num_data_, weights);
+    const int groups = KMeansImpl(x, num_experts_, num_data_, config_->seed, weights, responsibilities_.data());
+    if (fit_gmm && groups == num_experts_) {
+      RefineGMM(x, num_experts_, num_data_, weights, responsibilities_.data());
     }
-    return;
-  }
-
+  };
   const int max_num_bin = MaxFeatureNumBin(train_data_);
   if (max_num_bin <= 256) {
-    GMMInitImpl(
-        BuildCompactBinMatrix<uint8_t>(train_data_, labels, include_label, N),
-        K, N, max_iters, min_variance, num_experts_, responsibilities_.data());
+    run(uint8_t{});
   } else if (max_num_bin <= 65536) {
-    GMMInitImpl(
-        BuildCompactBinMatrix<uint16_t>(train_data_, labels, include_label, N),
-        K, N, max_iters, min_variance, num_experts_, responsibilities_.data());
+    run(uint16_t{});
   } else {
-    GMMInitImpl(
-        BuildCompactBinMatrix<uint32_t>(train_data_, labels, include_label, N),
-        K, N, max_iters, min_variance, num_experts_, responsibilities_.data());
+    run(uint32_t{});
   }
 }
-
 
 }  // namespace LightGBM

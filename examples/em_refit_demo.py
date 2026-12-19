@@ -1,30 +1,8 @@
-"""Visual proof that v0.7 leaf-refit lets EM escape a bad ``r_init``.
+"""Compare leaf refitting with fixed splits after feature-based clustering.
 
-The "additive-only EM" limitation written up in the README (and tracked in
-issue #37) says that boosted-tree experts can only inch their predictions per
-EM round, so when the gate / responsibilities lock onto a bad initial
-assignment the model can't escape mid-training. The v0.7 ``mixture_refit_every_n``
-flag closes that gap: the M-step re-derives every existing tree's leaf values
-in closed form against the current ``r_ik`` before the next tree is appended.
-
-This script demonstrates the difference empirically:
-
-1. Generate a synthetic regression with two clearly-separated regimes
-   (regime is a deterministic function of ``X[:, 0]``).
-2. Force a "wrong" initialization by using ``mixture_init=random`` with a
-   seed that lands far from the true regime structure.
-3. Train two boosters with otherwise-identical configs:
-       (a) baseline:  ``mixture_refit_every_n=0``  (v0.6 behavior)
-       (b) refit on:  ``mixture_refit_every_n=1``  (v0.7)
-4. Snapshot ``model.get_responsibilities()`` each iter via callback, then
-   compute Frobenius distance ||r_t − r_init|| and plot it over iters.
-
-Expected behavior: refit-on diverges from r_init (escaping the bad basin);
-refit-off stays close to r_init (stuck — the expert trees calibrated against
-r_init can't be unmade). Final train / held-out RMSEs are also reported.
-
-Output: prints a comparison table; if matplotlib is installed, also writes
-a plot to ``bench_results/em_refit_demo.png``.
+Track how far responsibilities move from their initial values and report
+held-out errors for both runs. The synthetic regime depends on a single
+feature, which need not determine the nearest cluster center.
 """
 
 from __future__ import annotations
@@ -67,11 +45,7 @@ def base_params() -> dict:
     return {
         "boosting": "mixture",
         "mixture_num_experts": 2,
-        # Wrong init: random partition that ignores the actual regime structure.
-        # ``random`` lands
-        # on a non-uniform but mostly-wrong assignment, which is the harder
-        # case the refit fix is meant to address.
-        "mixture_init": "random",
+        "mixture_init": "kmeans_features",
         "objective": "regression",
         "num_leaves": 8,
         "learning_rate": 0.1,
@@ -134,9 +108,9 @@ def main():
     X_valid, y_valid, _ = make_two_regime_data(N_VALID, seed=SEED + 1)
 
     print("=" * 72)
-    print("v0.7 leaf-refit demo: escape a bad r_init")
+    print("Leaf refit after feature clustering")
     print(f"N_train={N_TRAIN}  N_valid={N_VALID}  K=2  rounds={N_BOOST_ROUND}")
-    print(f"warmup={WARMUP}  init=random  seed={SEED}")
+    print(f"warmup={WARMUP}  init=kmeans_features  seed={SEED}")
     print("=" * 72)
 
     # (a) baseline v0.6 behavior

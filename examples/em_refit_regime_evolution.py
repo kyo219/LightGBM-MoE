@@ -3,17 +3,15 @@
 Trains four boosters on the same synthetic two-regime regression, varying
 only `(mixture_init, mixture_refit_every_n)`:
 
-  1. init=random, refit=off
-  2. init=random, refit=on  (always trigger, decay=0)
+  1. init=kmeans_features, refit=off
+  2. init=kmeans_features, refit=on
   3. init=gmm,    refit=off
-  4. init=gmm,    refit=on  (always trigger, decay=0)
+  4. init=gmm,    refit=on
 
 For each run, ``RegimeEvolutionRecorder`` (PR #31) snapshots ``r_ik`` every
 few iters and renders the standard 4-panel diagnostic. The four resulting
 PNGs sit side-by-side at ``bench_results/em_refit_regime_evolution_*.png``,
 showing the EM trajectory under each config.
-
-Gate type is fixed at ``gbdt``.
 """
 
 from __future__ import annotations
@@ -110,8 +108,8 @@ def main():
     print()
 
     cfgs = [
-        ("init-random_refit-off", "random", False),
-        ("init-random_refit-on", "random", True),
+        ("init-kmeans_features_refit-off", "kmeans_features", False),
+        ("init-kmeans_features_refit-on", "kmeans_features", True),
         ("init-gmm_refit-off", "gmm", False),
         ("init-gmm_refit-on", "gmm", True),
     ]

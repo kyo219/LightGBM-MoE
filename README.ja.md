@@ -73,7 +73,7 @@ expert_preds = model.predict_expert_pred(X_test)    # 各 expert の予測 (N, K
 
 MoE 固有の[12項目](docs/moe/design-review.ja.md)のうち、標準の探索対象は `mixture_num_experts`、`mixture_init`、`mixture_gate_num_leaves`、`mixture_gate_mse_weight` の4つです。初期値は順に 2、`auto`、4、0 です。ゲートは既定で全体の学習率を引き継ぎます。
 
-`auto` は欠損用ビンのない数値特徴量が2〜32列なら `projected_interaction`、それ以外は `kmeans_features` を使います。32列は計算量を抑えるための目安です。
+`auto` は欠損用ビンのない数値特徴量が2列以上なら、回帰の傾きが変わる境界を探します。33列以上では傾きの候補を32列に絞り、境界の候補には全対象列を使います。2列未満では入力の近さで分けます。どの方式も専門家ごとの担当件数を固定しません。[希少な状態での比較](docs/moe/initialization.ja.md)を参照してください。
 
 ゲートの確率は入力から推定した各専門家の重みです。学習時に正解ラベルを使って求める責務とは区別してください。レジーム番号の意味は学習ごとに変わります。
 

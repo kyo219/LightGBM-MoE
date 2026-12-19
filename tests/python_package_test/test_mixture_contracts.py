@@ -23,7 +23,7 @@ def fit(data, stop=False, rounds=30, **options):
     params = {
         "boosting": "mixture",
         "mixture_num_experts": 3,
-        "mixture_init": "quantile",
+        "mixture_init": "interaction",
         "metric": "rmse",
         "num_threads": 1,
         "verbose": -1,
@@ -203,6 +203,9 @@ def test_training_surface_and_legacy_leaf_reuse(data):
     for key, mode in [
         ("mixture_init", "tree_hierarchical"),
         ("mixture_init", "uniform"),
+        ("mixture_init", "balanced_kmeans"),
+        ("mixture_init", "quantile"),
+        ("mixture_init", "random"),
     ]:
         with pytest.raises(LightGBMError, match=key):
             fit(data, **{key: mode})
@@ -217,7 +220,7 @@ def test_training_surface_and_legacy_leaf_reuse(data):
 
 @pytest.mark.parametrize(
     ("key", "value"),
-    [("mixture_init", "random"), ("mixture_gate_num_leaves", 131073)],
+    [("mixture_init", "kmeans_features"), ("mixture_gate_num_leaves", 131073)],
 )
 def test_invalid_dynamic_changes_are_rejected(data, key, value):
     x, y = data
@@ -257,7 +260,7 @@ def test_quantile_posterior_accounts_for_each_experts_noise_scale(data):
             "objective": "quantile",
             "alpha": tau,
             "mixture_warmup_iters": 1,
-            "mixture_init": "quantile",
+            "mixture_init": "interaction",
             "num_threads": 1,
             "verbosity": -1,
         },

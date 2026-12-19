@@ -87,7 +87,7 @@ def test_holdout_routing_adds_value_and_survives_save_load():
     np.testing.assert_allclose(pred, loaded.predict(test))
 
 
-@pytest.mark.parametrize("init", ["auto", "interaction", "kmeans_features", "quantile", "random"])
+@pytest.mark.parametrize("init", ["auto", "interaction", "kmeans_features", "gmm_features", "gmm"])
 def test_initial_assignments_require_a_warmup_round(init):
     x = np.random.default_rng(18).normal(size=(200, 2))
     with pytest.raises(lgb.basic.LightGBMError, match="mixture_warmup_iters"):
@@ -270,7 +270,11 @@ def test_default_routing_and_gate_learning_rate():
 
 @pytest.mark.parametrize(
     ("columns", "expected"),
-    [(1, "kmeans_features"), (2, "projected_interaction"), (32, "projected_interaction"), (33, "kmeans_features")],
+    [
+        (1, "kmeans_features"),
+        (2, "projected_interaction"),
+        (32, "projected_interaction"),
+    ],
 )
 def test_auto_init_feature_limits(columns, expected):
     rng = np.random.default_rng(409)
@@ -279,3 +283,66 @@ def test_auto_init_feature_limits(columns, expected):
     auto = _model(x, y, mixture_init="auto")
     explicit = _model(x, y, mixture_init=expected)
     np.testing.assert_allclose(auto.get_responsibilities(), explicit.get_responsibilities())
+
+
+@pytest.mark.parametrize("init", ["auto", "kmeans_features", "gmm_features", "gmm"])
+@pytest.mark.parametrize("sparse", [False, True])
+def test_rare_cluster_stays_intact_through_warmup(init, sparse):
+    x = np.zeros((1000, 1))
+    x[::25] = 1
+    group = x[:, 0].astype(bool)
+    model = _model(csr_matrix(x) if sparse else x, 6.0 * group, mixture_init=init)
+    for step in range(6):
+        if step:
+            model.update()
+        r = model.get_responsibilities()
+        np.testing.assert_array_equal(np.sort(r.sum(axis=0)), [40, 960])
+        assert np.unique(r[group], axis=0).shape[0] == 1
+        assert np.unique(r[~group], axis=0).shape[0] == 1
+
+
+def test_kmeans_shares_duplicate_centers_without_splitting_identical_rows():
+    x = np.r_[np.zeros(900), np.ones(100)][:, None]
+    r = _model(x, x[:, 0], k=5, mixture_init="kmeans_features").get_responsibilities()
+    np.testing.assert_allclose(r.sum(axis=1), 1)
+    assert np.unique(r, axis=0).shape[0] == 2
+    assert np.all(r.sum(axis=0) > 0)
+    assert not np.any(r[0] * r[-1])
+
+
+@pytest.mark.parametrize("init", ["kmeans_features", "gmm_features", "gmm"])
+def test_zero_weight_outliers_do_not_take_a_center(init):
+    x = np.repeat([0.0, 1.0, 2.0], [900, 50, 50])[:, None]
+    weights = (x[:, 0] != 2).astype(float)
+    model = _model(x, x[:, 0], weights=weights, mixture_init=init)
+    np.testing.assert_array_equal(np.sort(weights @ model.get_responsibilities()), [50, 900])
+
+
+@pytest.mark.parametrize("rare", [True, False])
+def test_wide_auto_finds_switch_beyond_first_32_features(rare):
+    rng = np.random.default_rng(74)
+    x = rng.normal(size=(2400, 48))
+    switch = x[:, 46] > (1.96 if rare else 0.0)
+    y = 3 * np.where(switch, x[:, 45], -x[:, 45]) + rng.normal(scale=0.1, size=len(x))
+    r = _model(x, y, mixture_init="auto").get_responsibilities()
+    accuracy = np.mean(r.argmax(axis=1) == switch)
+    assert max(accuracy, 1 - accuracy) > 0.99
+    assert np.min(r.mean(axis=0)) == pytest.approx(min(switch.mean(), 1 - switch.mean()), abs=0.01)
+
+
+def test_auto_keeps_rare_regime_in_40_columns():
+    x = np.random.default_rng(74).normal(size=(1000, 40))
+    rare = x[:, 0] > 1.96
+    y = 3 * np.where(rare, 1, -1) * x[:, 1]
+    model = _model(x, y, mixture_init="auto", min_data_in_leaf=20)
+    r = model.get_responsibilities()
+    minority = r.argmax(axis=1) == r.sum(axis=0).argmin()
+    assert minority[rare].mean() > 0.95
+    assert minority.sum() <= rare.sum() + 3
+
+
+def test_gmm_refines_overlapping_clusters_with_soft_assignments():
+    x = np.linspace(-1.0, 1.0, 500)[:, None]
+    r = _model(x, x[:, 0], mixture_init="gmm_features").get_responsibilities()
+    np.testing.assert_allclose(r.sum(axis=1), 1)
+    assert np.any((r[:, 0] > 0.1) & (r[:, 0] < 0.9))

@@ -1,34 +1,14 @@
 """Init sensitivity probe — does EM converge to the same place from different starts?
 
-Hypotheses we're trying to discriminate:
-
-    A. EM is healthy: GMM init was already near a local optimum, so EM
-       polished it. From a *bad* init (random) EM should still find
-       a comparable solution — same final RMSE, similar regime structure
-       (high pairwise ARI between final argmaxes after label permutation).
-    B. EM is weak: bad inits stay bad — final RMSE degrades sharply,
-       responsibilities never sharpen, expert load collapses to whoever
-       got lucky.
-    C. Data property: there's no alternative regime structure for EM to
-       discover, so init = data clustering ≈ final regardless. We can't
-       fully rule this out from one dataset; flag it as ambiguous.
-
 This script trains the same model with each init scheme and reports:
   - final train RMSE
   - final mean responsibility entropy (lower = more confident)
-  - expert load (collapse if any expert ≈ 0% or ≈ 100%)
+  - each expert’s share of total responsibility
   - pairwise ARI between final argmaxes across init schemes
   - iter-0 vs iter-final argmax overlap (how much EM moved samples)
 
 Side-by-side regime tapes are written to
   bench_results/em_init_sensitivity.png
-
-Reading the output:
-  * If RMSE rows are within ~1% of each other AND pairwise ARI is mostly
-    high (>0.7) → hypothesis A. EM converges to the same neighborhood.
-  * If random RMSE is much worse than kmeans/gmm → hypothesis B.
-  * If RMSE is similar but ARI is low → either A with lots of label
-    symmetry, or C (EM doesn't really care which clustering it picks).
 """
 
 from __future__ import annotations
@@ -160,7 +140,7 @@ def train_one(X, y, init_scheme, n_rounds=120, seed=42):
 
 
 def main():
-    INITS = ["projected_interaction", "random", "quantile", "kmeans_features", "gmm"]
+    INITS = ["projected_interaction", "interaction", "kmeans_features", "gmm_features", "gmm"]
     X, y, true_regime = make_data()
 
     print("Training with each init scheme...")

@@ -378,7 +378,7 @@ class TestMixtureRefitLeaves:
         x, y, _ = make_toy_regression_data(n_samples=300, random_state=7)
 
         def predict(rounds, **options):
-            params = {**self._base_params(), "mixture_init": "quantile", **options}
+            params = {**self._base_params(), "mixture_init": "interaction", **options}
             return lgb.train(params, lgb.Dataset(x, label=y), num_boost_round=rounds).predict(x)
 
         baseline = predict(20)

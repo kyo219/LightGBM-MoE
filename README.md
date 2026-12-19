@@ -73,7 +73,7 @@ expert_preds = model.predict_expert_pred(X_test)    # Expert predictions (N, K)
 
 The standard search varies four of the [12 MoE settings](docs/moe/parameters.md). Defaults are `mixture_num_experts=2`, `mixture_init="auto"`, `mixture_gate_num_leaves=4` and `mixture_gate_mse_weight=0`. The gate inherits the global learning rate by default.
 
-`auto` uses `projected_interaction` for 2–32 numeric features without missing bins and `kmeans_features` otherwise. The upper limit bounds the cost of the pairwise search.
+`auto` uses projected slope splits for at least two numeric features without missing bins. Above 32 eligible features it screens the slope candidates to 32 and keeps every eligible split axis. Otherwise, with fewer than two eligible features, it uses nearest-centroid clustering. [Initialization](docs/moe/parameters.md#initialization-methods) imposes no expert quotas.
 
 Gate probabilities are weights inferred from the input. Training responsibilities also depend on observed labels. Regime IDs can change between fits.
 
