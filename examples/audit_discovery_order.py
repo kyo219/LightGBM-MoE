@@ -2,14 +2,14 @@
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import permutations
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
-from benchmark_expert_value import KEY, fit, jobs, rows
+from benchmark_expert_value import KEY, PAIRS, fit, jobs, rows
 from lightgbm_moe import residual as m
 
 
@@ -84,7 +84,11 @@ def pair_quality(x, model):
     )
 
 
-def trial(job):
+def confirmation_jobs():
+    return [("pair", task, seed) for task in PAIRS for seed in range(25000, 25040)]
+
+
+def trial(job, *, confirm=False):
     x, y, parts = rows(job)
     a, b, c, t = parts
     v = np.r_[b, c]
@@ -185,6 +189,11 @@ def trial(job):
                 )
                 if job[0] == "pair":
                     row["alt_pair_iou"] = pair_quality(x[t], alt)
+                    if confirm:
+                        for prefix, model in [("", base), ("alt_", alt)]:
+                            stages = model.history[:2]
+                            row[prefix + "stage1"] = stages[0]["growth_rmse"]
+                            row[prefix + "stage2"] = stages[-1]["growth_rmse"]
                 break
         if len(base.gates) >= 2:
             assert len(chain) == len(base.gates)
@@ -214,11 +223,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--confirm", action="store_true")
     args = parser.parse_args()
-    tasks = jobs()
+    tasks = confirmation_jobs() if args.confirm else jobs()
     results = []
     with ProcessPoolExecutor(args.workers) as pool:
-        for result in pool.map(trial, tasks):
+        for result in pool.map(partial(trial, confirm=args.confirm), tasks):
             results.append(result)
             if len(results) % 20 == 0:
                 print(len(results), "/", len(tasks), flush=True)
