@@ -974,3 +974,28 @@ def test_residual_expert_requires_transfer_to_all_three_sets(conflict):
     else:
         assert not model.history
         assert len(model.gates) == (4 if conflict == "capacity" else 0)
+
+
+def test_unsupported_transition_keeps_the_continuous_gate(monkeypatch):
+    from lightgbm_moe import residual
+
+    x, y, _, _ = _data(35007)
+    x[:, :4] += np.random.default_rng([35007, 1]).normal(scale=0.02, size=(len(x), 4))
+    original = residual.transition
+
+    def incomplete(values, cut, log_odds):
+        # Simulate an unidentifiable term in each proposed two-tail rule.
+        columns = [set(x[:4000, j]) for j in (0, 2)]
+        if any(values[0] in col for col in columns):
+            return None
+        return original(values, cut, log_odds)
+
+    monkeypatch.setattr(residual, "transition", incomplete)
+    base = _fit(x, y, boundary_noise=False)
+    fitted = _fit(x, y)
+    assert (
+        [g.kind for g in fitted.gates]
+        == [g.kind for g in base.gates]
+        == ["tree", "tree"]
+    )
+    np.testing.assert_allclose(fitted.predict(x[5000:]), base.predict(x[5000:]))

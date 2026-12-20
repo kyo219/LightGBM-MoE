@@ -26,6 +26,11 @@ MODES = {
 CASES = [("development", "jitter", i) for i in (35000, 35007, 35011)]
 
 
+def original_rules():
+    """Replay studies conducted before requiring complete transitions."""
+    return patch.object(m, "_supported_rule", lambda *_: True)
+
+
 def jobs():
     return [
         *(
@@ -135,6 +140,7 @@ def sharp_center(*args):
 _original = m._noisy_fit
 
 
+@original_rules()
 def trial(job):
     x, y, (a, b, c, t), near, oracle = inputs(job)
     assert len(np.unique(np.r_[a, b, c, t])) == len(a) + len(b) + len(c) + len(t)

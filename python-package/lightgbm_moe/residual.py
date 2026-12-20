@@ -545,6 +545,13 @@ def _robust_fit(design, y):
     return beta
 
 
+def _supported_rule(original, curves):
+    # An existing threshold can keep its old cut. For a continuous gate
+    # the proposed cut is only an approximation to its training mask.
+    # Do not turn it into a hard decision when width estimation abstains.
+    return original.kind in ("axis", "region") or all(curve is not None for curve in curves)
+
+
 def _noisy_fit(gates, x, z, y):
     """Try a joint fit using inferred probabilities of crossing each threshold."""
     if not gates or len(x) < 64 or x.size >= 120_000:
@@ -578,7 +585,7 @@ def _noisy_fit(gates, x, z, y):
             gains.append(None if fit is None else fit[1])
         # A sharp term can still need a new cut when its neighbors are noisy.
         gain = sum(g for g in gains if g is not None)
-        if gain >= 1:
+        if gain >= 1 and _supported_rule(gates[i], curves):
             total_gain += gain
             gate.curves = tuple(curves)
             evidence[i] = {"gate": gate.kind, "log_gains": gains}

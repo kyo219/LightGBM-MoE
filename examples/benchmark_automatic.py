@@ -19,7 +19,7 @@ from benchmark_blend_selection import (
     leaf_count,
     parts,
 )
-from benchmark_boundary_noise import synthetic
+from benchmark_boundary_noise import original_rules, synthetic
 from lightgbm_moe.residual import _fit_experts
 from report_expert_value import check, interval, pooled, read, validate
 from switching_tasks import source
@@ -63,6 +63,7 @@ def sample(job):
     return data(job)
 
 
+@original_rules()
 def trial(job):
     x, y, (a, b, c, t) = sample(job)
     assert len(np.unique(np.r_[a, b, c, t])) == len(a) + len(b) + len(c) + len(t)

@@ -6,10 +6,19 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from benchmark_boundary_noise import KEY, LEVELS, inputs, jobs, m, synthetic
+from benchmark_boundary_noise import (
+    KEY,
+    LEVELS,
+    inputs,
+    jobs,
+    m,
+    original_rules,
+    synthetic,
+)
 from report_expert_value import check, pooled, read
 
 
+@original_rules()
 def measure(job):
     x, y, (a, b, c, t), _, _ = inputs(job)
     model = m._fit_experts(
@@ -89,6 +98,7 @@ def report(out, tasks, scores):
             )
 
 
+@original_rules()
 def retest(item):
     """Freeze each regression and draw ten more blocks from the same generator."""
     job = tuple(item[k] for k in KEY)
