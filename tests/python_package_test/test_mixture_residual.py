@@ -467,3 +467,120 @@ def test_revisit_repairs_a_spurious_overlapping_assignment(tmp_path):
             loaded.contributions(test, calibrated=mode),
             model.contributions(test, calibrated=mode),
         )
+
+
+@pytest.mark.parametrize("stop_first", [True, False])
+def test_lookahead_can_replace_a_better_opening(monkeypatch, tmp_path, stop_first):
+    from lightgbm_moe import residual
+
+    # A single union captures either switch but misses their double effect.
+    rng = np.random.default_rng(13)
+    x = rng.normal(size=(6000, 4))
+    a, b = x[:, 0] > 0.8, x[:, 1] > 0.8
+    x[:, 2] = a | b
+    y = (a.astype(float) + b) * x[:, 3] + 0.05 * rng.normal(size=len(x))
+    calls = []
+
+    def propose(x, z, design, target, residuals, *, stage):
+        calls.append(stage)
+        if stage == 0:
+            yield residual._Gate("axis", (2, 0.5))
+            yield residual._Gate("axis", (0, 0.8))
+        if stage == 1:
+            is_union = np.array_equal(design[:, -1], x[:, 2])
+            if not (stop_first and is_union):
+                yield residual._Gate("axis", (1, 0.8))
+
+    monkeypatch.setattr(residual, "_propose", propose)
+    greedy = _fit(x, y, lookahead=False)
+    assert "lookahead" not in greedy.history[0]
+    assert calls == ([0, 1] if stop_first else [0, 1, 2])
+    calls.clear()
+    current = _fit(x, y)
+    # Both branches get a fresh second proposal. Only one may advance.
+    assert calls == [0, 1, 1, 2]
+    trace = current.history[0]["lookahead"]
+    assert trace["switched"]
+    assert len(trace["greedy"]["rmse"]) == (1 if stop_first else 2)
+    assert trace["greedy"]["rmse"][0] < trace["alternative"]["rmse"][0]
+    assert trace["greedy"]["rmse"][-1] > trace["alternative"]["rmse"][-1]
+    assert [s["growth_rmse"] for s in current.history] == trace["alternative"]["rmse"]
+    assert len(current.gates) == 2
+    assert {g.rule[0] for g in current.gates} == {0, 1}
+    test = x[5000:]
+    assert np.mean((current.predict(test) - y[5000:]) ** 2) < 0.01
+    path = tmp_path / "lookahead.json"
+    current.save_model(path)
+    restored = lgb.ExpertRegressor.load_model(path)
+    assert restored.history == current.history
+    np.testing.assert_allclose(
+        restored.contributions(test), current.contributions(test)
+    )
+
+    # Calibration can reject the path but cannot change which opening won.
+    changed = y.copy()
+    changed[4500:5000] *= -1
+    rejected = _fit(x, changed, lookahead=True)
+    assert rejected.history[0]["lookahead"] == trace
+    assert not rejected.gates
+
+
+def test_lookahead_ignores_duplicate_and_complement_and_stops(monkeypatch):
+    from lightgbm_moe import residual
+
+    x, y, _, _ = _data()
+    y = (x[:, 0] > 0) * x[:, 1]
+    calls = []
+
+    def propose(*args, stage):
+        calls.append(stage)
+        if stage == 0:
+            yield residual._Gate("axis", (0, 0.0))
+            yield residual._Gate("axis", (0, 0.0))
+            yield residual._Gate("region", (((0, 0.0, True),), True))
+
+    monkeypatch.setattr(residual, "_propose", propose)
+    current = _fit(x, y, lookahead=True)
+    assert calls == [0, 1]
+    assert "lookahead" not in current.history[0]
+    greedy = _fit(x, y, lookahead=False)
+    np.testing.assert_allclose(current.predict(x), greedy.predict(x))
+    calls.clear()
+    _fit(x, y, lookahead=True, local=False)
+    assert not calls
+
+
+def test_lookahead_keeps_greedy_when_one_row_drives_the_gain(monkeypatch):
+    from lightgbm_moe import residual
+
+    rng = np.random.default_rng(7)
+    x = rng.normal(size=(200, 2))
+    z = np.column_stack([x, np.ones(len(x))])
+    target = rng.normal(size=len(x))
+
+    def propose(*args, stage):
+        if stage == 0:
+            yield residual._Gate("axis", (0, 0.0))
+            yield residual._Gate("axis", (1, 0.0))
+        elif stage == 1:
+            yield residual._Gate("axis", (0, 0.5))
+
+    monkeypatch.setattr(residual, "_propose", propose)
+    # Baseline, two openings, then one continuation per opening.
+    scores = iter(
+        [np.full(8, v) for v in [10, 6, 7]]
+        + [np.array([9.0] + [1.0] * 7), np.array([0.0] + [1.1] * 7)]
+    )
+    steps, trace = residual._grow(
+        x,
+        z,
+        target,
+        x[:8],
+        z[:8],
+        initial=residual._ridge(z, target),
+        errors=lambda pred: next(scores),
+        lookahead=True,
+    )
+    assert trace["alternative"]["rmse"][-1] < trace["greedy"]["rmse"][-1]
+    assert not trace["switched"]
+    assert steps[0].gate.rule[0] == 0

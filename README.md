@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/expert-value.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/lookahead.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where a shared regression misses a change in slope.** For numeric prediction, start with `fit_experts`. Its regression path starts with zero experts, searches residuals for a useful region and refits the shared and local coefficients whenever it adds a gate.
 
@@ -50,7 +50,11 @@ This API supports finite numeric features and unweighted, single-output regressi
 
 ## What does rescanning add?
 
-The [expert and search order study (Japanese)](docs/moe/expert-value.ja.md) kept the shared forests and both global regressions in the control. Under the same CPU time limit, adding expert search improved test RMSE by over 1% in 28 of 50 settings, stayed within 1% in 19 and worsened it by over 1% in three. Sixteen improvements came from synthetic data. Both new compressor settings got worse. A greedy first choice can also hide a better combination of experts.
+By default, the model tries two distinct first gates when available. It searches each path’s residuals for a second expert before choosing one path to continue. Set `lookahead=False` for the previous greedy search. When there was a choice, `model.history[0]["lookahead"]` reports both paths' validation errors and the decision.
+
+In the [lookahead study (Japanese)](docs/moe/lookahead.ja.md), test RMSE improved by 22.4% with two equally strong synthetic effects and 20.2% with opposing effects. It worsened by 1.17% with correlated switching variables. All five measured-data settings stayed within 1% of greedy search. Total training CPU time rose by 26.1% over 563 splits.
+
+The earlier [expert and search order study (Japanese)](docs/moe/expert-value.ja.md) kept the shared forests and both global regressions in the control. Under the same CPU time limit, adding expert search improved test RMSE by over 1% in 28 of 50 settings, stayed within 1% in 19 and worsened it by over 1% in three. Sixteen improvements came from synthetic data. Both new compressor settings got worse. A greedy first choice can also hide a better combination of experts.
 
 On 40 new synthetic series with two overlapping effects, the first candidates all missed the weaker region. Searching the updated residuals recovered it in all 40. Test RMSE fell from 2.003 to 0.747 compared with keeping the original candidates and refitting every coefficient.
 
@@ -174,7 +178,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the protocols for [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
+See the protocols for [lookahead](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 
