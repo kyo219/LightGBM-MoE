@@ -256,3 +256,93 @@ def test_shared_capacity_respects_leaf_limit(monkeypatch, grow):
     else:
         assert list(trees) == ["extra"]
     assert sum(tree.limit for tree in trees.values()) + 480 <= 4096
+
+
+def test_boundary_weights_follow_evidence_and_do_not_split_ties():
+    from lightgbm_moe.residual import _Gate
+
+    train = np.array([[-2.0], [0.0], [2.0], [3.0]])
+    valid = np.array([[1.0], [1.0], [2.0], [0.0]])
+    query = np.arange(-1, 4, 0.5)[:, None]
+    gate = _Gate("axis", (0, 1.0))
+    for gain, midpoint in [(0, 0.5), (1, 1.0), (-1, 0.0)]:
+        # The endpoints and rows beyond them give no evidence for a cut
+        # inside (0, 2). Opposite votes at the same coordinate cancel.
+        gate.fit_boundaries(train, valid, np.array([1.0, gain - 1, -1e4, 1e4]), 0.01)
+        weights = gate.weight(query, None, calibrated=True)
+        np.testing.assert_allclose(
+            weights, np.interp(query[:, 0], [0, 1, 2], [0, midpoint, 1])
+        )
+        np.testing.assert_array_equal(
+            gate.weight(train, None, calibrated=True), [0, 0, 1, 1]
+        )
+        np.testing.assert_array_equal(gate.weight(query, None), query[:, 0] > 1)
+
+
+@pytest.mark.parametrize("invert", [False, True])
+def test_region_uses_only_rows_where_the_term_matters(invert):
+    from lightgbm_moe.residual import _Gate
+
+    gate = _Gate("region", (((0, 0.0, False), (1, 0.0, True)), invert))
+    train = np.array([[-1.0, 1], [1, 1], [-0.01, -1], [0.01, -1]])
+    valid = np.array([[0.0, -2], [0, 2]])
+    gate.fit_boundaries(train, valid, np.array([-1e5, 1.0]), 0.01)
+    query = np.array([[-1.0, 1], [0, 1], [1, 1], [0, -1]])
+    np.testing.assert_allclose(
+        gate.weight(query, None, calibrated=True),
+        [1 - invert, 1, int(invert), int(invert)],
+    )
+    # With no support on the opposite side, the raw decision stays in force.
+    gate.fit_boundaries(train[:1], valid, np.ones(2), 1.0)
+    np.testing.assert_array_equal(
+        gate.weight(query, None, calibrated=True), gate.weight(query, None)
+    )
+
+
+def test_soft_adjustment_requires_agreement_and_stays_monotone():
+    from lightgbm_moe.residual import _bend, _strength
+
+    d = np.ones(10)
+    assert _strength(d, np.r_[d[:5], -d[5:]], 5) == 0
+    assert _strength(d, np.r_[d[:5], np.zeros(5)], 5) == 0
+    assert _strength(np.zeros_like(d), d, 5) == 0
+    assert _strength(d, d, 5) == pytest.approx(10 / 14)
+    assert _strength(d, -d, 5) == pytest.approx(-10 / 14)
+    assert 0 < _strength(0.01 * d, d, 5) < 0.001
+    p = np.linspace(0, 1, 1001)
+    for sign in [-1, 1]:
+        q = p + sign * _bend(p)
+        assert np.all(np.diff(q) >= 0)
+        np.testing.assert_array_equal(q[::500], [0, 0.5, 1])
+        assert np.max(np.abs(q - p)) < 0.097
+
+
+def test_boundary_miss_and_legacy_prediction(tmp_path):
+    x, y, _, _ = _data(seed=15009)
+    model = _fit(x, y)
+    test = x[5000:]
+    raw = model.predict(test, calibrated=False)
+    adjusted = model.predict(test)
+    assert np.linalg.norm(adjusted - y[5000:]) < 0.9 * np.linalg.norm(raw - y[5000:])
+    np.testing.assert_allclose(model.contributions(test, calibrated=False).sum(1), raw)
+    np.testing.assert_array_equal(
+        model.contributions(test)[:, 0],
+        model.contributions(test, calibrated=False)[:, 0],
+    )
+    path = tmp_path / "experts.json"
+    model.save_model(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["format"] == "residual-experts-v2"
+    loaded = lgb.ExpertRegressor.load_model(path)
+    np.testing.assert_allclose(loaded.predict(test), adjusted)
+    np.testing.assert_allclose(loaded.predict(test, calibrated=False), raw)
+    data["format"] = "residual-experts-v1"
+    for gate in data["gates"]:
+        gate.pop("curves", None)
+        gate.pop("strength", None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    legacy = lgb.ExpertRegressor.load_model(path)
+    np.testing.assert_allclose(legacy.predict(test), raw)
+    np.testing.assert_allclose(
+        legacy.gate_weights(test), model.gate_weights(test, calibrated=False)
+    )
