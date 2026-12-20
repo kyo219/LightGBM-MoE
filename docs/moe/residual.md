@@ -67,6 +67,20 @@ A threshold chosen early can become redundant on some rows after the model adds 
 
 The algorithm chooses the cut with the largest smaller saving. The saving must exceed the estimated noise variance times the natural logarithm of the training count, with a numerical floor of 1e-9 times training squared error. It refits all linear coefficients after each change, for up to four changes. The final revision replaces the original fit only if combined selection MSE falls and the calibration screen against the ungated fit still passes. The search keeps the gate types, features and orientations fixed. The blend is fit after this decision.
 
+## Learning the width of a transition
+
+If the inputs used to route experts may be noisy, try `fit_experts(..., boundary_noise=True)` and compare on separate test rows. The default is `False`. This option works with all four search settings and has no effect with `local=False`. It operates after prefix selection and ordinary threshold revision, before the joint regression enters the blend. In blend mode, either finalist can change.
+
+A threshold can be uncertain even when many training points lie close to it. On each side, some observations may fit the other side's regression much better. The model uses those errors to estimate how gradually to turn the correction on. It takes no noise parameter or regime labels.
+
+1. With at least 64 rows and fewer than 120,000 training feature values, try to describe each continuous gate's minority region (activation above or below 0.5) as a union of up to three feature tails. Each tail must correct at least 12 more classifications than it breaks. Mismatches may total at most 12% of the minority count. Keep unsupported gates in their original form. The number of experts stays fixed.
+2. Refit the trial rules jointly. Starting from ridge, use three reweighted solves with Huber weights and a cutoff of 2.5 times the residual scale. Estimate this scale as median absolute residual divided by 0.67449, floored at 1e-9 in normalized target units.
+3. For each condition where the other terms hold, take up to 48 training observations on each side. Let `q = 0.01 + 0.98 * sigmoid((left_error² - right_error²) / (2 * scale²))` describe the evidence for the right side, keeping the other experts fixed. Require at least 48 distinct observations with no ties and at least 10 effective assignments to each side.
+4. Try midpoints of consecutive values. For each midpoint, try a step and normal CDFs with widths of 0.5, 1, 2, 4, 8 and 16 times the local span divided by the row count. For right-side probability `p`, sum `log(q*p + (1-q)*(1-p))`. Skip fits that favor the widest setting or fail to beat a constant 0.5 by at least 18 log units. Weight each candidate by its exponentiated score times the adjacent input gap. Approximate this mixture with a normal CDF matching its mean and variance, including uncertainty in the location. Store 33 knots covering four standard deviations on each side.
+5. Sum the best log score gains over the best step within each rule. Keep a rule's inferred curves if the sum is at least one. Other gates revert to their original form. Require at least `log(1000)` total gain across qualifying rules and refit all coefficients with the smooth activations. On calibration rows, the result must still pass the original comparison with the ungated fit. On both selection sets together, any increase in mean absolute error over the chosen regression must be within one estimated standard error of the paired differences.
+
+These screens are heuristics. The fitted width can reflect model error, sampling and genuine gradual change as well as measurement error. In particular, the algorithm cannot reliably estimate an instrument's noise from labels. Existing gap interpolation applies to terms without a learned curve. In a successful fit, each affected growth entry in `model.history` records `boundary_noise` with the revised `gate` type and a `log_gains` list in condition order. A missing estimate has value `None`. Check `retained` as the blend may still discard the joint model. See the [paired study and limitations](boundary-noise.ja.md).
+
 ## How much of the correction to use
 
 After selection, the model freezes the experts, coefficients and blend. It then compares adjustments in the presence of other retained gates. Both selection sets are reused. Keep a separate test set for measuring the benefit.
@@ -89,7 +103,7 @@ In blend mode, a comparison always records both growth trajectories under `conti
 
 `model.history` lists successful growth steps with the gate type, validation RMSE and whether the step survived selection. An accepted revision records its original thresholds in `previous_cuts`. The growth RMSE describes the original discovery step. `model.weights` contains global blend coefficients. `model.gate_weights(X)` has one column per retained local correction, possibly zero columns. These values depend on the input. `model.contributions(X)` starts with the shared prediction, then the signed contribution of each gate, already weighted. Summing the columns reproduces `model.predict(X)`.
 
-To isolate the adjustment without refitting, pass `calibrated=False` to any of the three prediction methods. This disables the final activation adjustment only. The revised cuts, fitted coefficients and global blend stay fixed. Comparing against an earlier training method requires a separate fit.
+To isolate the adjustment without refitting, pass `calibrated=False` to any of the three prediction methods. This disables both the learned transition curves and the final activation adjustment. The selected rules, fitted coefficients and global blend stay fixed. With a learned curve disabled the gate uses the step from before the curve was estimated. Comparing against an earlier training method requires a separate fit.
 
 ```python
 before = loaded.predict(X_test, calibrated=False)

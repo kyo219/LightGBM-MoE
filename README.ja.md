@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/blend-selection.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/boundary-noise.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
 
 **LightGBM-MoE は、入力によって予測の仕方が変わるデータのための回帰ライブラリです。** 数値の予測には `fit_experts` を使います。全体に共通する関係を学び、残差から局所的に傾きが変わる領域を探します。専門家を追加するたびに、それまでの専門家の係数もまとめて学び直します。
 
@@ -67,6 +67,8 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 [適用量の調整を導入する前の21条件](docs/moe/refinement.ja.md)では、前回版に比べてRMSEが1%超改善したのは12条件で、残り9条件は±1%以内でした。改善の多くは合成データで、追加した外部データと圧縮機の5条件では暖房負荷だけが1%超改善しました。従来MoEと調整済み単体LightGBMにはそれぞれ20勝1敗で、不動産価格で負けました。[比較表](bench_results/refinement/summary.csv) · [前回の検証](docs/moe/replacement.ja.md)
 
 ## 境界付近でどこまで補正を使うか
+
+入力に測定誤差があるときは、`fit_experts(..., boundary_noise=True)` で担当を切り替える位置と幅を学習できます。[新しい16条件262分割の検証](docs/moe/boundary-noise.ja.md)では、既定の探索と組み合わせると、切り替え入力に標準偏差の2%の雑音を加えた合成50系列でテストRMSEが10.58%改善しました。実測の圧縮機では変化がなく、`lookahead="blend"` との併用で悪化が再現する別の合成例もあり、既定はオフです。
 
 条件を追加すると、最初の境界を決めた行を別の条件だけで拾えることがあります。選んだ専門家の組み合わせを使って古い境界を見直し、変更のたびに係数を解き直します。適用量を決めるときも、別の専門家を止めるだけで同じ誤差を解消できる場合は、その補正を評価しません。
 
@@ -182,7 +184,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ## 評価の再現
 
-数値回帰の比較は[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
+数値回帰の比較は[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
 
 この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
 

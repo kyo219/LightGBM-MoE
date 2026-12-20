@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/blend-selection.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/boundary-noise.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where a shared regression misses a change in slope.** For numeric prediction, start with `fit_experts`. Its regression path starts with zero experts, searches residuals for a useful region and refits the shared and local coefficients whenever it adds a gate.
 
@@ -67,6 +67,8 @@ On 40 new synthetic series with two overlapping effects, the first candidates al
 In the [earlier 21-condition evaluation before calibration](docs/moe/refinement.ja.md), test RMSE improved by more than 1% over the previous version in 12 conditions. The other nine stayed within 1%. Most gains came from synthetic series. Of the five conditions drawn from new datasets and compressor windows, only heating load improved by more than 1%. The new method beat both native mixture configurations and a tuned single LightGBM in 20 conditions, losing to both on real estate valuation. [Scores](bench_results/refinement/summary.csv) · [Previous evaluation](docs/moe/replacement.ja.md)
 
 ## How much correction should apply near a boundary?
+
+When routing inputs have measurement error, try `fit_experts(..., boundary_noise=True)` to learn the location and width of a transition. In a [262-split study (Japanese)](docs/moe/boundary-noise.ja.md), this reduced test RMSE by 10.58% with the default search on 50 synthetic fits with input noise at 2% of the feature standard deviation. Compressor results were unchanged, and combining it with `lookahead="blend"` caused repeatable losses in three other synthetic fits. The option is off by default.
 
 A later rule can cover the rows that originally determined an early cut. The model revisits the cuts using the full set of selected experts and refits the coefficients after each change. During calibration, a correction gets credit only for improvements that cannot be matched by omitting other corrections.
 
@@ -182,7 +184,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the protocols for [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
+See the protocols for [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 

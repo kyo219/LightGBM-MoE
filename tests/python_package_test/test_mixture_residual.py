@@ -859,3 +859,38 @@ def test_noisy_boundary_abstains_on_clean_steps():
     np.testing.assert_array_equal(baseline.predict(x[5000:]), trial.predict(x[5000:]))
     with pytest.raises(ValueError, match="boundary_noise"):
         _fit(x, y, boundary_noise="on")
+
+
+def test_noisy_candidate_must_still_pass_selection(monkeypatch):
+    from lightgbm_moe import residual
+
+    rng = np.random.default_rng(523)
+    x = rng.normal(size=(6000, 3))
+    y = (x[:, 0] > 0) * x[:, 1] * 4 + 0.1 * rng.normal(size=len(x))
+
+    def propose(*args, stage):
+        if stage == 0:
+            yield residual._Gate("axis", (0, 0.0))
+
+    seen = []
+
+    def candidate(gates, train, z, target):
+        seen.append(len(train))
+        # A wider transition still beats the ungated fit but loses to the step.
+        gate = residual._Gate("axis", (0, 0.0), (([-0.8, 0.8], [0.0, 1.0]),))
+        soft = gate.weight(train, z, calibrated=True)
+        design = np.column_stack([z, z * soft[:, None]])
+        return (
+            [gate],
+            residual._ridge(design, target),
+            {0: {"gate": gate.kind, "log_gains": [12.0]}},
+        )
+
+    monkeypatch.setattr(residual, "_propose", propose)
+    monkeypatch.setattr(residual, "_noisy_fit", candidate)
+    step = _fit(x, y, boundary_noise=False)
+    assert not seen
+    model = _fit(x, y, boundary_noise=True)
+    assert seen == [4000]
+    assert model.gates and model.history == step.history
+    np.testing.assert_array_equal(model.predict(x[5000:]), step.predict(x[5000:]))
