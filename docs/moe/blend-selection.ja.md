@@ -1,5 +1,7 @@
 # 共有の木に加えたときに役立つ専門家を選べるか
 
+> 過去の比較実験の記録です。現在の[公開API](residual.md)はデータだけを受け取り、本文中の方式指定は実験用コードに移りました。[現在の自動選択と検証](automatic.ja.md)
+
 `fit_experts` に `lookahead="blend"` を追加した。共有の木と混ぜた最終予測で、成長中の選択を一度だけ見直す。未使用の36条件558分割で、前回の探索に比べてテストRMSEが1%超改善したのは6条件、1%超悪化したのは0条件。学習CPU時間は10.5%増えた。
 
 **既定は従来の `lookahead=True` のままにした。** [事前の候補基準](../../bench_results/blend_selection/plan.ja.md)は満たしたが、実測で選択が変わったのは33分割中1件だけだった。さらに、切り替えを決める入力にノイズがある場合、テスト行を取り直しても大きな悪化が残る。
@@ -128,12 +130,12 @@ PYTHONPATH=examples python - <<'PY'
 import numpy as np
 from pathlib import Path
 from benchmark_continuation import data, trace
-from lightgbm_moe import fit_experts
+from lightgbm_moe.residual import _fit_experts
 from report_expert_value import read
 
 for row in read(Path("bench_results/continuation/folds.csv")).itertuples():
     x, y, (a, b, c, t) = data((row.group, row.task, row.fold))
-    model = fit_experts(x[a], y[a], validation=(x[b], y[b]),
+    model = _fit_experts(x[a], y[a], validation=(x[b], y[b]),
                         calibration=(x[c], y[c]), lookahead="blend")
     score = np.sqrt(np.mean((model.predict(x[t]) - y[t]) ** 2))
     expected = row.other if trace(model).get("switched") else row.greedy

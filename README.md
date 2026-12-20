@@ -2,11 +2,11 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/boundary-noise.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/automatic.ja.md) · [Native mixture comparison](#four-way-comparison)
 
-**LightGBM-MoE learns local corrections where a shared regression misses a change in slope.** For numeric prediction, start with `fit_experts`. Its regression path starts with zero experts, searches residuals for a useful region and refits the shared and local coefficients whenever it adds a gate.
+**LightGBM-MoE learns local corrections where shared trees miss a change in slope.** Pass training, validation and calibration data to `fit_experts`. It chooses the number of experts, search depth, transition widths and blend weights automatically. The training API has no tuning parameters.
 
-Up to four experts can overlap. Their signed corrections add to a shared prediction. Inspect how each term affects a row, including rows where no expert helps.
+Zero to four experts can contribute to a row. Their signed corrections add to a shared prediction.
 
 ## Quick start
 
@@ -21,7 +21,7 @@ python -m pip install ./python-package
 
 For an editable install, run `python -m pip install -e ./python-package` from the repository root.
 
-This example reverses a slope based on two features. Split the rows into training, validation, calibration and final testing. Both middle sets help select path lengths, fit blend weights and calibrate gates, so keep the last set untouched until evaluation.
+This example reverses a slope based on two features. Split the rows into training, validation, calibration and final testing. Both middle sets help fit the blend and may supply a final local correction. Keep the last set untouched until evaluation.
 
 ```python
 import numpy as np
@@ -44,15 +44,26 @@ np.testing.assert_allclose(parts.sum(axis=1), pred)
 print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 ```
 
-Inspect accepted and discarded stages with `model.history`. Use `model.gate_weights(test)` for local activation, which can overlap. The first column of `parts` contains the shared prediction. The remaining columns contain the contributions of the retained experts. Use `model.predict(test, calibrated=False)` to see the same model before gate calibration.
+Inspect accepted and discarded stages with `model.history`. Use `model.gate_weights(test)` for local activation, which can overlap. The first column of `parts` contains the shared prediction. The remaining columns contain the contributions of the retained experts. Use `model.predict(test, calibrated=False)` to disable gate adjustments while keeping the fitted coefficients.
 
 This API supports finite numeric features and unweighted, single-output regression. [API and migration](docs/moe/residual.md) · [Evaluation and limitations (Japanese)](docs/moe/joint-routing.ja.md) · [Frozen-gate comparison (Japanese)](docs/moe/rediscovery.ja.md)
 
-## What does rescanning add?
+## When does the model add an expert?
 
-By default, when two different openings qualify, `fit_experts` tries a second expert on each path. If the first choice still leads clearly, only that path continues. On a tie or a reversal the model can explore both paths up to four experts, then fit the blend once. Use `lookahead="two_step"` to commit at step two or `lookahead=False` to choose one expert at a time. When the search compares two paths, `model.history[0]["lookahead"]` records the decision.
+1. Start with a global regression. Search its residuals for a local change in slope and refit all coefficients after each addition. If competing paths remain close, explore both further.
+2. Revisit early thresholds. Estimate transition widths when the evidence favors gradual change. Fit a blend with shared trees. The joint regression can receive zero weight.
+3. **Search the errors of the blended prediction.** A final expert can fill a remaining slot if the correction works when validation and calibration exchange roles and also helps on training rows. This leaves all earlier contributions intact.
 
-Use `lookahead="blend"` to compare the two paths after blending and calibration. In [558 new splits (Japanese)](docs/moe/blend-selection.ja.md), test RMSE improved by over 1% in six of 36 settings and worsened by over 1% in none. Training CPU time rose by 10.5%. Only one real-data split changed. Large losses recurred on individual synthetic fits with noisy inputs near a boundary, so this mode remains optional.
+`model.history` records path comparisons under `lookahead`, inferred transitions under `boundary_noise` and a final correction under `residual_fit` when applicable. If you used an earlier build of this PR, remove `local`, `lookahead` and `boundary_noise` from training calls. Existing saved models still load.
+
+The final search found a first expert on three of 62 real-data splits. All three improved, on the same compressor. The pooled RMSE change across compressor splits was −0.022%. In a separate synthetic test with input noise of standard deviation 0.02, pooled RMSE fell by 12.27%, with one fit worsening by 13.60%.
+
+[Automatic selection study and limitations (Japanese)](docs/moe/automatic.ja.md) · [Results by setting](bench_results/automatic/summary.csv)
+
+<details>
+<summary>Earlier studies</summary>
+
+In the [transition width study (Japanese)](docs/moe/boundary-noise.ja.md), test RMSE fell by 10.58% on 50 synthetic fits with input noise at 2% of the feature standard deviation. Combining it with [path selection after blending](docs/moe/blend-selection.ja.md) led to reproducible losses in other settings. The current fit selects its path during growth.
 
 In the preceding [761-split study (Japanese)](docs/moe/continuation.ja.md), the default reduced test RMSE by 1.75% on synthetic data with opposing effects compared with choosing at step two. All five real-data settings were unchanged. Total training CPU time rose by 7.3%.
 
@@ -66,13 +77,7 @@ On 40 new synthetic series with two overlapping effects, the first candidates al
 
 In the [earlier 21-condition evaluation before calibration](docs/moe/refinement.ja.md), test RMSE improved by more than 1% over the previous version in 12 conditions. The other nine stayed within 1%. Most gains came from synthetic series. Of the five conditions drawn from new datasets and compressor windows, only heating load improved by more than 1%. The new method beat both native mixture configurations and a tuned single LightGBM in 20 conditions, losing to both on real estate valuation. [Scores](bench_results/refinement/summary.csv) · [Previous evaluation](docs/moe/replacement.ja.md)
 
-## How much correction should apply near a boundary?
-
-When routing inputs have measurement error, try `fit_experts(..., boundary_noise=True)` to learn the location and width of a transition. In a [262-split study (Japanese)](docs/moe/boundary-noise.ja.md), this reduced test RMSE by 10.58% with the default search on 50 synthetic fits with input noise at 2% of the feature standard deviation. Compressor results were unchanged, and combining it with `lookahead="blend"` caused repeatable losses in three other synthetic fits. The option is off by default.
-
-A later rule can cover the rows that originally determined an early cut. The model revisits the cuts using the full set of selected experts and refits the coefficients after each change. During calibration, a correction gets credit only for improvements that cannot be matched by omitting other corrections.
-
-In a [paired comparison with the previous version](docs/moe/joint-routing.ja.md), RMSE improved by more than 1% in six conditions out of 22 synthetic and two compressor settings. The other 18 stayed within 1%. Most gains came from revising the cuts. The largest regression on an individual series was 31.09% with measurement noise. [Scores](bench_results/joint_routing/summary.csv) · [Earlier comparison with native MoE](docs/moe/trust.ja.md)
+</details>
 
 ## When you need regime probabilities
 
@@ -184,7 +189,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the protocols for [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
+See the protocols for [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 

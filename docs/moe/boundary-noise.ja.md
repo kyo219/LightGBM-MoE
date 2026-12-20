@@ -1,6 +1,8 @@
 # 測定誤差で担当が曖昧な行をどう予測するか
 
-**切り替えに使う入力が少し揺れるときは、担当を切り替える位置と幅を学習すると改善した。** `fit_experts(..., boundary_noise=True)` で試せる。既定の探索と組み合わせるのを最初の比較に勧める。新しい主条件50系列でテストRMSEが10.58%改善した。今回の圧縮機では効果が確認できなかったため、既定はオフのままにした。
+> 過去の比較実験の記録です。現在の[公開API](residual.md)はデータだけを受け取り、本文中の方式指定は実験用コードに移りました。[現在の自動選択と検証](automatic.ja.md)
+
+**切り替えに使う入力が少し揺れるときは、担当を切り替える位置と幅を学習すると改善した。** 当時の設定は `boundary_noise=True`。現在は候補の採否を自動で決める。新しい主条件50系列でテストRMSEが10.58%改善した。今回の圧縮機では効果が確認できなかったため、この実験の時点では既定をオフにした。
 
 [事前計画](../../bench_results/boundary_noise/plan.ja.md) · [16条件の集計](../../bench_results/boundary_noise/summary.csv) · [全262分割](../../bench_results/boundary_noise/folds.csv) · [使い方](residual.md#learning-the-width-of-a-transition)
 
@@ -92,7 +94,7 @@ CPU時間の合計は成長時の選択で227.67秒から230.42秒（+1.21%）�
 3. 段差と、異なる位置・幅の正規分布の累積分布関数を比較する。観測に合う候補ほど重くして、位置の不確かさを含む曲線を推定する。ある条件に明確な幅がなくても、同じルールの他の条件に根拠があれば位置を推定し直す。
 4. 根拠が十分なら、連続的な担当の重みで全係数を解き直す。確認用の行で専門家なしを上回り、さらに変更前に対する絶対誤差の悪化が許容範囲内なら、共有の木との混合に使う。[詳細な採用条件](residual.md#learning-the-width-of-a-transition)と[実装](../../python-package/lightgbm_moe/_boundary_noise.py)を参照。
 
-`boundary_noise=True` は `lookahead` と独立に使える。実際に適用された専門家は `model.history` の各項目で `retained` が真かつ `boundary_noise` があるもの。保存形式は既存のv2。推論時の `calibrated=False` は学習した曲線を無効にするが、ルール、係数や混合比は元に戻らない。効果を比較するには同じ分割で `boundary_noise=False` でも学習する。
+比較実験では境界推定と探索方法を独立に切り替えた。実際に適用された専門家は `model.history` の各項目で `retained` が真かつ `boundary_noise` があるもの。保存形式は既存のv2。推論時の `calibrated=False` は学習した曲線を無効にするが、ルール、係数や混合比は元に戻らない。効果の比較には同じ分割での再学習を使った。
 
 ## 比較条件と再現
 

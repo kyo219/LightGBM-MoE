@@ -1,5 +1,7 @@
 # 専門家の効果と最初の選択
 
+> 過去の比較実験の記録です。現在の[公開API](residual.md)はデータだけを受け取り、本文中の方式指定は実験用コードに移りました。[現在の自動選択と検証](automatic.ja.md)
+
 **専門家が効く条件はある。最初の一人で探索の行き先も変わる。** 二つの傾きが同じ強さで切り替わる合成データでは、初手で負けた候補が2段目で40系列中39系列逆転した。一方、実測で訓練時にほぼ見なかった低圧状態が続くと、専門家は共有モデルの過大予測をさらに大きくした。
 
 対象は [`75e8a2b2` の数値回帰](../../python-package/lightgbm_moe/residual.py)。この調査で公開APIや既定の学習手順は変えていない。二経路の探索と個別削除は診断用。[評価計画](../../bench_results/expert_value/plan.ja.md) · [条件別RMSE](../../bench_results/expert_value/summary.csv) · [分割別RMSE](../../bench_results/expert_value/folds.csv) · [順序の集計](../../bench_results/expert_value/order_summary.csv)
