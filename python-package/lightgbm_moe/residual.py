@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -463,14 +464,14 @@ def _grow(x, z, target, valid, zv, *, initial, errors, lookahead):
 
     openings = sorted(candidates([]), key=lambda s: s.mse)
     if not openings:
-        return [], None
+        return [[]], None
     steps = [openings[0]]
     other = _alternative(openings) if lookahead else None
     del openings
     advance(steps)
     if other is None:
         finish(steps)
-        return steps, None
+        return [steps], None
 
     alternative = [other]
     advance(alternative)
@@ -479,20 +480,25 @@ def _grow(x, z, target, valid, zv, *, initial, errors, lookahead):
     winner, runner = (alternative, steps) if switched else (steps, alternative)
     comparison = {"greedy": summary(steps), "alternative": summary(alternative), "switched": switched}
     finish(winner)
-    if lookahead != "two_step" and len(runner) == 2 and _continue_both(gain, se):
-        finish(runner)
+    reconsider = lookahead != "two_step" and len(runner) == 2 and _continue_both(gain, se)
+    if not reconsider and lookahead != "blend":
+        return [winner], comparison
+    finish(runner)
+    if reconsider:
         # Returning to the original leader requires one standard error of
         # evidence. A second attempt by the alternative needs a larger margin.
         gain, se = _paired_gain(winner, runner)
         if gain > (1 if switched else 2) * se:
-            winner = runner
+            winner, runner = runner, winner
             comparison["switched"] = not switched
-        comparison["continuation"] = {
-            "initial_switch": switched,
-            "greedy": summary(steps),
-            "alternative": summary(alternative),
-        }
-    return winner, comparison
+    comparison["continuation"] = {
+        "initial_switch": switched,
+        "greedy": summary(steps),
+        "alternative": summary(alternative),
+    }
+    # Both finalists are fixed before seeing a calibration label. The first
+    # is exactly the path that adaptive growth would have returned on its own.
+    return ([winner, runner] if lookahead == "blend" else [winner]), comparison
 
 
 def _joint(x, y, z, valid, labels, *, zv, growth_rows, lookahead=True):
@@ -505,15 +511,20 @@ def _joint(x, y, z, valid, labels, *, zv, growth_rows, lookahead=True):
     def errors(prediction):
         return (offset + scale * prediction - labels[:growth_rows]) ** 2
 
-    steps, comparison = _grow(
+    paths, comparison = _grow(
         x, z, normalized, valid[:growth_rows], zv[:growth_rows], initial=initial, errors=errors, lookahead=lookahead
     )
+
+    def select(steps):
+        return _select_prefix(steps, x, z, normalized, valid, labels, zv, growth_rows, offset, scale, initial)
+
+    return [select(steps) for steps in paths], comparison
+
+
+def _select_prefix(steps, x, z, normalized, valid, labels, zv, growth_rows, offset, scale, initial):
+    """Confirm and revise one fixed path independently of any competitor."""
     gates = [s.gate for s in steps]
     history = [{"gate": s.gate.kind, "growth_rmse": float(np.sqrt(s.mse))} for s in steps]
-    if comparison is not None:
-        history[0]["lookahead"] = comparison
-
-    # Only the winning branch participates in prefix selection and calibration.
     check = np.column_stack([zv, *(zv * gate.weight(valid, zv)[:, None] for gate in gates)])
     path = []
     for coef in [initial, *(s.beta for s in steps)]:
@@ -625,13 +636,27 @@ def _prefix(model, limit, leaves, valid, labels):
     return Booster(model_str=model.model_to_string(num_iteration=min(rounds, key=mse)))
 
 
-def _blend(x, y, valid, labels, choices, *, gated):
+def _shared_forests(x, y, valid, labels):
+    """Share fitted prefixes and selection predictions within one fit only."""
+
+    @cache
+    def get(name, config, *, truncate=True):
+        model = _forest(x, y, name, config)
+        if not truncate:
+            return model, None
+        model = _prefix(model, *config[:2], valid, labels)
+        return model, pred(model, valid)
+
+    return get
+
+
+def _blend(x, y, valid, labels, choices, *, gated, shared=None):
     """Reassign shared tree capacity, reserving 480 leaves for the gates."""
+    if shared is None:
+        shared = _shared_forests(x, y, valid, labels)
     trees = {}
     for name, config in _TREES.items():
-        model = _forest(x, y, name, config)
-        trees[name] = _prefix(model, *config[:2], valid, labels)
-    choices.update((name, pred(model, valid)) for name, model in trees.items())
+        trees[name], choices[name] = shared(name, config)
 
     def score(candidates, consensus=None):
         values = np.stack(list(candidates.values()))
@@ -645,7 +670,7 @@ def _blend(x, y, valid, labels, choices, *, gated):
     if trees["deep"].current_iteration() == limit // leaves and weights["deep"] > 0.5:
         # When the biggest forest hits its cap and dominates, trade smaller
         # forests for longer prefixes, weakest first. Always keep the joint fit.
-        longer = _forest(x, y, "deep", (3584, leaves, *params))
+        longer, _ = shared("deep", (3584, leaves, *params), truncate=False)
         small = sorted((k for k in trees if k != "deep"), key=weights.get)
         candidates = choices.copy()
         for k, cap in zip(small, (2560, 3072, 3584), strict=True):
@@ -660,9 +685,9 @@ def _blend(x, y, valid, labels, choices, *, gated):
         # An early stop leaves room for another short path. Hold the original
         # consensus fixed so a discarded proposal cannot change row weights.
         config = (512, 32, 0.25, 2, 1.0, 1.0)
-        extra = _prefix(_forest(x, y, "extra", config), *config[:2], valid, labels)
+        extra, prediction = shared("extra", config)
         consensus = np.median(np.stack(list(choices.values())), axis=0)
-        loss, alternative = score({**choices, "extra": pred(extra, valid)}, consensus)
+        loss, alternative = score({**choices, "extra": prediction}, consensus)
         if loss < best and alternative["extra"] > 0:
             weights = alternative
             trees["extra"] = extra
@@ -803,6 +828,36 @@ def _rows(x, y, minimum, columns=None):
     return x, y
 
 
+def _compare_blends(current, challenger, split):
+    """Score calibrated predictions on the two selection partitions."""
+
+    def scores(error):
+        return {
+            "rmse": float(np.sqrt(np.mean(error**2))),
+            "calibration_rmse": float(np.sqrt(np.mean(error[split:] ** 2))),
+            "calibration_mae": float(np.mean(np.abs(error[split:]))),
+        }
+
+    a, b = scores(current), scores(challenger)
+    gain = np.abs(current) - np.abs(challenger)
+    se = gain.std(ddof=1) / np.sqrt(len(gain))
+    # Ignore tiny differences and improvements driven by one large miss.
+    # Calibration rows do not participate in the preceding gate search.
+    replace = (
+        b["rmse"] < 0.99 * a["rmse"]
+        and gain.mean() > se
+        and b["calibration_rmse"] < a["calibration_rmse"]
+        and b["calibration_mae"] < a["calibration_mae"]
+    )
+    return {
+        "incumbent": a,
+        "challenger": b,
+        "mae_gain": float(gain.mean()),
+        "mae_se": float(se),
+        "replaced": bool(replace),
+    }
+
+
 def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True):
     """Fit a residual expert regressor on three disjoint sets of rows.
 
@@ -812,11 +867,14 @@ def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True):
     For time series, use consecutive partitions in chronological order.
     With lookahead=True, keep two promising openings for up to four steps
     on a tie or reversal after step two. Use lookahead="two_step" to commit
-    at step two or False for greedy discovery. Set local=False to omit the
-    joint regression entirely.
+    at step two or False for greedy discovery. With lookahead="blend",
+    finish both openings and compare their final ensembles using validation
+    and calibration. Set local=False to omit the joint regression entirely.
     """
-    if not isinstance(lookahead, (bool, np.bool_)) and lookahead != "two_step":
-        raise ValueError('lookahead must be True, False or "two_step"')
+    if not isinstance(lookahead, (bool, np.bool_)) and not (
+        isinstance(lookahead, str) and lookahead in ("two_step", "blend")
+    ):
+        raise ValueError('lookahead must be True, False, "two_step" or "blend"')
     if not all(isinstance(pair, (tuple, list)) and len(pair) == 2 for pair in (validation, calibration)):
         raise ValueError("Expected validation and calibration (features, targets) pairs")
     for a, b, c in ((x, validation[0], calibration[0]), (y, validation[1], calibration[1])):
@@ -842,27 +900,43 @@ def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True):
     shared = linear(x, y)
     base = shared.coef.copy()
     base[:-1] *= scale / shared.scale
-    choices = {"ridge": zv @ base}
-    gates, coefficients, history = [], np.zeros_like(base)[None, :], []
-    if local:
-        gates, coefficients, history = _joint(
-            x, y, z, valid, labels, zv=zv, growth_rows=len(first), lookahead=lookahead
-        )
-        joint = zv @ coefficients[0]
-        for gate, effect in zip(gates, coefficients[1:], strict=True):
-            joint += gate.weight(valid, zv) * (zv @ effect)
-        choices["joint"] = joint
-    trees, weights = _blend(x, y, valid, labels, choices, gated=bool(gates))
-    unblended = coefficients
-    coefficients = unblended * weights.get("joint", 0)
-    coefficients[0] += weights["ridge"] * base
-    if weights.get("joint", 0) == 0:
-        gates, coefficients = [], coefficients[:1]
-    for i, entry in enumerate(history):
-        entry["retained"] = i < len(gates)
-    model = ExpertRegressor(center, scale, coefficients, gates, trees, history, weights)
-    if gates:
-        _calibrate(
-            model, x, y, valid, labels, z=z, zv=zv, split=len(first), coefficients=unblended, joint=choices["joint"]
-        )
+    split = len(first)
+    forests = _shared_forests(x, y, valid, labels)
+
+    def assemble(gates, coefficients, history):
+        choices = {"ridge": zv @ base}
+        if local:
+            joint = zv @ coefficients[0]
+            for gate, effect in zip(gates, coefficients[1:], strict=True):
+                joint += gate.weight(valid, zv) * (zv @ effect)
+            choices["joint"] = joint
+        trees, weights = _blend(x, y, valid, labels, choices, gated=bool(gates), shared=forests)
+        unblended = coefficients
+        coefficients = unblended * weights.get("joint", 0)
+        coefficients[0] += weights["ridge"] * base
+        if weights.get("joint", 0) == 0:
+            gates, coefficients = [], coefficients[:1]
+        for i, entry in enumerate(history):
+            entry["retained"] = i < len(gates)
+        model = ExpertRegressor(center, scale, coefficients, gates, trees, history, weights)
+        if gates:
+            _calibrate(
+                model, x, y, valid, labels, z=z, zv=zv, split=split, coefficients=unblended, joint=choices["joint"]
+            )
+        return model
+
+    if not local:
+        return assemble([], np.zeros_like(base)[None, :], [])
+    candidates, comparison = _joint(x, y, z, valid, labels, zv=zv, growth_rows=split, lookahead=lookahead)
+    model = assemble(*candidates[0])
+    if len(candidates) == 2:
+        other = assemble(*candidates[1])
+        decision = _compare_blends(model.predict(valid) - labels, other.predict(valid) - labels, split)
+        decision["growth_switched"] = comparison["switched"]
+        comparison["blend"] = decision
+        if decision["replaced"]:
+            model = other
+            comparison["switched"] = not comparison["switched"]
+    if comparison is not None:
+        model.history[0]["lookahead"] = comparison
     return model

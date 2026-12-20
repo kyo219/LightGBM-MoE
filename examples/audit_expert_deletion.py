@@ -22,7 +22,7 @@ def refit(gates):
         beta = m._ridge(np.column_stack(blocks), (y - y.mean()) / scale)
         coefficients = (scale * beta).reshape(len(gates) + 1, -1)
         coefficients[0, -1] += y.mean()
-        return list(map(copy_gate, gates)), coefficients, []
+        return [(list(map(copy_gate, gates)), coefficients, [])], None
 
     return fixed_path
 

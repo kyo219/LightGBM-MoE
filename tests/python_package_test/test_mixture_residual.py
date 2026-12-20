@@ -571,7 +571,7 @@ def test_lookahead_keeps_greedy_when_one_row_drives_the_gain(monkeypatch):
         [np.full(8, v) for v in [10, 6, 7]]
         + [np.array([9.0] + [1.0] * 7), np.array([0.0] + [1.1] * 7)]
     )
-    steps, trace = residual._grow(
+    (steps,), trace = residual._grow(
         x,
         z,
         target,
