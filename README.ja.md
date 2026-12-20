@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/evolution.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/sparse.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
 
 **LightGBM-MoE は、共有の木だけでは予測しにくい領域を見つけ、そこで専門家による補正を加える回帰ライブラリです。** `fit_experts` に訓練・検証・確認用のデータを渡すと、専門家の人数、探索の深さ、担当の切り替え方、共有の木との混合比を自動で決めます。学習時に指定するハイパーパラメータはありません。
 
@@ -53,13 +53,14 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 1. 全体の回帰から始め、残差に局所的な傾きの違いがあれば専門家を追加し、全員の係数を更新します。最初の候補が僅差なら複数の経路を先まで試します。
 2. 担当を切り替える境界の位置を見直します。段差より緩やかな切り替えが適している場合は幅も推定します。共有の木との混合比を学習し、役に立たない経路は外せます。
-3. **混合後の誤差を繰り返し調べます。** 新しい専門家の追加、既存の専門家の再推定、交代、削除を比べます。追加判断用と確認用を入れ替えても改善し、訓練行でも改善する候補がなくなると止まります。最初の探索は4人までですが、混合後は5人以上になることもあります。
+3. **混合後の誤差を繰り返し調べます。** 追加、再推定、交代、削除を比べます。初期探索は4人までですが、混合後は5人以上になることもあります。
+4. 小さな領域で1つの傾きだけが変わる場合も探します。新しい補正だけで十分なら以前の専門家を外し、重複する境界をまとめます。
 
 `model.history` に経路の比較は `lookahead`、境界の幅の推定は `boundary_noise`、混合後に追加した専門家は `residual_fit` として残ります。いずれも診断用の記録です。開発中の旧版から更新する場合、学習呼び出しから `local`、`lookahead`、`boundary_noise` を外してください。保存済みのモデルはそのまま読み込めます。
 
-強い局所効果を6つ仕込んだ合成20系列で、混合後に1人だけ追加できた旧版と比べてテストRMSEが22.58%下がりました。最初の4人を全員入れ替えた例もあります。圧縮機の実測では108分割中7分割で改善し、101分割は同点。合算RMSEの改善は0.192%で、誤差上位1%のRMSEは0.007%悪化しました。
+弱い局所効果を6つ埋め込んだ合成20系列で、テストRMSEは[前回の反復探索](docs/moe/evolution.ja.md)から9.30%下がりました。初期の局所回帰を外した試験では、正解領域と担当の平均IoUが0.089から0.993に上がりました。通常版では6領域に対して平均10人が残ります。圧縮機の未使用26分割では1分割だけ改善し、合算RMSEの改善は約0.00075%でした。
 
-[反復学習の検証と限界](docs/moe/evolution.ja.md) · [条件別の結果](bench_results/evolution/summary.csv) · [前回の自動選択](docs/moe/automatic.ja.md)
+[弱い傾きの探索と統合](docs/moe/sparse.ja.md) · [条件別の結果](bench_results/sparse/summary.csv) · [前回の反復学習](docs/moe/evolution.ja.md)
 
 <details>
 <summary>過去の実験で確認したこと</summary>
@@ -190,7 +191,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ## 評価の再現
 
-数値回帰の比較は[反復学習](docs/moe/evolution.ja.md#再現)、[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
+数値回帰の比較は[弱い傾きの探索](docs/moe/sparse.ja.md#再現)、[反復学習](docs/moe/evolution.ja.md#再現)、[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
 
 この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
 

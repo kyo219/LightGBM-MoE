@@ -99,15 +99,30 @@ The shared forests can explain a pattern that the initial joint regression strug
 
 For each move, estimate the free slopes by ridge regression on the validation rows and score them on calibration rows. Reverse the roles while keeping all gates fixed. Compare with the incumbent evaluated the same way, starting with the original blended residuals. In **each direction**, both squared and absolute error must fall even after subtracting the largest individual saving for that loss. This limits the influence of a single row. Fit the slopes on both sets together and require squared error to fall on the combined rows and separately on the training rows. Among eligible proposals choose the largest total reduction in the two exchanged squared errors. Training rows only have veto power at this step.
 
-The initial four-expert cap bounds the subset enumeration used in calibration. Later moves add no trees and require no subset enumeration. Each joint solve after blending uses at most as many coefficients as rows in the smaller selection set. Accepted new gates cannot repeat a binary assignment on the combined selection sets, even after retirement. The number of assignments is finite and each initial expert can be released only once. The loop stops when no eligible move improves the current fit. This is a local stopping rule. Dense solves grow more expensive as experts accumulate.
+The initial four-expert cap bounds the subset enumeration used in calibration. Later moves add no trees and require no subset enumeration. Each joint solve after blending uses at most as many coefficients as rows in the smaller selection set. At this stage accepted new gates cannot repeat a binary assignment on the combined selection sets, even after retirement. The number of assignments is finite and each initial expert can be released only once. The loop stops when no eligible move improves the current fit. This is a local stopping rule. Dense solves grow more expensive as experts accumulate.
 
 Both selection sets have already influenced the fit. The validation rows also propose boundaries. **Keep a separate test set** to measure generalization. For time series, all training and selection observations must precede evaluation. See the [paired study](evolution.ja.md).
+
+## One slope at a time
+
+A full local regression estimates a coefficient for every feature plus an intercept. A small region may only have enough evidence for a change in one slope. When the preceding loop stops, the [single-slope search](../../python-package/lightgbm_moe/_sparse.py) tries a less expensive correction in terms of fitted parameters.
+
+1. For each training feature, compare a single slope with separate slopes on either side of every eligible cut. Use the reduction in ridge loss for the strongest changing slope of **another** standardized feature. Ties stay on the same side. The two sides need the same minimum training size as above.
+2. Consider the two strongest axes. Each proposed correction is a coefficient times one standardized feature, active on the less common side of the split. A feature pair can enter only once in this stage. This limits the search when a feature has several distinct transitions.
+3. Estimate all the new slopes together. Exchange validation and calibration as above. In each direction also require a total squared-error reduction greater than the current MSE times the natural logarithm of the number of rows being scored. This is a search penalty for one extra slope. It has no significance-level interpretation.
+4. Estimate final coefficients on training, validation and calibration together. Tree residuals can be much smaller on training rows, so this step can temper the size of the correction. Require squared error to decrease on training rows and separately on the selection sets combined. Choose the eligible proposal with the largest total exchanged saving and repeat until no candidate qualifies or the slope count reaches the smaller selection size.
+
+### Consolidation
+
+After adding slopes, try removing an older expert and refitting the new slopes to cover its contribution. Repeat while the same exchanged and pooled checks pass. There is no extra slope penalty for a removal. The original tree blend stays fixed.
+
+The last pass considers adjacent hard steps on the same feature. It skips learned curves, projections, multi-condition rules and tree gates. Equal thresholds permit an exact rewrite. With complementary sides and linear effects `L` and `R`, the prediction is `L + I(x > cut) * (R - L)`. The common affine term moves into the shared column. **This can change the breakdown of a prediction while preserving its total.** With distinct thresholds the algorithm tries using either endpoint. Only the rows between them can change predictions. Each of the three data sets must show reductions in both losses after removing the largest individual saving. See the [experiment and limitations](sparse.ja.md).
 
 ## Inspecting the result
 
 When the search compared two openings, `model.history[0]["lookahead"]` contains `greedy` and `alternative`. Each records the first `gate` type and a list of one or two validation `rmse` values before blending. The boolean `switched` identifies the final choice of the alternative, even if calibration or blending later dropped the experts. If the provisional runner-up was allowed to continue, `continuation` records `initial_switch` at step two and the full `greedy` and `alternative` trajectories. A failed attempt adds no new RMSE value. The `lookahead` field is absent if there was no comparison. This is training metadata. Loading existing models preserves their predictions.
 
-`model.evolution` logs the accepted moves and the final `stop`. Each `added`, `removed` and `refitted` index refers to a zero-based position in `model.history`, even after a gate is discarded. The validation and calibration MSE gains use exchanged slope estimates. The pooled and training gains measure the combined fit against its predecessor. These numbers describe the entire move. A new gate's history record stores its original `rule` and `residual_fit` gains. The final columns of `contributions` follow history order, skipping entries with `retained=False`.
+`model.evolution` logs the accepted moves and the final `stop`. Each `added`, `removed`, `kept` and `refitted` index refers to a zero-based position in `model.history`, even after a gate is discarded. The validation and calibration MSE gains use exchanged slope estimates. The pooled and training gains measure the combined fit against its predecessor. These numbers describe the entire move. A new gate's history record stores its original `rule` and `residual_fit` gains. The final columns of `contributions` follow history order, skipping entries with `retained=False`.
 
 ```python
 for event in loaded.evolution:
@@ -116,6 +131,8 @@ active = [i for i, step in enumerate(loaded.history) if step["retained"]]
 for column, history_id in enumerate(active, start=1):
     print(column, history_id, loaded.history[history_id]["gate"])
 ```
+
+A `sparse` event adds a gate with its original slope feature in `history[added]["slope"]`. An `absorb` event removes an older expert after the new slopes have been refitted. A `merge` event records `kept`, `removed`, the resulting `rule` and whether the rewrite is `exact`. Merges do not record fitted coefficient gains. The surviving history entry keeps its original metadata and stores the resulting step in `merged_rule`.
 
 The stop reason is `constant`, `insufficient_rows` or `no_improving_move`. Earlier saved files without this log load with an empty list. Learning happens inside one call to `fit_experts`. Prediction never updates the model.
 

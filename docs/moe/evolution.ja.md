@@ -1,5 +1,7 @@
 # 混合した後にも専門家を育て直せるか
 
+このページは `269bbdd9` 時点の検証記録です。現在の[弱い傾きの探索と統合](sparse.ja.md)では、下の7人の例もさらに統合されます。
+
 **最初に見逃した領域を、学習の途中で拾い直せた。** 6つの強い局所効果を持つ合成データで、テストRMSEは旧版から22.58%下がった。正解の領域と専門家の担当の重なりも0.379から0.801に上がった。一方、圧縮機の実測では108分割中7分割で改善し、残りは同点。合算RMSEの改善は0.192%で、改善した時期に偏りがあった。
 
 [検証計画](../../bench_results/evolution/plan.ja.md) · [実装](../../python-package/lightgbm_moe/_evolution.py) · [APIと移行](residual.md) · [前回の比較](automatic.ja.md)
@@ -21,11 +23,10 @@
 リポジトリ直下で `PYTHONPATH=examples` を設定すると、次の例で各操作の履歴を確認できる。
 
 ```python
-from benchmark_evolution import multiple
-import lightgbm_moe as lgb
+from benchmark_evolution import dense_fit, multiple
 
 x, y, (a, b, c, test) = multiple("tails", 46000)
-model = lgb.fit_experts(
+model = dense_fit(
     x[a], y[a], validation=(x[b], y[b]), calibration=(x[c], y[c])
 )
 for event in model.evolution:
