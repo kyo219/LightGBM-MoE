@@ -7,7 +7,7 @@ from pathlib import Path
 import lightgbm_moe as lgb
 import numpy as np
 import pandas as pd
-from benchmark_gate_trust import jobs, uniform
+from benchmark_gate_trust import SUITES, jobs, uniform
 from benchmark_rediscovery import overlapping
 
 METRICS = ["raw", "uniform", "hard", "soft", "calibrated"]
@@ -20,9 +20,13 @@ def summarize(frame, suite):
     if not frame.set_index(keys).index.sort_values().equals(expected):
         raise ValueError("Missing, duplicate or unexpected split")
     metrics = METRICS.copy()
-    if suite == "holdout":
+    tails = TAIL.copy()
+    if suite in ("replication", "challenge"):
+        metrics.append("unguarded")
+        tails.append("unguarded_tail")
+    if suite in ("holdout", "replication"):
         metrics.extend(["reference", "moe", "single"])
-    values = frame[metrics + TAIL].to_numpy()
+    values = frame[metrics + tails].to_numpy()
     if not np.isfinite(values).all() or np.any(values < 0):
         raise ValueError("Invalid test scores")
     if not (frame.test.gt(0) & frame.tail_n.eq((frame.test + 99) // 100)).all():
@@ -42,7 +46,7 @@ def summarize(frame, suite):
             "folds": len(part),
             "test": part.test.sum(),
         }
-        for columns, weights in [(metrics, part.test), (TAIL, part.tail_n)]:
+        for columns, weights in [(metrics, part.test), (tails, part.tail_n)]:
             scores = np.sqrt(
                 np.average(part[columns].to_numpy() ** 2, axis=0, weights=weights)
             )
@@ -61,11 +65,14 @@ def summarize(frame, suite):
                 len(part), size=(5000, len(part))
             )
 
+            comparisons = [("raw", "calibrated"), ("uniform", "hard")]
+            if "unguarded" in metrics:
+                comparisons.append(("unguarded", "calibrated"))
             sampled = {
                 name: (part[name] ** 2 * part.test).to_numpy()[index].sum(axis=1)
-                for name in ("raw", "calibrated", "uniform", "hard")
+                for name in metrics
             }
-            for control, method in [("raw", "calibrated"), ("uniform", "hard")]:
+            for control, method in comparisons:
                 change = 100 * (np.sqrt(sampled[method] / sampled[control]) - 1)
                 row[control + "_lo"], row[control + "_hi"] = np.quantile(
                     change, [0.025, 0.975]
@@ -173,7 +180,7 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     results = []
-    for name in ("development", "holdout", "stress"):
+    for name in SUITES:
         frame = pd.read_csv(args.directory / f"{name}.csv", keep_default_na=False)
         results.extend(summarize(frame, name))
     pd.DataFrame(results).to_csv(

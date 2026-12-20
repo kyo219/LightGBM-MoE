@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [現行MoEとの比較](docs/moe/refinement.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [現行MoEとの比較](docs/moe/trust.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
 
 **LightGBM-MoE は、入力によって予測の仕方が変わるデータのための回帰ライブラリです。** 数値の予測には `fit_experts` を使います。全体に共通する関係を学び、残差から局所的に傾きが変わる領域を探します。専門家を追加するたびに、それまでの専門家の係数もまとめて学び直します。
 
@@ -21,7 +21,7 @@ python -m pip install ./python-package
 
 開発用にはリポジトリ直下で `python -m pip install -e ./python-package` を使えます。
 
-入力の組み合わせで傾きが反転する例です。学習、専門家の追加判断、確認、最終テストの順にデータを分けます。追加判断と確認の両方を使ってモデルの長さと混合係数を決めるため、最後のテスト行は別に確保します。
+入力の組み合わせで傾きが反転する例です。学習、専門家の追加判断、確認、最終テストの順にデータを分けます。追加判断と確認の両方でモデルの長さ、混合係数、専門家の適用量を決めるため、最後のテスト行は別に確保します。
 
 ```python
 import numpy as np
@@ -44,9 +44,9 @@ np.testing.assert_allclose(parts.sum(axis=1), pred)
 print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 ```
 
-`model.history` で採用と取り消し、`model.gate_weights(test)` で行ごとの担当の重みを確認できます。重みの合計が1になる制約はありません。`parts` の先頭列が共有部分で、続く列が各専門家の寄与です。
+`model.history` で採用と取り消し、`model.gate_weights(test)` で行ごとの担当の重みを確認できます。重みの合計が1になる制約はありません。`parts` の先頭列が共有部分で、続く列が各専門家の寄与です。`model.predict(test, calibrated=False)` で同じモデルの適用量を調整する前の予測と比較できます。
 
-対象は有限な数値行列と重みなし単一出力の回帰です。[検証結果と制約](docs/moe/refinement.ja.md) · [初回ゲート固定との比較](docs/moe/rediscovery.ja.md) · [保存と移行](docs/moe/residual.md)
+対象は有限な数値行列と重みなし単一出力の回帰です。[検証結果と制約](docs/moe/trust.ja.md) · [初回ゲート固定との比較](docs/moe/rediscovery.ja.md) · [保存と移行](docs/moe/residual.md)
 
 ## 学習の途中で新しい領域を見つけられるか
 
@@ -54,7 +54,11 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ![初回候補の固定と再探索を同じ40系列で比較した結果](bench_results/refinement/gates.png)
 
-[最終評価の21条件](docs/moe/refinement.ja.md)では、前回版に比べてRMSEが1%超改善したのは12条件で、残り9条件は±1%以内でした。改善の多くは合成データで、追加した外部データと圧縮機の5条件では暖房負荷だけが1%超改善しました。従来MoEと調整済み単体LightGBMにはそれぞれ20勝1敗で、不動産価格で負けました。[比較表](bench_results/refinement/summary.csv) · [前回の検証](docs/moe/replacement.ja.md)
+[適用量の調整を導入する前の21条件](docs/moe/refinement.ja.md)では、前回版に比べてRMSEが1%超改善したのは12条件で、残り9条件は±1%以内でした。改善の多くは合成データで、追加した外部データと圧縮機の5条件では暖房負荷だけが1%超改善しました。従来MoEと調整済み単体LightGBMにはそれぞれ20勝1敗で、不動産価格で負けました。[比較表](bench_results/refinement/summary.csv) · [前回の検証](docs/moe/replacement.ja.md)
+
+## 境界付近でどこまで補正を使うか
+
+専門家を選んだ後、追加判断と確認の両方のデータで補正の適用量を学びます。[合成16条件と圧縮機2条件の追試](docs/moe/trust.ja.md)では調整前からRMSEが1%超改善したのが4条件で、残り14条件は±1%以内でした。別の実験で境界付近の訓練行を除くと、1系列で誤差が2倍を超えました。最終版は従来MoEの2設定の良い方に17勝1敗で、圧力履歴だけの条件では25.1%負けました。[条件別の結果](bench_results/trust/summary.csv)
 
 ## 状態確率が必要な場合
 
@@ -166,7 +170,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ## 評価の再現
 
-新方式の再現には[回帰ベンチマークの手順](docs/moe/refinement.ja.md#データと再現)を使います。以下は従来の4方式比較です。
+新方式の再現には[回帰ベンチマークの手順](docs/moe/trust.ja.md#集計と再現)を使います。以下は従来の4方式比較です。
 
 この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
 

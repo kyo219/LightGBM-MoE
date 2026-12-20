@@ -48,7 +48,9 @@ def compare(seed):
     z = residual._design(x[t], updated.center, updated.scale)
     row = {"seed": seed, "initial_iou": best_iou(initial, x[t], z, weak[t])}
     for name, model in (("frozen", fixed), ("rescan", updated)):
-        row[name] = np.sqrt(np.mean((model.predict(x[t]) - y[t]) ** 2))
+        # Measure discovery before any subsequent activation calibration.
+        prediction = model.predict(x[t], calibrated=False)
+        row[name] = np.sqrt(np.mean((prediction - y[t]) ** 2))
         row[name + "_iou"] = best_iou(model.gates, x[t], z, weak[t])
         row[name + "_path"] = "|".join(g.kind for g in model.gates)
     assert row["frozen_iou"] <= row["initial_iou"]

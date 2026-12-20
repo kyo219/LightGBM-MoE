@@ -26,7 +26,7 @@ prediction = loaded.predict(X_test)
 | Inspect routing | `gate_weights(X)`, overlapping local activation | `predict_regime_proba(X)`, probabilities summing to one |
 | Reload | `ExpertRegressor.load_model(path)` | `Booster(model_file=path)` |
 
-Use trusted model files. This version reads earlier residual JSON files. A model using a `region` gate requires a reader with support for that gate. An old mixture model can be served unchanged. Migrating its predictions to residual experts requires retraining with the original features and targets. Native callbacks, custom objectives, SHAP and incremental training do not carry over to the Python estimator.
+Use trusted model files. This version reads earlier `residual-experts-v1` files with their original predictions. Models that store calibration curves or strengths use `residual-experts-v2` and require this reader or later. Files can contain exact feature values at curve knots. Treat them as training artifacts. An old mixture model can be served unchanged. Migrating its predictions to residual experts requires retraining with the original features and targets. Native callbacks, custom objectives, SHAP and incremental training do not carry over to the Python estimator.
 
 ## How an expert earns its place
 
@@ -48,8 +48,28 @@ For a sigmoid gate the search alternates changes in direction with an exact line
 - At most 3,584 leaves are available for the shared trees and 480 for the gates. The limit stays below 4,096. Linear coefficients, the projection search and discarded candidates are additional costs. With fewer than 60 selection rows, the model averages six shallow forests and skips gate search and blend fitting. A constant training target yields a constant predictor.
 - For a control without the joint path, set `local=False` and keep the split unchanged. This control still has four tree configurations and a ridge estimate.
 
+## How much of the correction to use
+
+After selection, the model freezes the experts, coefficients and blend. It then estimates a separate adjustment for each retained gate. Both selection sets are reused. Keep a separate test set for measuring the benefit.
+
+**Thresholds and short rules.** Consider each cut where the other terms hold. The nearest training values on either side define an interval of cuts that all agree on those training rows. Outside the interval the term stays unchanged. Inside it, the model averages over possible cuts. A row halfway across an interval with no selection evidence gets half the right-side weight.
+
+Selection rows inside the interval can shift that weight. The model compares squared error with the expert on and off in the joint regression before blending. For each interval between successive distinct values it multiplies the width by `exp((best_loss - loss) / (2 * sigma**2))`. The noise scale is the median absolute training residual of the joint regression divided by 0.67449, floored at 1e-9. The normalized cumulative mass gives the activation for a right-facing term. A left-facing term takes its complement. Conditions multiply, then an inverted rule takes the complement of the product. Each term is estimated separately, so this is an approximation at corners.
+
+With no support on one side the original decision stays in place. A gap wider than eight times the mean of the 16 neighboring distinct spacings on each side also keeps the original decision unless the best interval has more than 100 times its likelihood. This heuristic requires 17 distinct observations per side. With fewer, the model uses the ordinary interval calculation.
+
+**Continuous gates.** For an activation `p`, the calibrated value is `p + strength * p * (1-p) * (2*p-1)`. This can sharpen or soften a gate while preserving 0, 0.5 and 1. The largest possible change is less than 0.097. The model fits a least-squares step against the blended residual. It requires the two selection sets to agree on the sign, clips the step to ±1, then shrinks it by `energy / (energy + 4 * max(selection_mse, 1e-12))`. Energy is the sum of squared changes in the prediction under a unit step for that gate. Gate weights describe how much correction to apply. They have no probability coverage guarantee.
+
 ## Inspecting the result
 
 `model.history` lists successful growth steps with the gate type, validation RMSE and whether the step survived selection. `model.weights` contains global blend coefficients. `model.gate_weights(X)` has one column per retained local correction, possibly zero columns. These values depend on the input. `model.contributions(X)` starts with the shared prediction, then the signed contribution of each gate, already weighted. Summing the columns reproduces `model.predict(X)`.
 
-[Latest evaluation and limitations](refinement.ja.md) · [Previous comparison](replacement.ja.md) · [Per-split results](../../bench_results/replacement/folds.csv) · [Final replication](../../bench_results/replacement/replicate.csv) · [Tests](../../tests/python_package_test/test_mixture_residual.py)
+To isolate the adjustment without refitting, pass `calibrated=False` to any of the three prediction methods. The first contribution column and global blend stay fixed.
+
+```python
+before = loaded.predict(X_test, calibrated=False)
+after = loaded.predict(X_test)
+change = loaded.gate_weights(X_test) - loaded.gate_weights(X_test, calibrated=False)
+```
+
+[Gate calibration study](trust.ja.md) · [Discovery study](refinement.ja.md) · [Previous comparison](replacement.ja.md) · [Tests](../../tests/python_package_test/test_mixture_residual.py)

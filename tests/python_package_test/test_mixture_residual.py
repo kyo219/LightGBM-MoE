@@ -346,3 +346,29 @@ def test_boundary_miss_and_legacy_prediction(tmp_path):
     np.testing.assert_allclose(
         legacy.gate_weights(test), model.gate_weights(test, calibrated=False)
     )
+
+
+def test_wide_gap_requires_evidence_against_the_original_cut():
+    from lightgbm_moe.residual import _boundary
+
+    train = np.r_[np.arange(-30.0, -4), np.arange(5.0, 31)]
+    values = np.array([1.0])
+    # Moving right of the observation would turn off a useful correction.
+    assert _boundary(train, 0.0, values, np.array([100.0]), 1.0) is None
+    assert _boundary(train, 0.0, values, np.array([-0.1]), 1.0) is None
+    # A large, contradictory loss justifies changing even a very wide split.
+    knots, cdf = _boundary(train, 0.0, values, np.array([-100.0]), 1.0)
+    np.testing.assert_array_equal(knots, [-5, 1, 5])
+    np.testing.assert_allclose(cdf, [0, 0, 1], atol=1e-12)
+    # Repeated measurements carry no extra information about local spacing.
+    assert _boundary(np.repeat(train, 5), 0.0, values, np.zeros(1), 1.0) is None
+
+
+def test_ordinary_gap_still_interpolates_without_selection_rows():
+    from lightgbm_moe.residual import _boundary
+
+    knots, cdf = _boundary(
+        np.arange(-30.0, 30), 0.5, np.array([-1.0, 2.0]), np.zeros(2), 1.0
+    )
+    np.testing.assert_array_equal(knots, [0, 1])
+    np.testing.assert_array_equal(cdf, [0, 1])

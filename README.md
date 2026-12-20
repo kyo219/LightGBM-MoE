@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/refinement.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/trust.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where a shared regression misses a change in slope.** For numeric prediction, start with `fit_experts`. Its regression path starts with zero experts, searches residuals for a useful region and refits the shared and local coefficients whenever it adds a gate.
 
@@ -21,7 +21,7 @@ python -m pip install ./python-package
 
 For an editable install, run `python -m pip install -e ./python-package` from the repository root.
 
-This example reverses a slope based on two features. Split the rows into training, validation, calibration and final testing. Both middle sets help select path lengths and blend weights, so keep the last set untouched until evaluation.
+This example reverses a slope based on two features. Split the rows into training, validation, calibration and final testing. Both middle sets help select path lengths, fit blend weights and calibrate gates, so keep the last set untouched until evaluation.
 
 ```python
 import numpy as np
@@ -44,9 +44,9 @@ np.testing.assert_allclose(parts.sum(axis=1), pred)
 print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 ```
 
-Inspect accepted and discarded stages with `model.history`. Use `model.gate_weights(test)` for local activation, which can overlap. The first column of `parts` contains the shared prediction. The remaining columns contain the contributions of the retained experts.
+Inspect accepted and discarded stages with `model.history`. Use `model.gate_weights(test)` for local activation, which can overlap. The first column of `parts` contains the shared prediction. The remaining columns contain the contributions of the retained experts. Use `model.predict(test, calibrated=False)` to see the same model before gate calibration.
 
-This API supports finite numeric features and unweighted, single-output regression. [API and migration](docs/moe/residual.md) · [Evaluation and limitations (Japanese)](docs/moe/refinement.ja.md) · [Frozen-gate comparison (Japanese)](docs/moe/rediscovery.ja.md)
+This API supports finite numeric features and unweighted, single-output regression. [API and migration](docs/moe/residual.md) · [Evaluation and limitations (Japanese)](docs/moe/trust.ja.md) · [Frozen-gate comparison (Japanese)](docs/moe/rediscovery.ja.md)
 
 ## What does rescanning add?
 
@@ -54,7 +54,11 @@ On 40 new synthetic series with two overlapping effects, the first candidates al
 
 ![Paired region overlap and test error on 40 synthetic series](bench_results/refinement/gates.png)
 
-In the [21-condition evaluation](docs/moe/refinement.ja.md), test RMSE improved by more than 1% over the previous version in 12 conditions. The other nine stayed within 1%. Most gains came from synthetic series. Of the five conditions drawn from new datasets and compressor windows, only heating load improved by more than 1%. The new method beat both native mixture configurations and a tuned single LightGBM in 20 conditions, losing to both on real estate valuation. [Scores](bench_results/refinement/summary.csv) · [Previous evaluation](docs/moe/replacement.ja.md)
+In the [earlier 21-condition evaluation before calibration](docs/moe/refinement.ja.md), test RMSE improved by more than 1% over the previous version in 12 conditions. The other nine stayed within 1%. Most gains came from synthetic series. Of the five conditions drawn from new datasets and compressor windows, only heating load improved by more than 1%. The new method beat both native mixture configurations and a tuned single LightGBM in 20 conditions, losing to both on real estate valuation. [Scores](bench_results/refinement/summary.csv) · [Previous evaluation](docs/moe/replacement.ja.md)
+
+## How much correction should apply near a boundary?
+
+After discovery, the model estimates how strongly to apply each correction from the two selection sets. In a [paired replication](docs/moe/trust.ja.md) on 16 synthetic conditions and two compressor settings, calibration reduced RMSE by more than 1% in four conditions. The other 14 stayed within 1%. In a separate stress test with training observations missing near a boundary, RMSE more than doubled in one series. The final model beat the better of two native MoE baselines in 17 of 18 replication conditions and lost by 25.1% on pressure history alone. [Results by condition](bench_results/trust/summary.csv)
 
 ## When you need regime probabilities
 
@@ -166,7 +170,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the [residual regression protocol](docs/moe/refinement.ja.md#データと再現) to reproduce the new comparison. The commands below run the native mixture benchmark.
+See the [residual regression protocol](docs/moe/trust.ja.md#集計と再現) to reproduce the new comparison. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 
