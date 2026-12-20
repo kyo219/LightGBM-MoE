@@ -48,24 +48,86 @@ def _project(z, features, design, y, initial):
     return minimize(objective, initial, method="L-BFGS-B", jac=True, options={"maxiter": 50}).x
 
 
+def _boundary(train, cut, values, gain, sigma):
+    """Integrate over cuts that give exactly the same partition of the training rows."""
+    lo = train[train <= cut].max(initial=-np.inf)
+    hi = train[train > cut].min(initial=np.inf)
+    if not np.isfinite([lo, hi]).all():
+        return None
+    inside = (lo < values) & (values < hi)
+    # Moving the cut past a selection row forfeits the gain of assigning
+    # it to the right. Tied coordinates must all change sides together.
+    knots, group = np.unique(values[inside], return_inverse=True)
+    score = np.r_[0.0, -np.cumsum(np.bincount(group, weights=gain[inside]))]
+    knots = np.r_[lo, knots, hi]
+    mass = np.diff(knots) * np.exp((score - score.max()) / (2 * sigma**2))
+    cdf = np.r_[0.0, np.cumsum(mass)]
+    return knots.tolist(), (cdf / cdf[-1]).tolist()
+
+
+def _bend(p):
+    # A unit step preserves 0, 1/2 and 1 and is monotone in either direction.
+    return p * (1 - p) * (2 * p - 1)
+
+
+def _strength(delta, error, split):
+    """Shrink a bounded least-squares step using the blended residual scale."""
+    first = delta[:split] @ error[:split]
+    last = delta[split:] @ error[split:]
+    if not (first > 0 and last > 0 or first < 0 and last < 0):
+        return 0.0
+    energy = delta @ delta
+    penalty = 4 * max(1e-12, np.mean(error**2))
+    return float(np.clip(first + last, -energy, energy) / (energy + penalty))
+
+
 @dataclass
 class _Gate:
     kind: str
     rule: tuple | Booster | np.ndarray
+    curves: tuple = ()
+    strength: float = 0.0
 
-    def weight(self, x, z):
+    def conditions(self):
         if self.kind == "axis":
             j, cut = self.rule
-            return x[:, j] > cut
-        if self.kind == "region":
-            conditions, invert = self.rule
-            mask = np.ones(len(x), dtype=bool)
-            for j, cut, right in conditions:
-                mask &= (x[:, j] > cut) == right
-            return ~mask if invert else mask
+            return ((j, cut, True),), False
+        return self.rule
+
+    def weight(self, x, z, *, calibrated=False):
+        if self.kind in ("axis", "region"):
+            conditions, invert = self.conditions()
+            smooth = calibrated and bool(self.curves)
+            mask = np.ones(len(x), dtype=float if smooth else bool)
+            for i, (j, cut, right) in enumerate(conditions):
+                if smooth and self.curves[i] is not None:
+                    p = np.interp(x[:, j], *self.curves[i])
+                    mask *= p if right else 1 - p
+                else:
+                    mask *= (x[:, j] > cut) == right
+            if invert:
+                return 1 - mask if smooth else ~mask
+            return mask
         if self.kind == "tree":
-            return np.clip(pred(self.rule, x), 0.0, 1.0)
-        return expit((_cross(z) if self.kind == "interaction" else z) @ self.rule)
+            p = np.clip(pred(self.rule, x), 0.0, 1.0)
+        else:
+            p = expit((_cross(z) if self.kind == "interaction" else z) @ self.rule)
+        return p + self.strength * _bend(p) if calibrated and self.strength else p
+
+    def fit_boundaries(self, x, valid, gain, sigma):
+        conditions, invert = self.conditions()
+        curves = []
+        for i, (j, cut, right) in enumerate(conditions):
+            # A term can change membership only where all other terms hold.
+            train = np.ones(len(x), dtype=bool)
+            check = np.ones(len(valid), dtype=bool)
+            for k, (col, threshold, side) in enumerate(conditions):
+                if k != i:
+                    train &= (x[:, col] > threshold) == side
+                    check &= (valid[:, col] > threshold) == side
+            benefit = gain[check] if right != invert else -gain[check]
+            curves.append(_boundary(x[train, j], cut, valid[check, j], benefit, sigma))
+        self.curves = tuple(curves)
 
     def record(self):
         if self.kind == "tree":
@@ -74,18 +136,25 @@ class _Gate:
             rule = list(self.rule)
         else:
             rule = self.rule.tolist()
-        return {"kind": self.kind, "rule": rule}
+        record = {"kind": self.kind, "rule": rule}
+        if self.curves:
+            record["curves"] = self.curves
+        if self.strength:
+            record["strength"] = self.strength
+        return record
 
     @classmethod
     def restore(cls, record):
         kind, rule = record["kind"], record["rule"]
         if kind == "tree":
-            return cls(kind, Booster(model_str=rule))
-        if kind in ("axis", "region"):
-            return cls(kind, tuple(rule))
-        if kind in ("projection", "interaction"):
-            return cls(kind, np.asarray(rule, dtype=float))
-        raise ValueError("Unknown gate type")
+            rule = Booster(model_str=rule)
+        elif kind in ("axis", "region"):
+            rule = tuple(rule)
+        elif kind in ("projection", "interaction"):
+            rule = np.asarray(rule, dtype=float)
+        else:
+            raise ValueError("Unknown gate type")
+        return cls(kind, rule, tuple(record.get("curves", ())), record.get("strength", 0.0))
 
 
 def _loss(design, z, y, activation):
@@ -409,16 +478,16 @@ class ExpertRegressor:
             raise ValueError("Expected finite features in training column order")
         return x
 
-    def gate_weights(self, x):
-        """Return one column per retained gate. Gates may overlap."""
+    def gate_weights(self, x, *, calibrated=True):
+        """Return overlapping activations. Use calibrated=False for the original gates."""
         x = self._features(x)
         if not len(x) or not self.gates:
             return np.empty((len(x), len(self.gates)))
         z = _design(x, self.center, self.scale)
-        return np.column_stack([gate.weight(x, z) for gate in self.gates])
+        return np.column_stack([gate.weight(x, z, calibrated=calibrated) for gate in self.gates])
 
-    def contributions(self, x):
-        """Return the shared prediction followed by each weighted local correction."""
+    def contributions(self, x, *, calibrated=True):
+        """Return the shared prediction and each correction, optionally before gate calibration."""
         x = self._features(x)
         z = _design(x, self.center, self.scale)
         result = np.empty((len(x), len(self.gates) + 1))
@@ -428,17 +497,19 @@ class ExpertRegressor:
         for name, model in self.trees.items():
             result[:, 0] += self.weights[name] * pred(model, x)
         for i, gate in enumerate(self.gates, 1):
-            result[:, i] = gate.weight(x, z) * (z @ self.coefficients[i])
+            result[:, i] = gate.weight(x, z, calibrated=calibrated) * (z @ self.coefficients[i])
         return result
 
-    def predict(self, x):
-        """Predict the conditional mean with the selected shared and local terms."""
-        return self.contributions(x).sum(axis=1)
+    def predict(self, x, *, calibrated=True):
+        """Predict the conditional mean. Set calibrated=False to isolate the effect of gate calibration."""
+        return self.contributions(x, calibrated=calibrated).sum(axis=1)
 
     def save_model(self, filename):
         """Write the fitted coefficients, gates and LightGBM models to JSON."""
         obj = {
-            "format": "residual-experts-v1",
+            "format": "residual-experts-v2"
+            if any(g.curves or g.strength for g in self.gates)
+            else "residual-experts-v1",
             "center": self.center.tolist(),
             "scale": self.scale.tolist(),
             "coefficients": self.coefficients.tolist(),
@@ -453,7 +524,7 @@ class ExpertRegressor:
     def load_model(cls, filename):
         """Read a trusted model saved with save_model."""
         obj = json.loads(Path(filename).read_text(encoding="utf-8"))
-        if obj.get("format") != "residual-experts-v1":
+        if obj.get("format") not in ("residual-experts-v1", "residual-experts-v2"):
             raise ValueError("Unsupported residual expert format")
         return cls(
             np.asarray(obj["center"]),
@@ -464,6 +535,28 @@ class ExpertRegressor:
             obj["history"],
             obj["weights"],
         )
+
+
+def _calibrate(model, x, y, valid, labels, *, z, zv, split, coefficients, joint):
+    """Freeze discovery and blending before fitting independent gate adjustments."""
+    hard = [g.kind in ("axis", "region") for g in model.gates]
+    if any(hard):
+        residual = y - z @ coefficients[0]
+        for gate, effect in zip(model.gates, coefficients[1:], strict=True):
+            residual -= gate.weight(x, z) * (z @ effect)
+        sigma = max(np.median(np.abs(residual)) / 0.67449, 1e-9)
+    if not all(hard):
+        error = labels - model.predict(valid, calibrated=False)
+    for i, gate in enumerate(model.gates):
+        p = gate.weight(valid, zv)
+        if hard[i]:
+            # Compare the joint fit with this expert switched off vs on.
+            effect = zv @ coefficients[i + 1]
+            gain = effect * (2 * (labels - joint + p * effect) - effect)
+            gate.fit_boundaries(x, valid, gain, sigma)
+        else:
+            delta = _bend(p) * (zv @ model.coefficients[i + 1])
+            gate.strength = _strength(delta, error, split)
 
 
 def _rows(x, y, minimum, columns=None):
@@ -485,7 +578,8 @@ def fit_experts(x, y, *, validation, calibration, local=True):
     """Fit a residual expert regressor on three disjoint sets of rows.
 
     Pass two (features, targets) pairs. Validation controls discovery. Both
-    pairs select prefix lengths and fit blend weights. Keep test data separate.
+    pairs select prefix lengths, fit blend weights and calibrate retained gates.
+    Keep test data separate.
     For time series, use consecutive partitions in chronological order.
     Set local=False for the same shared regressors without local proposals.
     """
@@ -523,10 +617,16 @@ def fit_experts(x, y, *, validation, calibration, local=True):
             joint += gate.weight(valid, zv) * (zv @ effect)
         choices["joint"] = joint
     trees, weights = _blend(x, y, valid, labels, choices, gated=bool(gates))
-    coefficients *= weights.get("joint", 0)
+    unblended = coefficients
+    coefficients = unblended * weights.get("joint", 0)
     coefficients[0] += weights["ridge"] * base
     if weights.get("joint", 0) == 0:
         gates, coefficients = [], coefficients[:1]
     for i, entry in enumerate(history):
         entry["retained"] = i < len(gates)
-    return ExpertRegressor(center, scale, coefficients, gates, trees, history, weights)
+    model = ExpertRegressor(center, scale, coefficients, gates, trees, history, weights)
+    if gates:
+        _calibrate(
+            model, x, y, valid, labels, z=z, zv=zv, split=len(first), coefficients=unblended, joint=choices["joint"]
+        )
+    return model
