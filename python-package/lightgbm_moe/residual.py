@@ -414,6 +414,17 @@ def _alternative(openings):
     return None
 
 
+def _paired_gain(current, challenger):
+    """Mean improvement and its estimated standard error on the same rows."""
+    gain = current[-1].errors - challenger[-1].errors
+    return gain.mean(), gain.std(ddof=1) / np.sqrt(len(gain))
+
+
+def _continue_both(gain, uncertainty):
+    # The first gate led at step one. Retain both paths on a reversal or a tie.
+    return gain >= -uncertainty
+
+
 def _grow(x, z, target, valid, zv, *, initial, errors, lookahead):
     """Explore at most two openings. Only growth rows may rank continuations."""
 
@@ -440,6 +451,16 @@ def _grow(x, z, target, valid, zv, *, initial, errors, lookahead):
         if best is not None:
             steps.append(best)
 
+    def finish(path):
+        # A stopped path cannot try again without a new residual.
+        for stage in (2, 3):
+            if len(path) != stage:
+                break
+            advance(path)
+
+    def summary(path):
+        return {"gate": path[0].gate.kind, "rmse": [float(np.sqrt(s.mse)) for s in path]}
+
     openings = sorted(candidates([]), key=lambda s: s.mse)
     if not openings:
         return [], None
@@ -447,26 +468,31 @@ def _grow(x, z, target, valid, zv, *, initial, errors, lookahead):
     other = _alternative(openings) if lookahead else None
     del openings
     advance(steps)
-    comparison = None
-    if other is not None:
-        alternative = [other]
-        advance(alternative)
-        # Compare both endpoints, including a path that stopped after one step.
-        gain = steps[-1].errors - alternative[-1].errors
-        switch = gain.mean() > gain.std(ddof=1) / np.sqrt(len(gain))
+    if other is None:
+        finish(steps)
+        return steps, None
 
-        def summary(path):
-            return {"gate": path[0].gate.kind, "rmse": [float(np.sqrt(s.mse)) for s in path]}
-
-        comparison = {"greedy": summary(steps), "alternative": summary(alternative), "switched": bool(switch)}
-        if switch:
-            steps = alternative
-    # A rejected second addition ends the path. Never retry it at stage three.
-    for stage in (2, 3):
-        if len(steps) != stage:
-            break
-        advance(steps)
-    return steps, comparison
+    alternative = [other]
+    advance(alternative)
+    gain, se = _paired_gain(steps, alternative)
+    switched = bool(gain > se)
+    winner, runner = (alternative, steps) if switched else (steps, alternative)
+    comparison = {"greedy": summary(steps), "alternative": summary(alternative), "switched": switched}
+    finish(winner)
+    if lookahead != "two_step" and len(runner) == 2 and _continue_both(gain, se):
+        finish(runner)
+        # Returning to the original leader requires one standard error of
+        # evidence. A second attempt by the alternative needs a larger margin.
+        gain, se = _paired_gain(winner, runner)
+        if gain > (1 if switched else 2) * se:
+            winner = runner
+            comparison["switched"] = not switched
+        comparison["continuation"] = {
+            "initial_switch": switched,
+            "greedy": summary(steps),
+            "alternative": summary(alternative),
+        }
+    return winner, comparison
 
 
 def _joint(x, y, z, valid, labels, *, zv, growth_rows, lookahead=True):
@@ -784,10 +810,13 @@ def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True):
     pairs select prefix lengths, fit blend weights and calibrate retained gates.
     Keep test data separate.
     For time series, use consecutive partitions in chronological order.
-    With lookahead=True, compare two distinct first gates after one more
-    growth step and continue just the winning path. Set lookahead=False for
-    greedy discovery. Set local=False to omit the joint regression entirely.
+    With lookahead=True, keep two promising openings for up to four steps
+    on a tie or reversal after step two. Use lookahead="two_step" to commit
+    at step two or False for greedy discovery. Set local=False to omit the
+    joint regression entirely.
     """
+    if not isinstance(lookahead, (bool, np.bool_)) and lookahead != "two_step":
+        raise ValueError('lookahead must be True, False or "two_step"')
     if not all(isinstance(pair, (tuple, list)) and len(pair) == 2 for pair in (validation, calibration)):
         raise ValueError("Expected validation and calibration (features, targets) pairs")
     for a, b, c in ((x, validation[0], calibration[0]), (y, validation[1], calibration[1])):

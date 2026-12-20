@@ -131,7 +131,12 @@ def data(job):
 
 
 def trial(job):
-    x, y, splits = data(job)
+    row, _, _ = reference(job, data(job))
+    return row
+
+
+def reference(job, sample):
+    x, y, splits = sample
     a, b, c, t = splits
     assert len(np.unique(np.concatenate(splits))) == sum(map(len, splits))
     v = np.r_[b, c]
@@ -165,7 +170,7 @@ def trial(job):
 
     def ahead():
         with patch.object(m, "_alternative", record):
-            return fit(True)
+            return fit("two_step")
 
     def greedy():
         with patch.object(
@@ -246,7 +251,7 @@ def trial(job):
         assert row[name + "_leaves"] <= 4096
         if job[0] == "pair":
             row[name + "_iou"] = pair_quality(x[t], model)
-    return row
+    return row, base, other
 
 
 if __name__ == "__main__":
