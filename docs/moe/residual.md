@@ -4,7 +4,7 @@
 
 ## Training and migration
 
-The training signature is `fit_experts(x, y, *, validation, calibration)`. All four arguments supply data. The fit selects the experts, search depth, boundary curves and blend. If you tried an earlier build of this PR, remove `local`, `lookahead` and `boundary_noise` from training calls. That changes the training procedure. Existing saved models keep their predictions. The historical studies use private controls to reproduce the older methods.
+The training signature is `fit_experts(x, y, *, validation, calibration)`. All four arguments supply data. The fit selects a discovery path, experts, search depth, boundary curves and blend. If you tried an earlier build of this PR, remove `local`, `lookahead` and `boundary_noise` from training calls. That changes the training procedure. Existing saved models keep their predictions. The historical studies use private controls to reproduce the older methods.
 
 Install from [this checkout](../../README.md#quick-start). Keep four disjoint sets of rows. For a time series, split in timestamp order with any gap needed for the observation horizon. For repeated measurements, keep the same group out of the other sets. The API detects overlapping NumPy views but cannot recognize copies of the same rows.
 
@@ -19,6 +19,7 @@ model = lgb.fit_experts(
 model.save_model("experts.json")
 loaded = lgb.ExpertRegressor.load_model("experts.json")
 prediction = loaded.predict(X_test)
+print(loaded.selection)
 ```
 
 | Purpose | Residual regression | Native mixture |
@@ -30,7 +31,22 @@ prediction = loaded.predict(X_test)
 
 Use trusted model files. This version reads earlier `residual-experts-v1` files with their original predictions. Models that store calibration curves or strengths use `residual-experts-v2` and require this reader or later. Files can contain exact feature values at curve knots. Treat them as training artifacts. An old mixture model can be served unchanged. Migrating its predictions to residual experts requires retraining with the original features and targets. Native callbacks, custom objectives, SHAP and incremental training do not carry over to the Python estimator.
 
-## How an expert earns its place
+## Two ways to find local structure
+
+The estimator compares two complete predictors. Both reuse the same LightGBM fits on the original target within one call. Only the selected predictor is kept for inference. The extra work increases training time. The leaf budget applies to the retained model.
+
+**Tree-first discovery** starts with a blend of LightGBMs, including a linear-leaf variant. There are no gates or separate global regression in this first prediction. The model looks for [one slope at a time](#one-slope-at-a-time) in its errors and combines redundant steps. This search uses axis-aligned cuts. A diagonal boundary or a union of regions can be hard to identify this way.
+
+The trees may already approximate part of the local signal. Merely adding a correction to the frozen trees can leave an expert with too little of that signal. When discovery succeeds, the fit makes **one backfitting pass**.
+
+1. Freeze the selected gates and their nonzero slope features. Let `Z` contain the standardized training features and intercept. Let `H` contain the selected features multiplied by their gates. Fit ridge regression with penalty 0.5 on `[Z, H]` against the centered original training target. The common terms help separate shared trends from local effects. Keep only the coefficients `b` of `H`.
+2. Fit new shared trees on `y - H @ b`. Select prefixes and weights on the two selection sets with their own local contributions subtracted. The final prediction adds those local contributions back. The original trees are discarded for this path.
+
+**Joint discovery** starts from a regression, searches for more general gates and then revisits the errors of the blend. The sections below describe this path. Both paths can use single-slope discovery. It requires at least twice `max(32, 3 * number_of_features)` validation rows and more calibration rows than features.
+
+**Selection** keeps the joint fit unless tree-first discovery found a local slope and improved both selection sets separately. For each loss (squared and absolute), the total saving must remain positive after subtracting its largest single-row saving. The squared saving before that subtraction must also exceed the joint MSE times `log(n)` for that set of `n` rows. This heuristic reuses rows that influenced the candidates. Keep the test set separate. See the [paired evaluation](tree-first.ja.md).
+
+## How an expert earns its place in joint discovery
 
 Before blending, the joint regression starts with standardized features and an intercept. At each of up to four stages, it searches the training residuals for changes in slope. An expert adds a linear function of the input multiplied by a gate. Each candidate triggers a new ridge solve over the shared coefficients and **all** local effects. The initial boundaries stay fixed during this growth phase. After selecting a prefix the model can revise its thresholds. Several corrections can apply to the same row.
 
@@ -120,6 +136,8 @@ The last pass considers adjacent hard steps on the same feature. It skips learne
 
 ## Inspecting the result
 
+Inspect `model.selection["path"]` for `tree_first`, `joint` or `fallback`. The last covers constant targets and very small selection sets. The `reason` field explains the decision. When both paths ran, `joint_count` and `tree_first_count` give the numbers of retained experts in each candidate. When a local slope was found, the validation and calibration gains are the joint loss minus the tree-first loss on each set. Older JSON files load with an empty selection dictionary. The remaining diagnostics refer to the chosen path only.
+
 When the search compared two openings, `model.history[0]["lookahead"]` contains `greedy` and `alternative`. Each records the first `gate` type and a list of one or two validation `rmse` values before blending. The boolean `switched` identifies the final choice of the alternative, even if calibration or blending later dropped the experts. If the provisional runner-up was allowed to continue, `continuation` records `initial_switch` at step two and the full `greedy` and `alternative` trajectories. A failed attempt adds no new RMSE value. The `lookahead` field is absent if there was no comparison. This is training metadata. Loading existing models preserves their predictions.
 
 `model.evolution` logs the accepted moves and the final `stop`. Each `added`, `removed`, `kept` and `refitted` index refers to a zero-based position in `model.history`, even after a gate is discarded. The validation and calibration MSE gains use exchanged slope estimates. The pooled and training gains measure the combined fit against its predecessor. These numbers describe the entire move. A new gate's history record stores its original `rule` and `residual_fit` gains. The final columns of `contributions` follow history order, skipping entries with `retained=False`.
@@ -134,9 +152,9 @@ for column, history_id in enumerate(active, start=1):
 
 A `sparse` event adds a gate with its original slope feature in `history[added]["slope"]`. An `absorb` event removes an older expert after the new slopes have been refitted. A `merge` event records `kept`, `removed`, the resulting `rule` and whether the rewrite is `exact`. Merges do not record fitted coefficient gains. The surviving history entry keeps its original metadata and stores the resulting step in `merged_rule`.
 
-The stop reason is `constant`, `insufficient_rows` or `no_improving_move`. Earlier saved files without this log load with an empty list. Learning happens inside one call to `fit_experts`. Prediction never updates the model.
+A `backfit` event lists the active history entries whose coefficients were re-estimated before rebuilding the trees. Earlier `sparse` gains describe discovery on the original tree residuals. Consult `selection` for the comparison after refitting. The stop reason is `constant`, `insufficient_rows`, `no_improving_move` or `backfit_complete`. Earlier saved files without this log load with an empty list. Learning happens inside one call to `fit_experts`. Prediction never updates the model.
 
-`model.history` records which steps survived selection and the gate types. The initial growth steps include validation RMSE. An accepted revision records its original thresholds in `previous_cuts`. The growth RMSE describes the original discovery step. `model.weights` contains the original blend weights. Released and new coefficients are already on the final prediction scale. `model.gate_weights(X)` has one column per retained local correction, possibly zero columns. These values depend on the input. `model.contributions(X)` starts with the shared prediction, then the signed contribution of each gate, already weighted. Summing the columns reproduces `model.predict(X)`.
+`model.history` records which steps survived selection and the gate types. The initial growth steps include validation RMSE. An accepted revision records its original thresholds in `previous_cuts`. The growth RMSE describes the original discovery step. `model.weights` contains the final blend weights. Released and new coefficients are already on the final prediction scale. `model.gate_weights(X)` has one column per retained local correction, possibly zero columns. These values depend on the input. `model.contributions(X)` starts with the shared prediction, then the signed contribution of each gate, already weighted. Summing the columns reproduces `model.predict(X)`.
 
 To isolate the adjustment without refitting, pass `calibrated=False` to any of the three prediction methods. This disables both the learned transition curves and the final activation adjustment. The selected rules, fitted coefficients, global blend and any post-blend expert stay fixed. With a learned curve disabled the gate uses the step from before the curve was estimated. Comparing against an earlier training method requires a separate fit.
 

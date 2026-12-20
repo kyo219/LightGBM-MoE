@@ -1,5 +1,7 @@
 # 初期の専門家なしでも弱い領域を拾えるか
 
+> ここでの公開版は `2f19c88e`。現在の [共有木からの探索](tree-first.ja.md) と比較するため、下の再現例と実験コードは当時の学習手順を呼び出す。
+
 **弱い6つの効果を埋め込んだ20系列で、最初の局所回帰を丸ごと外しても、正解の領域と学習した担当の平均IoUが0.089から0.993に上がった。** 同じ条件でテストRMSEは12.07%下がった。通常の学習手順でも旧版より9.30%改善した。一方、通常版では正解6領域に対して平均10人が残る。余分な専門家をまとめる余地は大きい。
 
 [実装](../../python-package/lightgbm_moe/_sparse.py) · [検証計画](../../bench_results/sparse/plan.ja.md) · [集計](../../bench_results/sparse/summary.csv) · [分割別記録](../../bench_results/sparse/folds.csv)
@@ -68,12 +70,12 @@
 リポジトリ直下で `PYTHONPATH=examples` を設定して実行する。
 
 ```python
-import lightgbm_moe as lgb
+from lightgbm_moe.residual import _iterative_fit
 from benchmark_evolution import multiple
 
 for seed in (46000, 46001):
     x, y, (a, b, c, test) = multiple("tails", seed)
-    model = lgb.fit_experts(
+    model = _iterative_fit(
         x[a], y[a], validation=(x[b], y[b]), calibration=(x[c], y[c])
     )
     for event in model.evolution:

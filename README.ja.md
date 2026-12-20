@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/sparse.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/tree-first.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
 
 **LightGBM-MoE は、共有の木だけでは予測しにくい領域を見つけ、そこで専門家による補正を加える回帰ライブラリです。** `fit_experts` に訓練・検証・確認用のデータを渡すと、専門家の人数、探索の深さ、担当の切り替え方、共有の木との混合比を自動で決めます。学習時に指定するハイパーパラメータはありません。
 
@@ -41,6 +41,7 @@ test = X[4000:]
 pred = model.predict(test)
 parts = model.contributions(test)
 np.testing.assert_allclose(parts.sum(axis=1), pred)
+print(model.selection)
 print([step["action"] for step in model.evolution])
 print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 ```
@@ -51,21 +52,21 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ## どこで専門家を追加するか
 
-1. 全体の回帰から始め、残差に局所的な傾きの違いがあれば専門家を追加し、全員の係数を更新します。最初の候補が僅差なら複数の経路を先まで試します。
-2. 担当を切り替える境界の位置を見直します。段差より緩やかな切り替えが適している場合は幅も推定します。共有の木との混合比を学習し、役に立たない経路は外せます。
-3. **混合後の誤差を繰り返し調べます。** 追加、再推定、交代、削除を比べます。初期探索は4人までですが、混合後は5人以上になることもあります。
-4. 小さな領域で1つの傾きだけが変わる場合も探します。新しい補正だけで十分なら以前の専門家を外し、重複する境界をまとめます。
+1. **専門家0人で共有のLightGBMを育てます。** 木の予測誤差から、ある入力を境に別の入力の傾きが変わる場所を探します。傾きを1つずつ追加し、重複する境界をまとめます。
+2. 見つけた担当を固定し、元の目的変数から局所効果の大きさを推定し直します。その寄与を引いた残りを使って、共有の木も学習し直します。
+3. 斜めの境界や複雑な条件を拾える従来の回帰も試します。こちらは木との混合後に専門家の追加、再推定、交代、削除を繰り返します。
+4. 木から専門家を発見でき、検証用と確認用の両方で誤差が下がったときだけ、木から始めたモデルを採用します。選択理由は `model.selection` で確認できます。予測には採用したモデルだけを使います。
 
 `model.history` に経路の比較は `lookahead`、境界の幅の推定は `boundary_noise`、混合後に追加した専門家は `residual_fit` として残ります。いずれも診断用の記録です。開発中の旧版から更新する場合、学習呼び出しから `local`、`lookahead`、`boundary_noise` を外してください。保存済みのモデルはそのまま読み込めます。
 
-弱い局所効果を6つ埋め込んだ合成20系列で、テストRMSEは[前回の反復探索](docs/moe/evolution.ja.md)から9.30%下がりました。初期の局所回帰を外した試験では、正解領域と担当の平均IoUが0.089から0.993に上がりました。通常版では6領域に対して平均10人が残ります。圧縮機の未使用26分割では1分割だけ改善し、合算RMSEの改善は約0.00075%でした。
+局所効果を6つ埋め込んだ合成データでは、60系列すべてで[前回版](docs/moe/sparse.ja.md)からテストRMSEが下がりました。20系列ずつ合算すると、強い効果で41.13%、弱い効果と段差で14.56%、まれな効果で38.70%の改善です。実測86分割ではすべて従来の経路を選び、精度は変わりませんでした。全266分割の学習CPU時間は合計20%増えました。
 
-[弱い傾きの探索と統合](docs/moe/sparse.ja.md) · [条件別の結果](bench_results/sparse/summary.csv) · [前回の反復学習](docs/moe/evolution.ja.md)
+[共有木からの探索と制約](docs/moe/tree-first.ja.md) · [条件別の結果](bench_results/tree_first/summary.csv) · [専門家が引き受けた局所効果](bench_results/tree_first/signal.png)
 
 <details>
 <summary>過去の実験で確認したこと</summary>
 
-[境界の幅の検証](docs/moe/boundary-noise.ja.md)では、切り替え入力に標準偏差の2%の誤差を加えた合成50系列でテストRMSEが10.58%改善しました。[混合後に経路を選び直す方式](docs/moe/blend-selection.ja.md)と併用すると他の条件で大きな悪化が再現したため、現在は成長中に経路を決めます。
+[境界の幅の検証](docs/moe/boundary-noise.ja.md)では、切り替え入力に標準偏差の2%の誤差を加えた合成50系列でテストRMSEが10.58%改善しました。[混合後に経路を選び直す方式](docs/moe/blend-selection.ja.md)と併用すると他の条件で大きな悪化が再現したため、従来の回帰では成長中に最初の経路を決めます。
 
 [前回の761分割での比較](docs/moe/continuation.ja.md)では、2段目で決める方式に比べ、逆方向の補正が重なる合成データのテストRMSEが1.75%改善しました。実測5条件は変わらず、合計学習CPU時間は7.3%増えました。
 
@@ -191,7 +192,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ## 評価の再現
 
-数値回帰の比較は[弱い傾きの探索](docs/moe/sparse.ja.md#再現)、[反復学習](docs/moe/evolution.ja.md#再現)、[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
+数値回帰の比較は[共有木からの探索](docs/moe/tree-first.ja.md#再現)、[弱い傾きの探索](docs/moe/sparse.ja.md#再現)、[反復学習](docs/moe/evolution.ja.md#再現)、[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
 
 この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
 

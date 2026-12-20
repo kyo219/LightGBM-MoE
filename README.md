@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/sparse.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/tree-first.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where shared trees miss a change in slope.** Pass training, validation and calibration data to `fit_experts`. It chooses the number of experts, search depth, transition widths and blend weights automatically. The training API has no tuning parameters.
 
@@ -41,6 +41,7 @@ test = X[4000:]
 pred = model.predict(test)
 parts = model.contributions(test)
 np.testing.assert_allclose(parts.sum(axis=1), pred)
+print(model.selection)
 print([step["action"] for step in model.evolution])
 print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 ```
@@ -51,21 +52,21 @@ This API supports finite numeric features and unweighted, single-output regressi
 
 ## When does the model add an expert?
 
-1. Start with a global regression. Search its residuals for a local change in slope and refit all coefficients after each addition. If competing paths remain close, explore both further.
-2. Revisit early thresholds. Estimate transition widths when the evidence favors gradual change. Fit a blend with shared trees. The joint regression can receive zero weight.
-3. **Revisit the errors after blending.** Compare adding, refitting, replacing and dropping experts. The initial search allows up to four experts. The later search can retain more.
-4. Look for a change in just one slope, even when a full local regression could not improve the prediction. Retire older experts if the new slopes can take over, then combine redundant steps.
+1. **Start with shared LightGBMs and zero experts.** Search their errors for a boundary where the slope of another feature changes. Add one slope at a time and combine redundant steps.
+2. Re-estimate the discovered local effects on the original training target. Subtract their contributions and train fresh shared trees on the remainder.
+3. Also try joint regression. It can learn more complex boundaries, blend with the shared trees and add, refit, replace or drop experts after blending.
+4. Keep the tree-first model only when it finds local structure and improves both validation and calibration losses. Inspect `model.selection` for the decision. Only one model is used at prediction time.
 
 `model.history` records path comparisons under `lookahead`, inferred transitions under `boundary_noise` and newly discovered corrections under `residual_fit` when applicable. If you used an earlier build of this PR, remove `local`, `lookahead` and `boundary_noise` from training calls. Existing saved models still load.
 
-On 20 synthetic runs with six weak local effects, test RMSE fell by 9.30% from the [previous iterative search](docs/moe/evolution.ja.md). With the initial local regression disabled, mean overlap with the true regions rose from 0.089 to 0.993. The standard fit retained ten experts on average for six regions. Only one of 26 new compressor splits improved, reducing pooled RMSE by about 0.00075%.
+Across 60 synthetic runs with six local effects, the new fit improved test RMSE on every run compared with the [previous fit](docs/moe/sparse.ja.md). Pooled RMSE fell by 41.13% for strong effects, 14.56% for weak effects with steps and 38.70% for rare effects. On all 86 measured-data splits the selector kept the previous model. Total training CPU time rose by 20% over 266 splits.
 
-[Single-slope search and consolidation (Japanese)](docs/moe/sparse.ja.md) · [Results by setting](bench_results/sparse/summary.csv) · [Earlier study](docs/moe/evolution.ja.md)
+[Tree-first study and limitations (Japanese)](docs/moe/tree-first.ja.md) · [Results by setting](bench_results/tree_first/summary.csv) · [Signal recovery](bench_results/tree_first/signal.png)
 
 <details>
 <summary>Earlier studies</summary>
 
-In the [transition width study (Japanese)](docs/moe/boundary-noise.ja.md), test RMSE fell by 10.58% on 50 synthetic fits with input noise at 2% of the feature standard deviation. Combining it with [path selection after blending](docs/moe/blend-selection.ja.md) led to reproducible losses in other settings. The current fit selects its path during growth.
+In the [transition width study (Japanese)](docs/moe/boundary-noise.ja.md), test RMSE fell by 10.58% on 50 synthetic fits with input noise at 2% of the feature standard deviation. Combining it with [path selection after blending](docs/moe/blend-selection.ja.md) led to reproducible losses in other settings. The joint fit selects its opening during growth.
 
 In the preceding [761-split study (Japanese)](docs/moe/continuation.ja.md), the default reduced test RMSE by 1.75% on synthetic data with opposing effects compared with choosing at step two. All five real-data settings were unchanged. Total training CPU time rose by 7.3%.
 
@@ -191,7 +192,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the protocols for [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
+See the protocols for [tree-first discovery](docs/moe/tree-first.ja.md#再現), [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 
