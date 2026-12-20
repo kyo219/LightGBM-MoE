@@ -48,6 +48,38 @@ def _project(z, features, design, y, initial):
     return minimize(objective, initial, method="L-BFGS-B", jac=True, options={"maxiter": 50}).x
 
 
+def _subsets(effects):
+    """All possible sums of at most four local contributions, including the empty set."""
+    totals = np.zeros((len(effects), 1))
+    for effect in effects.T:
+        totals = np.column_stack([totals, totals + effect[:, None]])
+    return totals
+
+
+def _credit(off, on, others):
+    """Credit a decision only to the extent it beats every opposing subset.
+
+    off and on are residuals with the other experts left in place. Removing
+    another contribution adds it back to both residuals. Abstain when neither
+    decision beats the other side's best explanation.
+    """
+    if not others.shape[1]:
+        return (off - on) * (off + on)
+    removed = _subsets(others)
+    best_off = np.min((off[:, None] + removed) ** 2, axis=1)
+    best_on = np.min((on[:, None] + removed) ** 2, axis=1)
+    return np.maximum(0, best_off - on**2) - np.maximum(0, best_on - off**2)
+
+
+def _term_rows(conditions, index, x):
+    """Rows on which changing just this term could change the rule."""
+    rows = np.ones(len(x), dtype=bool)
+    for k, (col, cut, right) in enumerate(conditions):
+        if k != index:
+            rows &= (x[:, col] > cut) == right
+    return rows
+
+
 def _wide_gap(train, cut):
     """Compare the empty interval with 16 distinct spacings on either side."""
     values = np.unique(train)
@@ -87,10 +119,15 @@ def _bend(p):
     return p * (1 - p) * (2 * p - 1)
 
 
-def _strength(delta, error, split):
+def _strength(delta, error, split, *, others=None):
     """Shrink a bounded least-squares step using the blended residual scale."""
-    first = delta[:split] @ error[:split]
-    last = delta[split:] @ error[split:]
+    if others is None or not others.shape[1]:
+        score = delta * error
+    else:
+        # The squared-loss contrast between opposite steps is 4 * delta * error.
+        score = _credit(error + delta, error - delta, others) / 4
+    first = score[:split].sum()
+    last = score[split:].sum()
     if not (first > 0 and last > 0 or first < 0 and last < 0):
         return 0.0
     energy = delta @ delta
@@ -135,13 +172,8 @@ class _Gate:
         conditions, invert = self.conditions()
         curves = []
         for i, (j, cut, right) in enumerate(conditions):
-            # A term can change membership only where all other terms hold.
-            train = np.ones(len(x), dtype=bool)
-            check = np.ones(len(valid), dtype=bool)
-            for k, (col, threshold, side) in enumerate(conditions):
-                if k != i:
-                    train &= (x[:, col] > threshold) == side
-                    check &= (valid[:, col] > threshold) == side
+            train = _term_rows(conditions, i, x)
+            check = _term_rows(conditions, i, valid)
             benefit = gain[check] if right != invert else -gain[check]
             curves.append(_boundary(x[train, j], cut, valid[check, j], benefit, sigma))
         self.curves = tuple(curves)
@@ -294,6 +326,74 @@ def _propose(x, z, design, y, residual, *, stage):
                     yield gate
 
 
+def _best_cut(values, cut, gains, *, minimum):
+    """Find a split supported by both the current fit and competing routes."""
+    order = np.argsort(values, kind="stable")
+    sorted_values = values[order]
+    old = np.searchsorted(sorted_values, cut, side="right")
+    if len(order) < 2 * minimum or old in (0, len(order)):
+        return None
+    prefix = np.cumsum(gains[order], axis=0)
+    # Raising the threshold gives up the benefit of assigning rows to the right.
+    saving = np.min(prefix[old - 1] - prefix[:-1], axis=1)
+    saving[sorted_values[:-1] == sorted_values[1:]] = -np.inf
+    saving[: minimum - 1] = -np.inf
+    saving[len(order) - minimum :] = -np.inf
+    k = int(saving.argmax())
+    if saving[k] <= 0:
+        return None
+    lo, hi = sorted_values[k : k + 2]
+    middle = 0.5 * lo + 0.5 * hi
+    return saving[k], float(lo if middle >= hi else middle)
+
+
+def _revisit(gates, x, z, y, beta):
+    """Revisit old cuts with the complete rules and jointly refit after each move."""
+    hard = [i for i, gate in enumerate(gates) if gate.kind in ("axis", "region")]
+    if not hard:
+        return gates, beta
+    gates = gates.copy()
+    p = np.column_stack([gate.weight(x, z) for gate in gates]).astype(float)
+    for _ in range(4):
+        coef = beta.reshape(len(gates) + 1, -1)
+        target = y - z @ coef[0]
+        effects = z @ coef[1:].T
+        residual = target - (p * effects).sum(axis=1)
+        # Profile the loss over alternative assignments of every hard gate.
+        # A continuous correction may be retained at its current value or omitted.
+        candidates = effects * p
+        candidates[:, hard] = effects[:, hard]
+        losses = (target[:, None] - _subsets(candidates)) ** 2
+        routes = np.arange(losses.shape[1])
+        sigma = np.median(np.abs(residual)) / 0.67449
+        best = max(1e-9 * (residual @ residual), sigma**2 * np.log(len(y)))
+        move = None
+        for i in hard:
+            enabled = (routes & (1 << i)) != 0
+            profile = losses[:, ~enabled].min(axis=1) - losses[:, enabled].min(axis=1)
+            f = effects[:, i]
+            current = f * (2 * (residual + p[:, i] * f) - f)
+            gains = np.column_stack([current, profile])
+            terms, invert = gates[i].conditions()
+            for k, (col, cut, right) in enumerate(terms):
+                rows = _term_rows(terms, k, x)
+                benefit = gains[rows] if right != invert else -gains[rows]
+                candidate = _best_cut(x[rows, col], cut, benefit, minimum=max(32, 3 * x.shape[1]))
+                if candidate is not None and candidate[0] > best:
+                    best, threshold = candidate
+                    updated = list(terms)
+                    updated[k] = (col, threshold, right)
+                    rule = (tuple(updated), invert) if gates[i].kind == "region" else (col, threshold)
+                    move = i, _Gate(gates[i].kind, rule)
+        if move is None:
+            break
+        i, replacement = move
+        gates[i] = replacement
+        p[:, i] = replacement.weight(x, z)
+        beta = _ridge(np.column_stack([z, *(z * q[:, None] for q in p.T)]), y)
+    return gates, beta
+
+
 def _joint(x, y, z, valid, labels, *, zv, growth_rows):
     """Discover on the current residual. Refit the entire basis after each addition."""
     offset = y.mean()
@@ -327,18 +427,34 @@ def _joint(x, y, z, valid, labels, *, zv, growth_rows):
         path.append((total, beta))
         history.append({"gate": gate.kind, "growth_rmse": float(np.sqrt(loss))})
     end = min(range(len(path)), key=lambda i: path[i][0])
+    beta = path[end][1]
+    gates = gates[:end]
     if end:
-        # A few large gains during growth may not survive the next window.
-        # Compare paired losses with the ungated basis on that window.
+        # Revisit the selected structure using training rows only. Never
+        # mutate a candidate shared by other prefixes.
         target = labels[growth_rows:]
         ungated = offset + scale * (zv[growth_rows:] @ path[0][1])
-        chosen = offset + scale * (check[growth_rows:, : len(path[end][1])] @ path[end][1])
-        delta = (target - ungated) ** 2 - (target - chosen) ** 2
-        if delta.mean() <= delta.std(ddof=1) / np.sqrt(len(delta)):
-            end = 0
-    coefficients = scale * path[end][1].reshape(end + 1, -1)
+
+        def confirmed(prediction):
+            delta = (target - ungated) ** 2 - (target - prediction[growth_rows:]) ** 2
+            return delta.mean() > delta.std(ddof=1) / np.sqrt(len(delta))
+
+        chosen = offset + scale * (check[:, : len(beta)] @ beta)
+        if not confirmed(chosen):
+            gates, beta = [], path[0][1]
+        else:
+            updated, fitted = _revisit(gates, x, z, normalized, beta)
+            if fitted is not beta:
+                matrix = np.column_stack([zv, *(zv * g.weight(valid, zv)[:, None] for g in updated)])
+                revised = offset + scale * (matrix @ fitted)
+                if np.mean((labels - revised) ** 2) < path[end][0] and confirmed(revised):
+                    for i, gate in enumerate(updated):
+                        if gate is not gates[i]:
+                            history[i]["previous_cuts"] = [cut for _, cut, _ in gates[i].conditions()[0]]
+                    gates, beta = updated, fitted
+    coefficients = scale * beta.reshape(len(gates) + 1, -1)
     coefficients[0, -1] += offset
-    return gates[:end], coefficients, history
+    return gates, coefficients, history
 
 
 def _stack(predictions, labels, *, gated_index=None, consensus=None):
@@ -555,8 +671,11 @@ class ExpertRegressor:
 
 
 def _calibrate(model, x, y, valid, labels, *, z, zv, split, coefficients, joint):
-    """Freeze discovery and blending before fitting independent gate adjustments."""
+    """Compare each adjustment with alternatives that omit other experts."""
     hard = [g.kind in ("axis", "region") for g in model.gates]
+    p = model.gate_weights(valid, calibrated=False)
+    effects = zv @ coefficients[1:].T
+    contributions = p * effects
     if any(hard):
         residual = y - z @ coefficients[0]
         for gate, effect in zip(model.gates, coefficients[1:], strict=True):
@@ -565,15 +684,15 @@ def _calibrate(model, x, y, valid, labels, *, z, zv, split, coefficients, joint)
     if not all(hard):
         error = labels - model.predict(valid, calibrated=False)
     for i, gate in enumerate(model.gates):
-        p = gate.weight(valid, zv)
+        others = np.delete(contributions, i, axis=1)
         if hard[i]:
             # Compare the joint fit with this expert switched off vs on.
-            effect = zv @ coefficients[i + 1]
-            gain = effect * (2 * (labels - joint + p * effect) - effect)
+            off = labels - joint + contributions[:, i]
+            gain = _credit(off, off - effects[:, i], others)
             gate.fit_boundaries(x, valid, gain, sigma)
         else:
-            delta = _bend(p) * (zv @ model.coefficients[i + 1])
-            gate.strength = _strength(delta, error, split)
+            delta = _bend(p[:, i]) * (zv @ model.coefficients[i + 1])
+            gate.strength = _strength(delta, error, split, others=model.weights["joint"] * others)
 
 
 def _rows(x, y, minimum, columns=None):

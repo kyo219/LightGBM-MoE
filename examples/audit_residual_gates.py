@@ -38,9 +38,14 @@ def compare(seed):
         )
 
     # Restrict the intervention to proposal generation in this serial experiment.
-    with patch.object(residual, "_propose", frozen):
-        fixed = fit()
-    updated = fit()
+    # Disable cut revisions in both arms so the frozen set really stays fixed.
+    def unchanged(gates, x, z, y, beta):
+        return gates, beta
+
+    with patch.object(residual, "_revisit", unchanged):
+        with patch.object(residual, "_propose", frozen):
+            fixed = fit()
+        updated = fit()
     for key in ("gate", "growth_rmse"):
         assert [h[key] for h in fixed.history[:1]] == [
             h[key] for h in updated.history[:1]
