@@ -44,6 +44,7 @@ bench_results/continuation/*.csv linguist-generated=true
 bench_results/blend_selection/*.csv linguist-generated=true
 bench_results/boundary_noise/*.csv linguist-generated=true
 bench_results/automatic/*.csv linguist-generated=true
+bench_results/evolution/*.csv linguist-generated=true
 
 # SCM syntax highlighting & preventing 3-way merges
 # (added automatically by 'pixi init')

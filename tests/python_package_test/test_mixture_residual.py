@@ -109,6 +109,9 @@ def test_shallow_fallback_does_not_fit_blend_with_scarce_rows(tmp_path):
         calibration=(x[60:80], y[60:80]),
     )
     assert not model.gates
+    assert model.evolution == [
+        {"action": "stop", "reason": "insufficient_rows", "count": 0}
+    ]
     assert len(model.trees) == 6
     np.testing.assert_allclose(list(model.weights.values()), 1 / 6)
     path = tmp_path / "small.json"
@@ -123,6 +126,7 @@ def test_constant_and_invalid_input(tmp_path):
     x, _, _, _ = _data()
     y = np.full(len(x), 2.65)
     model = _fit(x, y)
+    assert model.evolution == [{"action": "stop", "reason": "constant", "count": 0}]
     np.testing.assert_array_equal(model.predict(x), y)
     assert model.predict(x[:0]).shape == (0,)
     assert model.gate_weights(x[:0]).shape == (0, 0)
@@ -926,13 +930,17 @@ def test_expert_found_after_blending_preserves_base_contributions(tmp_path):
     y += rng.normal(scale=0.5, size=len(x))
     before = _fit(x, y, boundary_noise=True)
     model = _fit(x, y)
-    assert model.history[:-1] == before.history
+    assert model.history[: len(before.history)] == before.history
+    assert [e["action"] for e in model.evolution] == ["add", "add", "stop"]
+    first, second = model.evolution[:2]
+    assert second["refitted"] == [first["added"], second["added"]]
+    assert {g.rule[0][0][0] for g in model.gates} == {0, 1}
     assert all(v > 0 for v in model.history[-1]["residual_fit"].values())
     assert model.history[-1]["retained"]
-    assert len(model.gates) == len(before.gates) + 1 <= 4
+    assert len(model.gates) == len(before.gates) + 2
     test = x[5000:]
     parts = model.contributions(test)
-    np.testing.assert_allclose(parts[:, :-1], before.contributions(test))
+    np.testing.assert_allclose(parts[:, :-2], before.contributions(test))
     np.testing.assert_allclose(parts.sum(axis=1), model.predict(test))
     assert np.mean((model.predict(test) - y[5000:]) ** 2) < np.mean(
         (before.predict(test) - y[5000:]) ** 2
@@ -941,14 +949,19 @@ def test_expert_found_after_blending_preserves_base_contributions(tmp_path):
     model.save_model(path)
     restored = lgb.ExpertRegressor.load_model(path)
     assert restored.history == model.history
+    assert model.evolution == restored.evolution
     np.testing.assert_allclose(restored.contributions(test), parts)
+    legacy = json.loads(path.read_text())
+    del legacy["evolution"]
+    path.write_text(json.dumps(legacy))
+    legacy_model = lgb.ExpertRegressor.load_model(path)
+    assert legacy_model.evolution == []
+    np.testing.assert_allclose(legacy_model.contributions(test), parts)
 
 
-@pytest.mark.parametrize(
-    "conflict", ["training", "validation", "calibration", "capacity", None]
-)
+@pytest.mark.parametrize("conflict", ["training", "validation", "calibration", None])
 def test_residual_expert_requires_transfer_to_all_three_sets(conflict):
-    from lightgbm_moe.residual import _Gate, _residual_specialist
+    from lightgbm_moe.residual import _residual_specialist
 
     rng = np.random.default_rng(231)
     x = rng.normal(size=(3000, 3))
@@ -961,19 +974,22 @@ def test_residual_expert_requires_transfer_to_all_three_sets(conflict):
     ]:
         if conflict == group:
             y[rows] *= -1
-    gates = [_Gate("axis", (0, 0.0)) for _ in range(4 if conflict == "capacity" else 0)]
     model = lgb.ExpertRegressor(
-        np.zeros(3), np.ones(3), np.zeros((1 + len(gates), 4)), gates, {}, [], {}
+        np.zeros(3), np.ones(3), np.zeros((1, 4)), [], {}, [], {}
     )
     _residual_specialist(
         model, x[train], y[train], (x[valid], y[valid]), (x[confirm], y[confirm])
     )
     if conflict is None:
         assert len(model.gates) == 1
+        assert [e["action"] for e in model.evolution] == ["add", "replace", "stop"]
+        assert model.evolution[1]["removed"] == model.evolution[0]["added"]
+        assert [h["retained"] for h in model.history] == [False, True]
         assert np.mean((model.predict(x) - y) ** 2) < 0.05 * np.mean(y**2)
     else:
         assert not model.history
-        assert len(model.gates) == (4 if conflict == "capacity" else 0)
+        assert not model.gates
+        assert [e["action"] for e in model.evolution] == ["stop"]
 
 
 def test_unsupported_transition_keeps_the_continuous_gate(monkeypatch):
@@ -999,3 +1015,83 @@ def test_unsupported_transition_keeps_the_continuous_gate(monkeypatch):
         == ["tree", "tree"]
     )
     np.testing.assert_allclose(fitted.predict(x[5000:]), base.predict(x[5000:]))
+
+
+@pytest.mark.parametrize("action", ["drop", "refit", "replace"])
+def test_reconsider_initial_expert(action):
+    from lightgbm_moe.residual import _Gate, _residual_specialist
+
+    x = np.random.default_rng(231).normal(size=(3000, 3))
+    y = {
+        "drop": np.zeros(len(x)),
+        "refit": 4 * (x[:, 0] > 0) * x[:, 1],
+        "replace": 4 * (x[:, 2] > 0.5) * x[:, 1],
+    }[action]
+    model = lgb.ExpertRegressor(
+        np.zeros(3),
+        np.ones(3),
+        np.array([[0.0, 0, 0, 0], [0, -5, 0, 0]]),
+        [_Gate("axis", (0, 0.0))],
+        {},
+        [{"gate": "tree", "retained": False}, {"gate": "axis", "retained": True}],
+        {},
+    )
+    a, b, c = np.split(np.arange(len(y)), 3)
+    before = model.predict(x)
+    _residual_specialist(model, x[a], y[a], (x[b], y[b]), (x[c], y[c]))
+    assert model.evolution[0]["action"] == action
+    assert model.history[1]["retained"] == (action == "refit")
+    assert len(model.gates) == int(action != "drop")
+    assert model.evolution[-1]["action"] == "stop"
+    assert np.mean((model.predict(x) - y) ** 2) < 1e-4
+    gain = (y - before) ** 2 - (y - model.predict(x)) ** 2
+    for rows, key in [(a, "training_mse_gain"), (np.r_[b, c], "pooled_mse_gain")]:
+        assert sum(e[key] for e in model.evolution[:-1]) == pytest.approx(
+            gain[rows].mean()
+        )
+
+
+def test_residual_gain_must_survive_removing_the_best_row():
+    from lightgbm_moe._evolution import _gain
+
+    assert _gain(np.array([10.0, 1, 1]), np.array([0.0, 2, 2])) == 0
+    # Squared loss improves without either big row but absolute loss does not.
+    assert _gain(np.array([10.0, 10, 0]), np.array([9.0, 9, 1.2])) == 0
+    assert _gain(np.ones(10), np.zeros(10)) == 1
+
+
+def test_repeated_discovery_can_exceed_the_initial_four_experts(tmp_path):
+    rng = np.random.default_rng(45000)
+    x = rng.normal(size=(10000, 14))
+    y = x[:, 13] + rng.normal(scale=0.5, size=len(x))
+    for j in range(6):
+        y += 4 * (x[:, j] > 0.9) * x[:, 6 + j]
+    selection = {
+        "validation": (x[5000:6500], y[5000:6500]),
+        "calibration": (x[6500:8000], y[6500:8000]),
+    }
+    before = _fit_experts(x[:5000], y[:5000], **selection, boundary_noise=True)
+    model = lgb.fit_experts(x[:5000], y[:5000], **selection)
+    assert len(before.gates) == 4 < len(model.gates)
+    assert sum(h["retained"] for h in model.history) == len(model.gates)
+    assert model.evolution[-1] == {
+        "action": "stop",
+        "reason": "no_improving_move",
+        "count": len(model.gates),
+    }
+    assert {"add", "refit", "replace"} <= {e["action"] for e in model.evolution}
+    for event in model.evolution[:-1]:
+        assert all(v > 0 for k, v in event.items() if k.endswith("_gain"))
+    test = x[8000:]
+    np.testing.assert_allclose(
+        model.contributions(test)[:, 0], before.contributions(test)[:, 0]
+    )
+    assert np.mean((model.predict(test) - y[8000:]) ** 2) < 0.7 * np.mean(
+        (before.predict(test) - y[8000:]) ** 2
+    )
+    path = tmp_path / "evolved.json"
+    model.save_model(path)
+    restored = lgb.ExpertRegressor.load_model(path)
+    assert restored.history == model.history
+    assert restored.evolution == model.evolution
+    np.testing.assert_allclose(restored.contributions(test), model.contributions(test))

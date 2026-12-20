@@ -1,7 +1,7 @@
 """Residual experts for numeric regression with explicit model selection rows."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
@@ -10,6 +10,7 @@ from scipy.optimize import minimize, nnls
 from scipy.special import expit
 
 from ._boundary_noise import transition
+from ._evolution import _residual_specialist
 from .basic import Booster, Dataset
 from .engine import train
 from .local_growth import _learn_gates, linear, pred, regions
@@ -842,6 +843,7 @@ class ExpertRegressor:
     trees: dict[str, Booster]
     history: list[dict]
     weights: dict[str, float]
+    evolution: list[dict] = field(default_factory=list, init=False)
 
     def _features(self, x):
         x = np.asarray(x, dtype=float)
@@ -887,6 +889,7 @@ class ExpertRegressor:
             "gates": [gate.record() for gate in self.gates],
             "trees": {k: b.model_to_string() for k, b in self.trees.items()},
             "history": self.history,
+            "evolution": self.evolution,
             "weights": self.weights,
         }
         Path(filename).write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
@@ -897,7 +900,7 @@ class ExpertRegressor:
         obj = json.loads(Path(filename).read_text(encoding="utf-8"))
         if obj.get("format") not in ("residual-experts-v1", "residual-experts-v2"):
             raise ValueError("Unsupported residual expert format")
-        return cls(
+        model = cls(
             np.asarray(obj["center"]),
             np.asarray(obj["scale"]),
             np.asarray(obj["coefficients"]),
@@ -906,6 +909,8 @@ class ExpertRegressor:
             obj["history"],
             obj["weights"],
         )
+        model.evolution = obj.get("evolution", [])
+        return model
 
 
 def _calibrate(model, x, y, valid, labels, *, z, zv, split, coefficients, joint):
@@ -1058,87 +1063,22 @@ def _fit_experts(x, y, *, validation, calibration, local=True, lookahead=True, b
     return model
 
 
-def _residual_specialist(model, x, y, validation, calibration):
-    """Propose a local correction to the actual blended prediction."""
-    valid, labels = validation
-    check, targets = calibration
-    minimum = max(32, 3 * model.center.size)
-    if len(valid) < 2 * minimum or len(check) <= model.center.size or len(model.gates) >= 4:
-        return
-    valid, check = np.asarray(valid, dtype=float), np.asarray(check, dtype=float)
-    left = np.asarray(labels, dtype=float) - model.predict(valid)
-    right = np.asarray(targets, dtype=float) - model.predict(check)
-    a = _design(valid, model.center, model.scale)
-    b = _design(check, model.center, model.scale)
-
-    def improvement(residual, correction):
-        gain = correction * (2 * residual - correction)
-        if gain.mean() <= gain.std(ddof=1) / np.sqrt(len(gain)):
-            return None
-        if np.abs(residual - correction).sum() >= np.abs(residual).sum():
-            return None
-        return float(gain.mean())
-
-    # Only validation proposes boundaries. For a fixed region, exchange the
-    # roles of the two sets so neither grades the slopes it just fitted.
-    candidates = []
-    for seed in regions(valid, left):
-        v, c = seed.weight(valid), seed.weight(check)
-        if c.sum() < b.shape[1]:
-            continue
-        fit_v, fit_c = _ridge(a[v], left[v]), _ridge(b[c], right[c])
-        gain_v = improvement(left, v * (a @ fit_c))
-        gain_c = improvement(right, c * (b @ fit_v))
-        if gain_v is None or gain_c is None:
-            continue
-        beta = _ridge(np.vstack([a[v], b[c]]), np.concatenate([left[v], right[c]]))
-        candidates.append((gain_v * len(left) + gain_c * len(right), seed, beta, gain_v, gain_c))
-
-    if not candidates:
-        return
-    # A shift common to both selection sets need not transfer to training.
-    # The in-sample check is a veto, never an estimate of future performance.
-    x = np.asarray(x, dtype=float)
-    residual = np.asarray(y, dtype=float) - model.predict(x)
-    z = _design(x, model.center, model.scale)
-    for _, seed, beta, gain_v, gain_c in sorted(candidates, key=lambda item: -item[0]):
-        active = seed.weight(x)
-        if active.sum() < minimum:
-            continue
-        correction = z[active] @ beta
-        saving = correction @ (2 * residual[active] - correction)
-        if saving <= 0:
-            continue
-        term = (int(seed.axis), float(seed.cut), bool(seed.right))
-        model.gates.append(_Gate("region", ((term,), False)))
-        model.coefficients = np.vstack([model.coefficients, beta])
-        model.history.append(
-            {
-                "gate": "region",
-                "retained": True,
-                "residual_fit": {
-                    "validation_mse_gain": gain_v,
-                    "calibration_mse_gain": gain_c,
-                    "training_mse_gain": float(saving / len(x)),
-                },
-            }
-        )
-        return
-
-
 def fit_experts(x, y, *, validation, calibration):
     """Fit a numeric regressor with automatic expert discovery and selection.
 
     Pass two disjoint (features, targets) pairs in addition to the training
     rows. Validation guides discovery. Both pairs determine the blend and
-    can supply a final local fit to its errors. Keep test rows separate.
+    fit local corrections to its errors. Keep test rows separate.
     For time series, use consecutive partitions in chronological order.
 
     The fit chooses how far to explore competing paths, whether to smooth
     boundaries and which corrections to retain. Inspect the returned
-    ExpertRegressor's history and contributions for the fitted decisions.
+    ExpertRegressor's evolution, history and contributions for the fitted decisions.
     """
     model = _fit_experts(x, y, validation=validation, calibration=calibration, boundary_noise=True)
     if "joint" in model.weights:
         _residual_specialist(model, x, y, validation, calibration)
+    else:
+        reason = "constant" if "constant" in model.weights else "insufficient_rows"
+        model.evolution.append({"action": "stop", "reason": reason, "count": 0})
     return model

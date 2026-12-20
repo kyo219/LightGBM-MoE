@@ -21,6 +21,7 @@ from benchmark_blend_selection import (
 )
 from benchmark_boundary_noise import original_rules, synthetic
 from lightgbm_moe.residual import _fit_experts
+from previous_automatic import previous_fit
 from report_expert_value import check, interval, pooled, read, validate
 from switching_tasks import source
 
@@ -72,8 +73,8 @@ def trial(job):
     for name in np.random.default_rng(job[-1] + 917).permutation(
         ["previous", "width", "auto"]
     ):
-        fit = lgb.fit_experts if name == "auto" else _fit_experts
-        # The public call receives exactly four data arguments.
+        fit = previous_fit if name == "auto" else _fit_experts
+        # Replay the four-argument call at 6d359bb8.
         extra = {"boundary_noise": True} if name == "width" else {}
         train, target = x[a], y[a]
         selection = {"validation": (x[b], y[b]), "calibration": (x[c], y[c])}

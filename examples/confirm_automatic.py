@@ -11,6 +11,7 @@ import pandas as pd
 from benchmark_automatic import KEY, jobs, leaf_count, sample
 from benchmark_boundary_noise import original_rules
 from lightgbm_moe.residual import _fit_experts
+from previous_automatic import previous_fit
 from report_expert_value import interval, pooled, read, validate
 
 
@@ -30,7 +31,7 @@ def score(job):
     def rmse(model):
         return np.sqrt(np.mean((model.predict(x[t]) - y[t]) ** 2))
 
-    model = lgb.fit_experts(x[a], y[a], **args)
+    model = previous_fit(x[a], y[a], **args)
     assert len(model.gates) <= 4 and leaf_count(model) <= 4096
     row = {
         **dict(zip(KEY, job, strict=True)),
@@ -42,7 +43,7 @@ def score(job):
     if job in confirmation():
         row["previous"] = rmse(_fit_experts(x[a], y[a], **args))
         with original_rules():
-            row["partial"] = rmse(lgb.fit_experts(x[a], y[a], **args))
+            row["partial"] = rmse(previous_fit(x[a], y[a], **args))
         with TemporaryDirectory() as root:
             path = Path(root) / "auto.json"
             model.save_model(path)
