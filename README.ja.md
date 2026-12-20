@@ -2,11 +2,11 @@
 
 # LightGBM-MoE
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/automatic.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/evolution.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
 
 **LightGBM-MoE は、共有の木だけでは予測しにくい領域を見つけ、そこで専門家による補正を加える回帰ライブラリです。** `fit_experts` に訓練・検証・確認用のデータを渡すと、専門家の人数、探索の深さ、担当の切り替え方、共有の木との混合比を自動で決めます。学習時に指定するハイパーパラメータはありません。
 
-専門家は0〜4人で、担当領域は重なってもかまいません。予測は共有部分と各専門家の補正の和です。
+専門家の担当領域は重なってもかまいません。共有部分に各専門家の補正を足して予測します。補正が役立たなければ専門家は0人のままです。
 
 ## クイックスタート
 
@@ -21,7 +21,7 @@ python -m pip install ./python-package
 
 開発用にはリポジトリ直下で `python -m pip install -e ./python-package` を使えます。
 
-入力の組み合わせで傾きが反転する例です。学習、専門家の追加判断、確認、最終テストの順にデータを分けます。追加判断用と確認用の行は混合比の決定や最後の補正の学習にも使います。最終評価用の行は別に確保してください。
+入力の組み合わせで傾きが反転する例です。学習、専門家の追加判断、確認、最終テストの順にデータを分けます。追加判断用と確認用の行は混合比の決定や混合後の補正の学習にも使います。最終評価用の行は別に確保してください。
 
 ```python
 import numpy as np
@@ -41,10 +41,11 @@ test = X[4000:]
 pred = model.predict(test)
 parts = model.contributions(test)
 np.testing.assert_allclose(parts.sum(axis=1), pred)
+print([step["action"] for step in model.evolution])
 print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 ```
 
-`model.history` で採用と取り消し、`model.gate_weights(test)` で行ごとの担当の重みを確認できます。重みの合計が1になる制約はありません。`parts` の先頭列が共有部分で、続く列が各専門家の寄与です。`model.predict(test, calibrated=False)` で学習した係数を保ったまま担当の重みの調整を外せます。
+`model.evolution` で混合後の操作と停止理由、`model.history` で各専門家の採否、`model.gate_weights(test)` で行ごとの担当の重みを確認できます。重みの合計が1になる制約はありません。`parts` の先頭列が共有部分で、続く列が各専門家の寄与です。`model.predict(test, calibrated=False)` で学習した係数を保ったまま担当の重みの調整を外せます。
 
 対象は有限な数値行列と重みなし単一出力の回帰です。[検証結果と制約](docs/moe/joint-routing.ja.md) · [初回ゲート固定との比較](docs/moe/rediscovery.ja.md) · [保存と移行](docs/moe/residual.md)
 
@@ -52,13 +53,13 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 1. 全体の回帰から始め、残差に局所的な傾きの違いがあれば専門家を追加し、全員の係数を更新します。最初の候補が僅差なら複数の経路を先まで試します。
 2. 担当を切り替える境界の位置を見直します。段差より緩やかな切り替えが適している場合は幅も推定します。共有の木との混合比を学習し、役に立たない経路は外せます。
-3. **混合した予測の誤差をもう一度調べます。** 追加判断用と確認用を入れ替えても同じ領域で補正が効き、訓練行でも改善する場合に、上限の範囲で最後にもう1人追加できます。既存の予測への寄与は変えません。
+3. **混合後の誤差を繰り返し調べます。** 新しい専門家の追加、既存の専門家の再推定、交代、削除を比べます。追加判断用と確認用を入れ替えても改善し、訓練行でも改善する候補がなくなると止まります。最初の探索は4人までですが、混合後は5人以上になることもあります。
 
 `model.history` に経路の比較は `lookahead`、境界の幅の推定は `boundary_noise`、混合後に追加した専門家は `residual_fit` として残ります。いずれも診断用の記録です。開発中の旧版から更新する場合、学習呼び出しから `local`、`lookahead`、`boundary_noise` を外してください。保存済みのモデルはそのまま読み込めます。
 
-実測62分割では混合後の探索により3分割で専門家が初めて採用され、3件とも改善しました。いずれも同じ圧縮機で、圧縮機全体のRMSEの改善は0.022%です。別の合成試験では入力誤差の標準偏差が0.02のとき平均で12.27%改善しましたが、1系列で13.60%悪化しました。
+強い局所効果を6つ仕込んだ合成20系列で、混合後に1人だけ追加できた旧版と比べてテストRMSEが22.58%下がりました。最初の4人を全員入れ替えた例もあります。圧縮機の実測では108分割中7分割で改善し、101分割は同点。合算RMSEの改善は0.192%で、誤差上位1%のRMSEは0.007%悪化しました。
 
-[自動選択の検証と限界](docs/moe/automatic.ja.md) · [条件別の結果](bench_results/automatic/summary.csv)
+[反復学習の検証と限界](docs/moe/evolution.ja.md) · [条件別の結果](bench_results/evolution/summary.csv) · [前回の自動選択](docs/moe/automatic.ja.md)
 
 <details>
 <summary>過去の実験で確認したこと</summary>
@@ -189,7 +190,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ## 評価の再現
 
-数値回帰の比較は[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
+数値回帰の比較は[反復学習](docs/moe/evolution.ja.md#再現)、[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
 
 この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
 

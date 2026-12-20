@@ -10,11 +10,21 @@ from unittest.mock import patch
 import lightgbm_moe as lgb
 import numpy as np
 import pandas as pd
-from benchmark_automatic import KEY, WINDOWS, compressor, leaf_count, parts, sample
+from benchmark_automatic import (
+    KEY,
+    SOURCES,
+    WINDOWS,
+    archive,
+    compressor,
+    leaf_count,
+    parts,
+    sample,
+)
 from lightgbm_moe import _evolution
 from previous_automatic import previous_fit
 from report_expert_value import check, interval, pooled, read, validate
 from scipy.optimize import linear_sum_assignment
+from switching_tasks import source
 
 ARMS = ("previous", "grow", "full")
 ACTIONS = ("add", "refit", "replace", "drop")
@@ -35,6 +45,12 @@ def jobs():
             for i in range(20)
         ),
         *((g, k, i) for g in ("day", "evening") for k in WINDOWS for i in range(9)),
+    ]
+
+
+def confirmation():
+    return [
+        (g, k, i) for g in ("day", "evening") for k in WINDOWS for i in range(9, 27)
     ]
 
 
@@ -136,9 +152,9 @@ def trial(job):
     return row
 
 
-def report(root):
+def report(root, plan=jobs):
     d = read(root / "folds.csv")
-    validate(d, jobs)
+    validate(d, plan)
     check(
         (d.initial + d["add"] - d["drop"] == d.full_gates).all(), "Gate count mismatch"
     )
@@ -168,7 +184,8 @@ def report(root):
             row[k + "_tail"] = pooled(v, k + "_tail")
             row[k + "_cpu"] = v[k + "_cpu"].mean()
             row[k + "_gates"] = v[k + "_gates"].mean()
-            row[k + "_iou"] = v[k + "_iou"].mean()
+            if k + "_iou" in v:
+                row[k + "_iou"] = v[k + "_iou"].mean()
         row["pct"] = 100 * (row["full"] / row["previous"] - 1)
         row["vs_grow"] = 100 * (row["full"] / row["grow"] - 1)
         if group not in ("day", "evening"):
@@ -188,16 +205,23 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--workers", type=int, default=5)
     parser.add_argument("--report-only", action="store_true")
+    parser.add_argument("--confirmation", action="store_true")
+    parser.add_argument("--download", action="store_true")
     args = parser.parse_args()
+    if args.download:
+        source("sw-791.zip", download=True)
+        for name in ("air", "grade"):
+            archive(name, download=True, sources=SOURCES).close()
+    plan = confirmation if args.confirmation else jobs
     if not args.report_only:
         args.directory.mkdir(exist_ok=True, parents=True)
         with ProcessPoolExecutor(args.workers) as pool:
             rows = []
-            for row in pool.map(trial, jobs()):
+            for row in pool.map(trial, plan()):
                 rows.append(row)
                 if len(rows) % 20 == 0:
                     print(len(rows), flush=True)
         pd.DataFrame(rows).to_csv(
             args.directory / "folds.csv", index=False, float_format="%.16g"
         )
-    report(args.directory)
+    report(args.directory, plan)
