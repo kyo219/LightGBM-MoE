@@ -1063,6 +1063,16 @@ def _fit_experts(x, y, *, validation, calibration, local=True, lookahead=True, b
     return model
 
 
+def _dense_fit(x, y, *, validation, calibration):
+    model = _fit_experts(x, y, validation=validation, calibration=calibration, boundary_noise=True)
+    if "joint" in model.weights:
+        _residual_specialist(model, x, y, validation, calibration)
+    else:
+        reason = "constant" if "constant" in model.weights else "insufficient_rows"
+        model.evolution.append({"action": "stop", "reason": reason, "count": 0})
+    return model
+
+
 def fit_experts(x, y, *, validation, calibration):
     """Fit a numeric regressor with automatic expert discovery and selection.
 
@@ -1072,13 +1082,13 @@ def fit_experts(x, y, *, validation, calibration):
     For time series, use consecutive partitions in chronological order.
 
     The fit chooses how far to explore competing paths, whether to smooth
-    boundaries and which corrections to retain. Inspect the returned
-    ExpertRegressor's evolution, history and contributions for the fitted decisions.
+    boundaries and which corrections to retain. It tests individual slope
+    changes on the remaining errors and can combine redundant steps.
+    Inspect the returned ExpertRegressor's evolution, history and
+    contributions for the fitted decisions.
     """
-    model = _fit_experts(x, y, validation=validation, calibration=calibration, boundary_noise=True)
-    if "joint" in model.weights:
-        _residual_specialist(model, x, y, validation, calibration)
-    else:
-        reason = "constant" if "constant" in model.weights else "insufficient_rows"
-        model.evolution.append({"action": "stop", "reason": reason, "count": 0})
+    from ._sparse import _finish  # noqa: PLC0415
+
+    model = _dense_fit(x, y, validation=validation, calibration=calibration)
+    _finish(model, x, y, validation, calibration)
     return model

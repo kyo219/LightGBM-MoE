@@ -4,12 +4,11 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import lightgbm_moe as lgb
 import numpy as np
 import pandas as pd
 from benchmark_automatic import jobs as old_jobs
 from benchmark_automatic import sample
-from benchmark_evolution import KEY, MULTI, dataset, jobs, overlap
+from benchmark_evolution import KEY, MULTI, dataset, dense_fit, jobs, overlap
 from confirm_automatic import confirmation
 from lightgbm_moe.residual import _fit_experts, _residual_specialist
 from previous_automatic import previous_fit
@@ -49,7 +48,7 @@ def replay(job):
     x, y, (a, b, c, t) = sample(job)
     args = {"validation": (x[b], y[b]), "calibration": (x[c], y[c])}
     row = {**dict(zip(KEY, job, strict=True)), "test": len(t)}
-    for name, fit in (("previous", previous_fit), ("full", lgb.fit_experts)):
+    for name, fit in (("previous", previous_fit), ("full", dense_fit)):
         model = fit(x[a], y[a], **args)
         row[name] = np.sqrt(np.mean((model.predict(x[t]) - y[t]) ** 2))
     return row

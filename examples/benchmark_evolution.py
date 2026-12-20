@@ -21,6 +21,7 @@ from benchmark_automatic import (
     sample,
 )
 from lightgbm_moe import _evolution
+from lightgbm_moe.residual import _dense_fit as dense_fit
 from previous_automatic import previous_fit
 from report_expert_value import check, interval, pooled, read, validate
 from scipy.optimize import linear_sum_assignment
@@ -103,7 +104,7 @@ def trial(job):
         return (m for m in moves(*args) if m.action == "add")
 
     for arm in np.random.default_rng(job[-1] + 917).permutation(ARMS):
-        fit = previous_fit if arm == "previous" else lgb.fit_experts
+        fit = previous_fit if arm == "previous" else dense_fit
         with patch.object(_evolution, "_moves", additions if arm == "grow" else moves):
             start = process_time()
             model = fit(*training, **pairs)
