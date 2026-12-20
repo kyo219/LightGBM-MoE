@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/trust.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/joint-routing.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where a shared regression misses a change in slope.** For numeric prediction, start with `fit_experts`. Its regression path starts with zero experts, searches residuals for a useful region and refits the shared and local coefficients whenever it adds a gate.
 
@@ -46,7 +46,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 Inspect accepted and discarded stages with `model.history`. Use `model.gate_weights(test)` for local activation, which can overlap. The first column of `parts` contains the shared prediction. The remaining columns contain the contributions of the retained experts. Use `model.predict(test, calibrated=False)` to see the same model before gate calibration.
 
-This API supports finite numeric features and unweighted, single-output regression. [API and migration](docs/moe/residual.md) · [Evaluation and limitations (Japanese)](docs/moe/trust.ja.md) · [Frozen-gate comparison (Japanese)](docs/moe/rediscovery.ja.md)
+This API supports finite numeric features and unweighted, single-output regression. [API and migration](docs/moe/residual.md) · [Evaluation and limitations (Japanese)](docs/moe/joint-routing.ja.md) · [Frozen-gate comparison (Japanese)](docs/moe/rediscovery.ja.md)
 
 ## What does rescanning add?
 
@@ -58,7 +58,9 @@ In the [earlier 21-condition evaluation before calibration](docs/moe/refinement.
 
 ## How much correction should apply near a boundary?
 
-After discovery, the model estimates how strongly to apply each correction from the two selection sets. In a [paired replication](docs/moe/trust.ja.md) on 16 synthetic conditions and two compressor settings, calibration reduced RMSE by more than 1% in four conditions. The other 14 stayed within 1%. In a separate stress test with training observations missing near a boundary, RMSE more than doubled in one series. The final model beat the better of two native MoE baselines in 17 of 18 replication conditions and lost by 25.1% on pressure history alone. [Results by condition](bench_results/trust/summary.csv)
+A later rule can cover the rows that originally determined an early cut. The model revisits the cuts using the full set of selected experts and refits the coefficients after each change. During calibration, a correction gets credit only for improvements that cannot be matched by omitting other corrections.
+
+In a [paired comparison with the previous version](docs/moe/joint-routing.ja.md), RMSE improved by more than 1% in six conditions out of 22 synthetic and two compressor settings. The other 18 stayed within 1%. Most gains came from revising the cuts. The largest regression on an individual series was 31.09% with measurement noise. [Scores](bench_results/joint_routing/summary.csv) · [Earlier comparison with native MoE](docs/moe/trust.ja.md)
 
 ## When you need regime probabilities
 
@@ -170,7 +172,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the [residual regression protocol](docs/moe/trust.ja.md#集計と再現) to reproduce the new comparison. The commands below run the native mixture benchmark.
+See the [residual regression protocol](docs/moe/joint-routing.ja.md#再現) to reproduce the new comparison. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 

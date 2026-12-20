@@ -372,3 +372,98 @@ def test_ordinary_gap_still_interpolates_without_selection_rows():
     )
     np.testing.assert_array_equal(knots, [0, 1])
     np.testing.assert_array_equal(cdf, [0, 1])
+
+
+def test_competing_routes_do_not_reward_cancellation():
+    from lightgbm_moe.residual import _credit
+
+    # Omitting both existing corrections (-3 and -5) explains an apparent
+    # benefit of +8. Omitting either alone would still credit the new expert.
+    off = np.array([8.0, 6.0, -2.0, 10.0])
+    on = np.array([0.0, 0.0, 0.0, 2.0])
+    others = np.array([[-3.0, -5.0], [-10.0, 0.0], [4.0, 0.0], [-10.0, 0.0]])
+    # Opposing effects can both be needed. In row two, +6 and -10
+    # together predict -4 and the closest alternative has loss 16.
+    expected = [0, 16, 4, 0]
+    np.testing.assert_array_equal(_credit(off, on, others), expected)
+    np.testing.assert_array_equal(_credit(off, on, others[:, ::-1]), expected)
+    np.testing.assert_array_equal(_credit(on, off, others), -np.asarray(expected))
+    np.testing.assert_array_equal(_credit(off, on, others[:, :0]), off**2 - on**2)
+
+
+def test_soft_step_cannot_claim_a_miss_explained_by_other_experts():
+    from lightgbm_moe.residual import _strength
+
+    delta = np.ones(10)
+    error = 5 * delta
+    assert _strength(delta, error, 5) > 0
+    # A smaller step after dropping another term fits better than a larger
+    # step with that term. Neither direction earns a vote.
+    assert _strength(delta, error, 5, others=-6 * delta[:, None]) == 0
+    assert _strength(delta, error, 5, others=np.zeros((10, 2))) == pytest.approx(
+        _strength(delta, error, 5)
+    )
+
+
+def test_cut_move_requires_both_scores_and_respects_ties():
+    from lightgbm_moe.residual import _best_cut
+
+    x = np.array([3.0, 2.0, 2.0, 0.0, 1.0, 4.0])
+    benefit = np.array([[2, 2], [-1, -2], [-3, -1], [-1, -1], [-1, -1], [2, 2]])
+    assert _best_cut(x, 1.5, benefit.astype(float), minimum=2) == (3, 2.5)
+    assert _best_cut(x, 1.5, benefit.astype(float), minimum=3) is None
+    # The current route improves, the alternative routes disagree.
+    benefit[:, 1] = -benefit[:, 0]
+    assert _best_cut(x, 1.5, benefit.astype(float), minimum=2) is None
+
+
+def test_revisit_uses_the_other_terms_and_refits_all_coefficients():
+    from lightgbm_moe.residual import _Gate, _revisit, _ridge
+
+    x = np.array([(i, j) for i in range(10) for j in range(10)] * 10, dtype=float)
+    z = np.column_stack([x - x.mean(0), np.ones(len(x))])
+    y = 0.2 * x[:, 0] + 5 * ((x[:, 0] > 6.5) | (x[:, 1] > 6.5))
+    gate = _Gate("region", (((0, 4.5, False), (1, 6.5, False)), True))
+
+    def design(g):
+        return np.column_stack([z, z * g.weight(x, z)[:, None]])
+
+    old = _ridge(design(gate), y)
+    gates, beta = _revisit([gate], x, z, y, old)
+    assert gate.rule[0][0][1] == 4.5
+    assert gates[0].rule[0][0][1] == 6.5
+    np.testing.assert_allclose(beta, _ridge(design(gates[0]), y))
+    assert np.linalg.norm(design(gates[0]) @ beta - y) < 0.01 * np.linalg.norm(
+        design(gate) @ old - y
+    )
+    # At a fixed point there is no further revision.
+    _, second = _revisit(gates, x, z, y, beta)
+    np.testing.assert_array_equal(second, beta)
+
+
+def test_revisit_repairs_a_spurious_overlapping_assignment(tmp_path):
+    x, y, strong, weak = _data(seed=20048)
+    train = np.flatnonzero((np.abs(x[:4000, :4] - 1.8) > 0.03).all(axis=1))
+    model = lgb.fit_experts(
+        x[train],
+        y[train],
+        validation=(x[4000:4500], y[4000:4500]),
+        calibration=(x[4500:5000], y[4500:5000]),
+    )
+    assert any("previous_cuts" in step for step in model.history)
+    assert not strong[4734] and not weak[4734]
+    assert np.max(model.gate_weights(x[[4734]])) < 0.01
+    test = x[5000:]
+    assert np.sqrt(np.mean((model.predict(test) - y[5000:]) ** 2)) < 0.7
+    both = test[(strong & weak)[5000:]]
+    assert len(both) > 0
+    assert (model.gate_weights(both) > 0.5).sum(axis=1).mean() > 1.5
+    path = tmp_path / "revised.json"
+    model.save_model(path)
+    loaded = lgb.ExpertRegressor.load_model(path)
+    assert loaded.history == model.history
+    for mode in (True, False):
+        np.testing.assert_allclose(
+            loaded.contributions(test, calibrated=mode),
+            model.contributions(test, calibrated=mode),
+        )

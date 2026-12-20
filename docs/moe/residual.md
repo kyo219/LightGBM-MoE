@@ -30,7 +30,7 @@ Use trusted model files. This version reads earlier `residual-experts-v1` files 
 
 ## How an expert earns its place
 
-The joint regression starts with standardized features and an intercept. At each of up to four stages, it searches the training residuals for changes in slope. An expert adds a linear function of the input multiplied by a gate. Each candidate triggers a new ridge solve over the shared coefficients and **all** local effects. Existing gate boundaries stay fixed. Several corrections can apply to the same row.
+The joint regression starts with standardized features and an intercept. At each of up to four stages, it searches the training residuals for changes in slope. An expert adds a linear function of the input multiplied by a gate. Each candidate triggers a new ridge solve over the shared coefficients and **all** local effects. The initial boundaries stay fixed during growth. After selecting a prefix the model can revise its thresholds. Several corrections can apply to the same row.
 
 There are four ways to describe a region.
 
@@ -48,23 +48,34 @@ For a sigmoid gate the search alternates changes in direction with an exact line
 - At most 3,584 leaves are available for the shared trees and 480 for the gates. The limit stays below 4,096. Linear coefficients, the projection search and discarded candidates are additional costs. With fewer than 60 selection rows, the model averages six shallow forests and skips gate search and blend fitting. A constant training target yields a constant predictor.
 - For a control without the joint path, set `local=False` and keep the split unchanged. This control still has four tree configurations and a ridge estimate.
 
+## Revising early decisions
+
+A threshold chosen early can become redundant on some rows after the model adds another term or expert. Before blending, the model reconsiders each threshold of the selected joint regression. For any one term it restricts the search to training rows where the rest of the rule holds. A candidate needs at least `max(32, 3 * number_of_features)` of these rows on each side. It must reduce two sums of squared errors.
+
+1. The error of the current joint prediction with only this term changed.
+2. The minimum error when the target gate is fixed on its assigned side and all other experts can be reassigned for each row. Hard gates can switch on or off. Continuous corrections can remain at their current level or be omitted. The search compares up to 16 subsets.
+
+The algorithm chooses the cut with the largest smaller saving. The saving must exceed the estimated noise variance times the natural logarithm of the training count, with a numerical floor of 1e-9 times training squared error. It refits all linear coefficients after each change, for up to four changes. The final revision replaces the original fit only if combined selection MSE falls and the calibration screen against the ungated fit still passes. The search keeps the gate types, features and orientations fixed. The blend is fit after this decision.
+
 ## How much of the correction to use
 
-After selection, the model freezes the experts, coefficients and blend. It then estimates a separate adjustment for each retained gate. Both selection sets are reused. Keep a separate test set for measuring the benefit.
+After selection, the model freezes the experts, coefficients and blend. It then compares adjustments in the presence of other retained gates. Both selection sets are reused. Keep a separate test set for measuring the benefit.
+
+**Comparing alternative explanations.** For a proposed change from A to B, compute the squared error with all other corrections in place for each choice. Also compute each choice’s best error when any subset of the other corrections can be omitted. The evidence for B is `max(0, best_A - error_B) - max(0, best_B - error_A)`. This keeps the original sign or abstains. A correction that merely offsets another expert’s error earns no credit when dropping that expert would do as well. With one expert this reduces to the ordinary difference in squared error. The comparison uses labels only during fitting.
 
 **Thresholds and short rules.** Consider each cut where the other terms hold. The nearest training values on either side define an interval of cuts that all agree on those training rows. Outside the interval the term stays unchanged. Inside it, the model averages over possible cuts. A row halfway across an interval with no selection evidence gets half the right-side weight.
 
-Selection rows inside the interval can shift that weight. The model compares squared error with the expert on and off in the joint regression before blending. For each interval between successive distinct values it multiplies the width by `exp((best_loss - loss) / (2 * sigma**2))`. The noise scale is the median absolute training residual of the joint regression divided by 0.67449, floored at 1e-9. The normalized cumulative mass gives the activation for a right-facing term. A left-facing term takes its complement. Conditions multiply, then an inverted rule takes the complement of the product. Each term is estimated separately, so this is an approximation at corners.
+Selection rows inside the interval can shift that weight. Using the joint regression before blending, the model compares the expert on and off. Moving a cut to the right loses the evidence for assigning each crossed row to the right. For each interval between successive distinct values it multiplies the width by `exp((score - best_score) / (2 * sigma**2))`, using the cumulative evidence as the score. The noise scale is the median absolute training residual of the joint regression divided by 0.67449, floored at 1e-9. The normalized cumulative mass gives the activation for a right-facing term. A left-facing term takes its complement. Conditions multiply, then an inverted rule takes the complement of the product. Each term is estimated separately, so this is an approximation at corners.
 
-With no support on one side the original decision stays in place. A gap wider than eight times the mean of the 16 neighboring distinct spacings on each side also keeps the original decision unless the best interval has more than 100 times its likelihood. This heuristic requires 17 distinct observations per side. With fewer, the model uses the ordinary interval calculation.
+With no support on one side the original decision stays in place. A gap wider than eight times the mean of the 16 neighboring distinct spacings on each side also keeps the original decision unless the best interval has more than 100 times its exponential weight before accounting for interval widths. This heuristic requires 17 distinct observations per side. With fewer, the model uses the ordinary interval calculation.
 
-**Continuous gates.** For an activation `p`, the calibrated value is `p + strength * p * (1-p) * (2*p-1)`. This can sharpen or soften a gate while preserving 0, 0.5 and 1. The largest possible change is less than 0.097. The model fits a least-squares step against the blended residual. It requires the two selection sets to agree on the sign, clips the step to ±1, then shrinks it by `energy / (energy + 4 * max(selection_mse, 1e-12))`. Energy is the sum of squared changes in the prediction under a unit step for that gate. Gate weights describe how much correction to apply. They have no probability coverage guarantee.
+**Continuous gates.** For an activation `p`, the calibrated value is `p + strength * p * (1-p) * (2*p-1)`. This can sharpen or soften a gate while preserving 0, 0.5 and 1. The largest possible change is less than 0.097. The model compares opposite unit steps against the blended residual. A quarter of the signed evidence replaces the usual product of the residual and the unit step in the least-squares calculation. It requires the two selection sets to agree on the sign, clips the step to ±1, then shrinks it by `energy / (energy + 4 * max(selection_mse, 1e-12))`. Energy is the sum of squared changes in the prediction under a unit step for that gate. Gate weights describe how much correction to apply. They have no probability coverage guarantee.
 
 ## Inspecting the result
 
-`model.history` lists successful growth steps with the gate type, validation RMSE and whether the step survived selection. `model.weights` contains global blend coefficients. `model.gate_weights(X)` has one column per retained local correction, possibly zero columns. These values depend on the input. `model.contributions(X)` starts with the shared prediction, then the signed contribution of each gate, already weighted. Summing the columns reproduces `model.predict(X)`.
+`model.history` lists successful growth steps with the gate type, validation RMSE and whether the step survived selection. An accepted revision records its original thresholds in `previous_cuts`. The growth RMSE describes the original discovery step. `model.weights` contains global blend coefficients. `model.gate_weights(X)` has one column per retained local correction, possibly zero columns. These values depend on the input. `model.contributions(X)` starts with the shared prediction, then the signed contribution of each gate, already weighted. Summing the columns reproduces `model.predict(X)`.
 
-To isolate the adjustment without refitting, pass `calibrated=False` to any of the three prediction methods. The first contribution column and global blend stay fixed.
+To isolate the adjustment without refitting, pass `calibrated=False` to any of the three prediction methods. This disables the final activation adjustment only. The revised cuts, fitted coefficients and global blend stay fixed. Comparing against an earlier training method requires a separate fit.
 
 ```python
 before = loaded.predict(X_test, calibrated=False)
@@ -72,4 +83,4 @@ after = loaded.predict(X_test)
 change = loaded.gate_weights(X_test) - loaded.gate_weights(X_test, calibrated=False)
 ```
 
-[Gate calibration study](trust.ja.md) · [Discovery study](refinement.ja.md) · [Previous comparison](replacement.ja.md) · [Tests](../../tests/python_package_test/test_mixture_residual.py)
+[Joint routing study](joint-routing.ja.md) · [Gate calibration study](trust.ja.md) · [Discovery study](refinement.ja.md) · [Previous comparison](replacement.ja.md) · [Tests](../../tests/python_package_test/test_mixture_residual.py)
