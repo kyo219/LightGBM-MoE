@@ -75,7 +75,11 @@ def trial(job):
 
     def fit():
         return lgb.fit_experts(
-            x[a], y[a], validation=(x[b], y[b]), calibration=(x[c], y[c])
+            x[a],
+            y[a],
+            validation=(x[b], y[b]),
+            calibration=(x[c], y[c]),
+            **({} if previous else {"lookahead": False}),
         )
 
     def rmse(model):

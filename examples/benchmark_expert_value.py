@@ -105,6 +105,7 @@ def fit(x, y, parts, arm, seed=917):
             validation=(x[b], y[b]),
             calibration=(x[c], y[c]),
             local=arm not in ("trees", "ridge"),
+            lookahead=False,
         )
 
 

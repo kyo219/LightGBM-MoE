@@ -394,38 +394,105 @@ def _revisit(gates, x, z, y, beta):
     return gates, beta
 
 
-def _joint(x, y, z, valid, labels, *, zv, growth_rows):
+@dataclass
+class _Step:
+    gate: _Gate
+    train_weight: np.ndarray
+    valid_weight: np.ndarray
+    beta: np.ndarray
+    errors: np.ndarray
+    mse: float
+
+
+def _alternative(openings):
+    """Skip nearly identical activations, including the opposite side of a cut."""
+    p = openings[0].train_weight.astype(float, copy=False)
+    for step in openings[1:]:
+        q = step.train_weight
+        if min(np.mean((p - q) ** 2), np.mean((p + q - 1) ** 2)) >= 0.05**2:
+            return step
+    return None
+
+
+def _grow(x, z, target, valid, zv, *, initial, errors, lookahead):
+    """Explore at most two openings. Only growth rows may rank continuations."""
+
+    def candidates(steps):
+        if steps:
+            a = np.column_stack([z, *(z * s.train_weight[:, None] for s in steps)])
+            b = np.column_stack([zv, *(zv * s.valid_weight[:, None] for s in steps)])
+            beta, loss = steps[-1].beta, steps[-1].mse
+        else:
+            a, b, beta = z, zv, initial
+            loss = errors(zv @ initial).mean()
+        residual = target - a @ beta
+        for gate in _propose(x, z, a, target, residual, stage=len(steps)):
+            p = gate.weight(x, z)
+            q = gate.weight(valid, zv)
+            coef = _ridge(np.column_stack([a, z * p[:, None]]), target)
+            squared = errors(np.column_stack([b, zv * q[:, None]]) @ coef)
+            mse = squared.mean()
+            if mse < 0.995 * loss:
+                yield _Step(gate, p, q, coef, squared, mse)
+
+    def advance(steps):
+        best = min(candidates(steps), key=lambda s: s.mse, default=None)
+        if best is not None:
+            steps.append(best)
+
+    openings = sorted(candidates([]), key=lambda s: s.mse)
+    if not openings:
+        return [], None
+    steps = [openings[0]]
+    other = _alternative(openings) if lookahead else None
+    del openings
+    advance(steps)
+    comparison = None
+    if other is not None:
+        alternative = [other]
+        advance(alternative)
+        # Compare both endpoints, including a path that stopped after one step.
+        gain = steps[-1].errors - alternative[-1].errors
+        switch = gain.mean() > gain.std(ddof=1) / np.sqrt(len(gain))
+
+        def summary(path):
+            return {"gate": path[0].gate.kind, "rmse": [float(np.sqrt(s.mse)) for s in path]}
+
+        comparison = {"greedy": summary(steps), "alternative": summary(alternative), "switched": bool(switch)}
+        if switch:
+            steps = alternative
+    # A rejected second addition ends the path. Never retry it at stage three.
+    for stage in (2, 3):
+        if len(steps) != stage:
+            break
+        advance(steps)
+    return steps, comparison
+
+
+def _joint(x, y, z, valid, labels, *, zv, growth_rows, lookahead=True):
     """Discover on the current residual. Refit the entire basis after each addition."""
     offset = y.mean()
     scale = max(y.std(), 1e-8)
     normalized = (y - offset) / scale
-    design, check = z, zv
-    beta = _ridge(design, normalized)
-    gates, path = [], []
-    history = []
+    initial = _ridge(z, normalized)
 
-    def score(beta, matrix):
-        error = offset + scale * (matrix @ beta) - labels
-        return np.mean(error[:growth_rows] ** 2), np.mean(error**2)
+    def errors(prediction):
+        return (offset + scale * prediction - labels[:growth_rows]) ** 2
 
-    loss, total = score(beta, check)
-    path.append((total, beta))
-    for stage in range(4):
-        residual = normalized - design @ beta
-        best = None
-        for gate in _propose(x, z, design, normalized, residual, stage=stage):
-            a = np.column_stack([design, z * gate.weight(x, z)[:, None]])
-            b = np.column_stack([check, zv * gate.weight(valid, zv)[:, None]])
-            coef = _ridge(a, normalized)
-            mse, full = score(coef, b)
-            if mse < 0.995 * loss and (best is None or mse < best[0]):
-                best = mse, full, gate, a, b, coef
-        if best is None:
-            break
-        loss, total, gate, design, check, beta = best
-        gates.append(gate)
-        path.append((total, beta))
-        history.append({"gate": gate.kind, "growth_rmse": float(np.sqrt(loss))})
+    steps, comparison = _grow(
+        x, z, normalized, valid[:growth_rows], zv[:growth_rows], initial=initial, errors=errors, lookahead=lookahead
+    )
+    gates = [s.gate for s in steps]
+    history = [{"gate": s.gate.kind, "growth_rmse": float(np.sqrt(s.mse))} for s in steps]
+    if comparison is not None:
+        history[0]["lookahead"] = comparison
+
+    # Only the winning branch participates in prefix selection and calibration.
+    check = np.column_stack([zv, *(zv * gate.weight(valid, zv)[:, None] for gate in gates)])
+    path = []
+    for coef in [initial, *(s.beta for s in steps)]:
+        error = offset + scale * (check[:, : len(coef)] @ coef) - labels
+        path.append((np.mean(error**2), coef))
     end = min(range(len(path)), key=lambda i: path[i][0])
     beta = path[end][1]
     gates = gates[:end]
@@ -710,14 +777,16 @@ def _rows(x, y, minimum, columns=None):
     return x, y
 
 
-def fit_experts(x, y, *, validation, calibration, local=True):
+def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True):
     """Fit a residual expert regressor on three disjoint sets of rows.
 
     Pass two (features, targets) pairs. Validation controls discovery. Both
     pairs select prefix lengths, fit blend weights and calibrate retained gates.
     Keep test data separate.
     For time series, use consecutive partitions in chronological order.
-    Set local=False for the same shared regressors without local proposals.
+    With lookahead=True, compare two distinct first gates after one more
+    growth step and continue just the winning path. Set lookahead=False for
+    greedy discovery. Set local=False to omit the joint regression entirely.
     """
     if not all(isinstance(pair, (tuple, list)) and len(pair) == 2 for pair in (validation, calibration)):
         raise ValueError("Expected validation and calibration (features, targets) pairs")
@@ -747,7 +816,9 @@ def fit_experts(x, y, *, validation, calibration, local=True):
     choices = {"ridge": zv @ base}
     gates, coefficients, history = [], np.zeros_like(base)[None, :], []
     if local:
-        gates, coefficients, history = _joint(x, y, z, valid, labels, zv=zv, growth_rows=len(first))
+        gates, coefficients, history = _joint(
+            x, y, z, valid, labels, zv=zv, growth_rows=len(first), lookahead=lookahead
+        )
         joint = zv @ coefficients[0]
         for gate, effect in zip(gates, coefficients[1:], strict=True):
             joint += gate.weight(valid, zv) * (zv @ effect)

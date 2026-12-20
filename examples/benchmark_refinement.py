@@ -44,8 +44,8 @@ WINDOWS = ("next", "next_current")
 NEW = ("band", "shifted", "smooth")
 
 
-def archive(name, download=False):
-    slug, digest = SOURCES[name]
+def archive(name, download=False, *, sources=SOURCES):
+    slug, digest = sources[name]
     path = benchmark_tasks.CACHE / (slug.split("/")[0] + ".zip")
     if not path.exists() and download:
         with urllib.request.urlopen(

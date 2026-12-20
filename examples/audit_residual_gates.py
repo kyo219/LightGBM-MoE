@@ -34,7 +34,11 @@ def compare(seed):
 
     def fit():
         return residual.fit_experts(
-            x[a], y[a], validation=(x[b], y[b]), calibration=(x[c], y[c])
+            x[a],
+            y[a],
+            validation=(x[b], y[b]),
+            calibration=(x[c], y[c]),
+            lookahead=False,
         )
 
     # Restrict the intervention to proposal generation in this serial experiment.

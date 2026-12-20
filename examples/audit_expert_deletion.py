@@ -16,7 +16,7 @@ from lightgbm_moe import residual as m
 def refit(gates):
     """Use the retained rule structures, including accepted cut revisions."""
 
-    def fixed_path(x, y, z, valid, labels, *, zv, growth_rows):
+    def fixed_path(x, y, z, valid, labels, *, zv, growth_rows, lookahead):
         blocks = [z, *(z * gate.weight(x, z)[:, None] for gate in gates)]
         scale = max(y.std(), 1e-8)
         beta = m._ridge(np.column_stack(blocks), (y - y.mean()) / scale)
