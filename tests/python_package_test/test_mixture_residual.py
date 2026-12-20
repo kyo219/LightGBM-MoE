@@ -496,8 +496,8 @@ def test_lookahead_can_replace_a_better_opening(monkeypatch, tmp_path, stop_firs
     assert "lookahead" not in greedy.history[0]
     assert calls == ([0, 1] if stop_first else [0, 1, 2])
     calls.clear()
-    current = _fit(x, y)
-    # Both branches get a fresh second proposal. Only one may advance.
+    current = _fit(x, y, lookahead="two_step")
+    # With a fixed decision both branches get a second proposal. Only one may advance.
     assert calls == [0, 1, 1, 2]
     trace = current.history[0]["lookahead"]
     assert trace["switched"]
@@ -520,7 +520,7 @@ def test_lookahead_can_replace_a_better_opening(monkeypatch, tmp_path, stop_firs
     # Calibration can reject the path but cannot change which opening won.
     changed = y.copy()
     changed[4500:5000] *= -1
-    rejected = _fit(x, changed, lookahead=True)
+    rejected = _fit(x, changed, lookahead="two_step")
     assert rejected.history[0]["lookahead"] == trace
     assert not rejected.gates
 
@@ -584,3 +584,112 @@ def test_lookahead_keeps_greedy_when_one_row_drives_the_gain(monkeypatch):
     assert trace["alternative"]["rmse"][-1] < trace["greedy"]["rmse"][-1]
     assert not trace["switched"]
     assert steps[0].gate.rule[0] == 0
+
+
+@pytest.mark.parametrize("depth", [3, 4])
+def test_continuation_recovers_a_late_reversal(monkeypatch, tmp_path, depth):
+    from lightgbm_moe import residual
+
+    rng = np.random.default_rng(473)
+    x = rng.normal(size=(6000, 5))
+    y = x[:, 4] * ((x[:, :depth] > 0) @ np.arange(4, 4 - depth, -1))
+    y += 0.05 * rng.normal(size=len(x))
+    calls = []
+
+    def propose(x, z, design, target, residuals, *, stage):
+        calls.append(stage)
+        if not stage:
+            yield residual._Gate("axis", (0, 0.0))
+            yield residual._Gate("axis", (1, 0.0))
+            return
+        # The first path discovers the second strongest term last. The
+        # alternative has it immediately but never finds the weakest term.
+        first = np.array_equal(design[:, 2 * z.shape[1] - 1], x[:, 0] > 0)
+        order = list(range(depth - 1, 0, -1)) if first else [0, *range(2, depth - 1)]
+        if stage <= len(order):
+            yield residual._Gate("axis", (order[stage - 1], 0.0))
+
+    monkeypatch.setattr(residual, "_propose", propose)
+    old = _fit(x, y, lookahead="two_step")
+    assert old.history[0]["lookahead"]["switched"]
+    calls.clear()
+    model = _fit(x, y)
+    choice = model.history[0]["lookahead"]
+    extra = choice["continuation"]
+    assert extra["initial_switch"] and not choice["switched"]
+    assert choice["greedy"]["rmse"][-1] > choice["alternative"]["rmse"][-1]
+    assert len(extra["greedy"]["rmse"]) == depth
+    assert extra["greedy"]["rmse"][-1] < extra["alternative"]["rmse"][-1]
+    assert calls == ([0, 1, 1, 2, 2, 3] if depth == 3 else [0, 1, 1, 2, 3, 2, 3])
+    assert len(model.gates) == depth
+    assert [s["growth_rmse"] for s in model.history] == extra["greedy"]["rmse"]
+    test = x[5000:]
+    # The generator uses exact hard cuts, while calibration smooths predictions
+    # on unseen values inside the gaps between training rows.
+    raw = model.predict(test, calibrated=False)
+    assert np.mean((raw - y[5000:]) ** 2) < 0.01
+    assert np.mean((model.predict(test) - y[5000:]) ** 2) < np.mean(
+        (old.predict(test) - y[5000:]) ** 2
+    )
+    path = tmp_path / "continued.json"
+    model.save_model(path)
+    loaded = lgb.ExpertRegressor.load_model(path)
+    assert loaded.history == model.history
+    np.testing.assert_allclose(loaded.contributions(test), model.contributions(test))
+    changed = y.copy()
+    changed[4500:5000] *= -1
+    rejected = _fit(x, changed)
+    assert rejected.history[0]["lookahead"] == choice
+    assert not rejected.gates
+
+
+@pytest.mark.parametrize(
+    "second,final_gain,continued,switched",
+    [
+        (5.0, 2.0, False, False),
+        (4.0, 1.5, True, False),
+        (4.0, 2.1, True, True),
+    ],
+)
+def test_continuation_requires_stronger_evidence_on_a_second_attempt(
+    monkeypatch, second, final_gain, continued, switched
+):
+    from lightgbm_moe import residual
+
+    x = np.random.default_rng(7).normal(size=(200, 2))
+    z = np.column_stack([x, np.ones(len(x))])
+    calls = []
+
+    def propose(*args, stage):
+        calls.append(stage)
+        if stage == 0:
+            yield residual._Gate("axis", (0, 0.0))
+            yield residual._Gate("axis", (1, 0.0))
+        elif stage <= 2:
+            yield residual._Gate("axis", (0, stage * 0.2))
+
+    monkeypatch.setattr(residual, "_propose", propose)
+    # Both paths reach step two. The late improvement has standard error one.
+    scores = iter(
+        [np.full(4, s) for s in [12, 8, 9, 4, second, 3.9]]
+        + [3.9 - final_gain + np.sqrt(3) * np.array([-1, 1, -1, 1])]
+    )
+    _, info = residual._grow(
+        x,
+        z,
+        x[:, 0],
+        x[:4],
+        z[:4],
+        initial=np.zeros(3),
+        errors=lambda p: next(scores),
+        lookahead=True,
+    )
+    assert ("continuation" in info) is continued
+    assert info["switched"] is switched
+    assert calls.count(2) == (2 if continued else 1)
+
+
+@pytest.mark.parametrize("mode", ["false", "greedy", 2, None])
+def test_invalid_lookahead_mode(mode):
+    with pytest.raises(ValueError, match="lookahead"):
+        _fit(*_data()[:2], lookahead=mode)
