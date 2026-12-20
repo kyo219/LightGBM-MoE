@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/continuation.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/blend-selection.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where a shared regression misses a change in slope.** For numeric prediction, start with `fit_experts`. Its regression path starts with zero experts, searches residuals for a useful region and refits the shared and local coefficients whenever it adds a gate.
 
@@ -50,9 +50,11 @@ This API supports finite numeric features and unweighted, single-output regressi
 
 ## What does rescanning add?
 
-When two different openings qualify, `fit_experts` tries a second expert on each path. If the first choice still leads clearly, only that path continues. On a tie or a reversal the model can explore both paths up to four experts, then fit the blend once. Use `lookahead="two_step"` to commit at step two or `lookahead=False` to choose one expert at a time. When the search compares two paths, `model.history[0]["lookahead"]` records the decision.
+By default, when two different openings qualify, `fit_experts` tries a second expert on each path. If the first choice still leads clearly, only that path continues. On a tie or a reversal the model can explore both paths up to four experts, then fit the blend once. Use `lookahead="two_step"` to commit at step two or `lookahead=False` to choose one expert at a time. When the search compares two paths, `model.history[0]["lookahead"]` records the decision.
 
-Across [761 fresh splits (Japanese)](docs/moe/continuation.ja.md), the default reduced test RMSE by 1.75% on synthetic data with opposing effects compared with choosing at step two. All five real-data settings were unchanged. Total training CPU time rose by 7.3%.
+Use `lookahead="blend"` to compare the two paths after blending and calibration. In [558 new splits (Japanese)](docs/moe/blend-selection.ja.md), test RMSE improved by over 1% in six of 36 settings and worsened by over 1% in none. Training CPU time rose by 10.5%. Only one real-data split changed. Large losses recurred on individual synthetic fits with noisy inputs near a boundary, so this mode remains optional.
+
+In the preceding [761-split study (Japanese)](docs/moe/continuation.ja.md), the default reduced test RMSE by 1.75% on synthetic data with opposing effects compared with choosing at step two. All five real-data settings were unchanged. Total training CPU time rose by 7.3%.
 
 In the earlier [two-step study (Japanese)](docs/moe/lookahead.ja.md), test RMSE improved by 22.4% with two equally strong synthetic effects and 20.2% with opposing effects. It worsened by 1.17% with correlated switching variables. All five measured-data settings stayed within 1% of greedy search. Total training CPU time rose by 26.1% over 563 splits.
 
@@ -180,7 +182,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the protocols for [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
+See the protocols for [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 

@@ -516,12 +516,24 @@ def _joint(x, y, z, valid, labels, *, zv, growth_rows, lookahead=True):
     )
 
     def select(steps):
-        return _select_prefix(steps, x, z, normalized, valid, labels, zv, growth_rows, offset, scale, initial)
+        return _select_prefix(
+            steps,
+            x,
+            z,
+            valid,
+            labels,
+            normalized=normalized,
+            zv=zv,
+            growth_rows=growth_rows,
+            offset=offset,
+            scale=scale,
+            initial=initial,
+        )
 
     return [select(steps) for steps in paths], comparison
 
 
-def _select_prefix(steps, x, z, normalized, valid, labels, zv, growth_rows, offset, scale, initial):
+def _select_prefix(steps, x, z, valid, labels, *, normalized, zv, growth_rows, offset, scale, initial):
     """Confirm and revise one fixed path independently of any competitor."""
     gates = [s.gate for s in steps]
     history = [{"gate": s.gate.kind, "growth_rmse": float(np.sqrt(s.mse))} for s in steps]

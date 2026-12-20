@@ -693,3 +693,96 @@ def test_continuation_requires_stronger_evidence_on_a_second_attempt(
 def test_invalid_lookahead_mode(mode):
     with pytest.raises(ValueError, match="lookahead"):
         _fit(*_data()[:2], lookahead=mode)
+
+
+def test_blend_replaces_a_redundant_expert_and_shares_forests(monkeypatch, tmp_path):
+    from lightgbm_moe import residual
+
+    rng = np.random.default_rng(812)
+    x = rng.normal(size=(6000, 5))
+    x[:, 2] = np.sign(x[:, 2])
+    dominant = 2 * np.sign(x[:, 0]) * x[:, 2]
+    y = dominant + 1.6 * np.sign(x[:, 1]) * x[:, 3] + 0.1 * rng.normal(size=len(x))
+
+    def propose(*args, stage):
+        if stage == 0:
+            yield residual._Gate("axis", (0, 0.0))
+            yield residual._Gate("axis", (1, 0.0))
+
+    # Isolate complementarity. Shared trees can explain only the stronger term.
+    calls = []
+    train = residual._forest
+
+    def shared(rows, target, name, config):
+        calls.append((name, config))
+        return train(rows, 2 * np.sign(rows[:, 0]) * rows[:, 2], name, config)
+
+    monkeypatch.setattr(residual, "_propose", propose)
+    monkeypatch.setattr(residual, "_forest", shared)
+    growth = _fit(x, y, lookahead=True)
+    calls.clear()
+    model = _fit(x, y, lookahead="blend")
+    assert len(calls) == len(set(calls))
+    assert set(residual._TREES).issubset(name for name, _ in calls)
+    trace = model.history[0]["lookahead"]
+    decision = trace["blend"]
+    assert not decision["growth_switched"]
+    assert decision["replaced"] and trace["switched"]
+    assert trace["greedy"]["rmse"][0] < trace["alternative"]["rmse"][0]
+    assert model.history[0]["growth_rmse"] == trace["alternative"]["rmse"][0]
+    assert growth.gates[0].rule[0] == 0 and model.gates[0].rule[0] == 1
+    test = x[5000:]
+    assert np.mean((model.predict(test) - y[5000:]) ** 2) < 0.8 * np.mean(
+        (growth.predict(test) - y[5000:]) ** 2
+    )
+    path = tmp_path / "blend.json"
+    model.save_model(path)
+    restored = lgb.ExpertRegressor.load_model(path)
+    assert restored.history == model.history
+    np.testing.assert_allclose(restored.contributions(test), model.contributions(test))
+
+    # Calibration may reject a candidate but cannot change either growth path.
+    changed = y.copy()
+    changed[4500:5000] = dominant[4500:5000]
+    again = _fit(x, changed, lookahead="blend")
+    info = again.history[0]["lookahead"]
+    assert info["continuation"] == trace["continuation"]
+    assert info["blend"]["growth_switched"] == decision["growth_switched"]
+    assert not info["blend"]["replaced"]
+
+
+def test_blend_requires_a_material_paired_gain_and_confirmation():
+    from lightgbm_moe.residual import _compare_blends
+
+    current = np.ones(100)
+
+    def replace(other):
+        return _compare_blends(current, other, 80)["replaced"]
+
+    assert replace(np.full(100, -0.97))
+    assert not replace(np.full(100, 0.995))
+    # A large improvement on a single calibration row drives pooled RMSE.
+    spike = current.copy()
+    spike[-1] = 20
+    assert not _compare_blends(spike, current + 0.01, 80)["replaced"]
+    # Calibration has a better MAE but a worse RMSE, then the converse.
+    assert not replace(np.r_[np.zeros(99), 5])
+    incumbent = np.r_[np.ones(80), np.zeros(19), 5]
+    assert not _compare_blends(incumbent, np.full(100, 0.6), 80)["replaced"]
+
+
+def test_blend_without_two_openings_preserves_the_existing_fit(monkeypatch):
+    from lightgbm_moe import residual
+
+    x, y, *_ = _data()
+
+    def one(*args, stage):
+        if stage == 0:
+            yield residual._Gate("axis", (0, 1.8))
+
+    monkeypatch.setattr(residual, "_propose", one)
+    for local in (True, False):
+        plain = _fit(x, y, lookahead=True, local=local)
+        candidate = _fit(x, y, lookahead="blend", local=local)
+        assert plain.history == candidate.history
+        np.testing.assert_allclose(plain.predict(x[5000:]), candidate.predict(x[5000:]))
