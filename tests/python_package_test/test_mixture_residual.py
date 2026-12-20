@@ -8,7 +8,7 @@ import sys
 import lightgbm_moe as lgb
 import numpy as np
 import pytest
-from lightgbm_moe.residual import _fit_experts, _stack
+from lightgbm_moe.residual import _fit_experts, _iterative_fit, _stack
 
 
 def _data(seed=9503):
@@ -38,6 +38,7 @@ def test_overlapping_experts_and_serialization(tmp_path):
     model = _fit(x, y)
     control = _fit(x, y, local=False)
     test = x[5000:]
+    assert model.selection["path"] == "joint"
     gates = model.gate_weights(test)
     assert 2 <= gates.shape[1] <= 4
     assert np.all((gates >= 0) & (gates <= 1))
@@ -929,7 +930,12 @@ def test_expert_found_after_blending_preserves_base_contributions(tmp_path):
     y += (x[:, 0] > 0.8) * (x[:, 2] + x[:, 3]) + (x[:, 1] > 0.8) * (x[:, 4] - x[:, 5])
     y += rng.normal(scale=0.5, size=len(x))
     before = _fit(x, y, boundary_noise=True)
-    model = _fit(x, y)
+    model = _iterative_fit(
+        x[:4000],
+        y[:4000],
+        validation=(x[4000:4500], y[4000:4500]),
+        calibration=(x[4500:5000], y[4500:5000]),
+    )
     assert model.history[: len(before.history)] == before.history
     assert [e["action"] for e in model.evolution] == ["add", "add", "stop"]
     first, second = model.evolution[:2]
@@ -1071,7 +1077,7 @@ def test_repeated_discovery_can_exceed_the_initial_four_experts(tmp_path):
         "calibration": (x[6500:8000], y[6500:8000]),
     }
     before = _fit_experts(x[:5000], y[:5000], **selection, boundary_noise=True)
-    model = lgb.fit_experts(x[:5000], y[:5000], **selection)
+    model = _iterative_fit(x[:5000], y[:5000], **selection)
     assert len(before.gates) == 4 < len(model.gates)
     assert sum(h["retained"] for h in model.history) == len(model.gates)
     assert model.evolution[-1] == {

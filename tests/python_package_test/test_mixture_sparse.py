@@ -2,13 +2,14 @@
 
 import numpy as np
 import pytest
-from lightgbm_moe import ExpertRegressor, fit_experts
+from lightgbm_moe import ExpertRegressor
 from lightgbm_moe._sparse import _directions, _finish, _merge, _transfer
 from lightgbm_moe.residual import (
     _dense_fit,
     _design,
     _fit_experts,
     _Gate,
+    _iterative_fit,
     _residual_specialist,
 )
 
@@ -60,7 +61,7 @@ def test_no_initial_local_regression_can_find_weak_slopes():
 def test_consolidate_dense_and_sparse_experts(tmp_path, seed, action):
     x, y, kwargs = _six("tails", seed)
     before = _dense_fit(x[:5000], y[:5000], **kwargs)
-    model = fit_experts(x[:5000], y[:5000], **kwargs)
+    model = _iterative_fit(x[:5000], y[:5000], **kwargs)
     assert model.evolution[-1]["action"] == "stop"
     assert (
         sum(h["retained"] for h in model.history)

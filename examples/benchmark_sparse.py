@@ -23,7 +23,12 @@ from benchmark_evolution import (
 )
 from benchmark_tasks import archive, load
 from lightgbm_moe import _sparse
-from lightgbm_moe.residual import _dense_fit, _fit_experts, _residual_specialist
+from lightgbm_moe.residual import (
+    _dense_fit,
+    _fit_experts,
+    _iterative_fit,
+    _residual_specialist,
+)
 from report_expert_value import check, interval, pooled, read, validate
 from switching_tasks import source
 
@@ -97,7 +102,7 @@ def trial(job):
 
     fits = {}
     for name in np.random.default_rng(job[2] + 917).permutation(["dense", "full"]):
-        fit = lgb.fit_experts if name == "full" else _dense_fit
+        fit = _iterative_fit if name == "full" else _dense_fit
         begin = process_time()
         model = fit(*train, **args)
         row[name + "_cpu"] = process_time() - begin

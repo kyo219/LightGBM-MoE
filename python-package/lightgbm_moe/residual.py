@@ -844,6 +844,7 @@ class ExpertRegressor:
     history: list[dict]
     weights: dict[str, float]
     evolution: list[dict] = field(default_factory=list, init=False)
+    selection: dict = field(default_factory=dict, init=False)
 
     def _features(self, x):
         x = np.asarray(x, dtype=float)
@@ -890,6 +891,7 @@ class ExpertRegressor:
             "trees": {k: b.model_to_string() for k, b in self.trees.items()},
             "history": self.history,
             "evolution": self.evolution,
+            "selection": self.selection,
             "weights": self.weights,
         }
         Path(filename).write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
@@ -910,6 +912,7 @@ class ExpertRegressor:
             obj["weights"],
         )
         model.evolution = obj.get("evolution", [])
+        model.selection = obj.get("selection", {})
         return model
 
 
@@ -986,14 +989,26 @@ def _compare_blends(current, challenger, split):
     }
 
 
-def _fit_experts(x, y, *, validation, calibration, local=True, lookahead=True, boundary_noise=False):
-    """Fit the initial ensemble. Private switches reproduce earlier research controls."""
-    if not isinstance(boundary_noise, (bool, np.bool_)):
-        raise ValueError("boundary_noise must be True or False")
-    if not isinstance(lookahead, (bool, np.bool_)) and not (
-        isinstance(lookahead, str) and lookahead in ("two_step", "blend")
-    ):
-        raise ValueError('lookahead must be True, False, "two_step" or "blend"')
+@dataclass
+class _Training:
+    x: np.ndarray
+    y: np.ndarray
+    valid: np.ndarray
+    labels: np.ndarray
+    split: int
+    center: np.ndarray
+    scale: np.ndarray
+
+    @property
+    def validation(self):
+        return self.valid[: self.split], self.labels[: self.split]
+
+    @property
+    def calibration(self):
+        return self.valid[self.split :], self.labels[self.split :]
+
+
+def _prepare(x, y, validation, calibration):
     if not all(isinstance(pair, (tuple, list)) and len(pair) == 2 for pair in (validation, calibration)):
         raise ValueError("Expected validation and calibration (features, targets) pairs")
     for a, b, c in ((x, validation[0], calibration[0]), (y, validation[1], calibration[1])):
@@ -1005,6 +1020,12 @@ def _fit_experts(x, y, *, validation, calibration, local=True, lookahead=True, b
     valid, labels = np.vstack([first, last]), np.concatenate([first_y, last_y])
     center, scale = x.mean(axis=0), x.std(axis=0)
     scale[scale < 1e-8] = 1.0
+    return _Training(x, y, valid, labels, len(first), center, scale)
+
+
+def _fallback(data):
+    x, y, valid = data.x, data.y, data.valid
+    center, scale = data.center, data.scale
     if np.ptp(y) == 0:
         constant = np.zeros((1, x.shape[1] + 1))
         constant[0, -1] = y[0]
@@ -1014,13 +1035,34 @@ def _fit_experts(x, y, *, validation, calibration, local=True, lookahead=True, b
         return ExpertRegressor(
             center, scale, np.zeros((1, x.shape[1] + 1)), [], trees, [], dict.fromkeys(trees, 1.0 / len(trees))
         )
+    return None
+
+
+def _fit_experts(x, y, *, validation, calibration, local=True, lookahead=True, boundary_noise=False):
+    """Fit the initial ensemble. Private switches reproduce earlier research controls."""
+    if not isinstance(boundary_noise, (bool, np.bool_)):
+        raise ValueError("boundary_noise must be True or False")
+    if not isinstance(lookahead, (bool, np.bool_)) and not (
+        isinstance(lookahead, str) and lookahead in ("two_step", "blend")
+    ):
+        raise ValueError('lookahead must be True, False, "two_step" or "blend"')
+    data = _prepare(x, y, validation, calibration)
+    fallback = _fallback(data)
+    if fallback is not None:
+        return fallback
+    forests = _shared_forests(data.x, data.y, data.valid, data.labels)
+    return _initial(data, forests, local=local, lookahead=lookahead, boundary_noise=boundary_noise)
+
+
+def _initial(data, forests, *, local=True, lookahead=True, boundary_noise=True):
+    x, y, valid, labels = data.x, data.y, data.valid, data.labels
+    center, scale = data.center, data.scale
     z = _design(x, center, scale)
     zv = _design(valid, center, scale)
     shared = linear(x, y)
     base = shared.coef.copy()
     base[:-1] *= scale / shared.scale
-    split = len(first)
-    forests = _shared_forests(x, y, valid, labels)
+    split = data.split
 
     def assemble(gates, coefficients, history):
         choices = {"ridge": zv @ base}
@@ -1065,11 +1107,24 @@ def _fit_experts(x, y, *, validation, calibration, local=True, lookahead=True, b
 
 def _dense_fit(x, y, *, validation, calibration):
     model = _fit_experts(x, y, validation=validation, calibration=calibration, boundary_noise=True)
+    return _evolve(model, x, y, validation, calibration)
+
+
+def _evolve(model, x, y, validation, calibration):
     if "joint" in model.weights:
         _residual_specialist(model, x, y, validation, calibration)
     else:
         reason = "constant" if "constant" in model.weights else "insufficient_rows"
         model.evolution.append({"action": "stop", "reason": reason, "count": 0})
+    return model
+
+
+def _iterative_fit(x, y, *, validation, calibration):
+    """Reproduce the single-path estimator before tree-first discovery."""
+    from ._sparse import _finish  # noqa: PLC0415
+
+    model = _dense_fit(x, y, validation=validation, calibration=calibration)
+    _finish(model, x, y, validation, calibration)
     return model
 
 
@@ -1081,14 +1136,11 @@ def fit_experts(x, y, *, validation, calibration):
     fit local corrections to its errors. Keep test rows separate.
     For time series, use consecutive partitions in chronological order.
 
-    The fit chooses how far to explore competing paths, whether to smooth
-    boundaries and which corrections to retain. It tests individual slope
-    changes on the remaining errors and can combine redundant steps.
-    Inspect the returned ExpertRegressor's evolution, history and
-    contributions for the fitted decisions.
+    The tree-first path discovers individual slope changes in shared
+    LightGBM residuals, then trains new trees on the remaining target.
+    It competes with joint discovery. Inspect selection for the decision
+    and evolution, history and contributions for the retained model.
     """
-    from ._sparse import _finish  # noqa: PLC0415
+    from ._tree_first import _automatic  # noqa: PLC0415
 
-    model = _dense_fit(x, y, validation=validation, calibration=calibration)
-    _finish(model, x, y, validation, calibration)
-    return model
+    return _automatic(_prepare(x, y, validation, calibration))
