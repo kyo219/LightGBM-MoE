@@ -1,10 +1,11 @@
-"""Paired gate calibration study. Fit each residual model once, then vary only its activations."""
+"""Paired gate calibration study. Keep the same discovery and blend while varying activations."""
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import lightgbm_moe as lgb
 import numpy as np
@@ -19,10 +20,12 @@ from benchmark_replacement import (
     leaf_count,
     tuned_model,
 )
+from lightgbm_moe import residual
 
 PREVIOUS = Path(__file__).resolve().parents[1] / "bench_results/refinement/folds.csv"
 WINDOWS = ("late_night", "late_night_current")
 STRESS = ("overlap", "gap", "jitter")
+SUITES = ("development", "holdout", "stress", "replication", "challenge")
 
 
 def jobs(suite):
@@ -30,24 +33,35 @@ def jobs(suite):
         return work()
     if suite == "stress":
         return [("stress", k, i) for k in STRESS for i in range(18000, 18080)]
+    if suite == "challenge":
+        return [
+            ("stress", k, i) for k in (*STRESS, "offset") for i in range(20000, 20080)
+        ]
+    repeat = suite == "replication"
+    start = 19000 if repeat else 17000
     return [
         *(("window", k, i) for k in WINDOWS for i in range(3)),
-        *(("series", k, i) for k in (*SYNTHETIC, *NEW) for i in range(17000, 17020)),
+        *(
+            ("series", k, i)
+            for k in (*SYNTHETIC, *NEW)
+            for i in range(start, start + 20)
+        ),
     ]
 
 
-def data(group, task, fold):
+def data(group, task, fold, *, repeat=False):
     if group == "stress":
         x, y, _, (a, b, c, t) = overlapping(fold)
-        if task == "gap":
+        if task in ("gap", "offset"):
             # Exclude a narrow band from training only, keeping selection intact.
-            a = a[(np.abs(x[a, :4] - 1.8) > 0.03).all(axis=1)]
+            center = 1.8 if task == "gap" else 1.82
+            a = a[(np.abs(x[a, :4] - center) > 0.03).all(axis=1)]
         if task == "jitter":
             rng = np.random.default_rng([fold, 1])
             x[:, :4] += rng.normal(scale=0.02, size=(len(y), 4))
         return x, y, (a, b, c, t)
     if task in WINDOWS:
-        x, y, splits = compressor(0, 9000)
+        x, y, splits = compressor(0, 12000 if repeat else 9000)
         split = splits[fold]
         (left, b), (right, c) = split.inner
         if not task.endswith("_current"):
@@ -67,12 +81,16 @@ def uniform(gate):
 
 def trial(job):
     suite, group, task, fold = job
-    x, y, (a, b, c, t) = data(group, task, fold)
+    x, y, (a, b, c, t) = data(group, task, fold, repeat=suite == "replication")
     indices = np.r_[a, b, c, t]
     assert len(indices) == np.unique(indices).size
-    model = lgb.fit_experts(
-        x[a], y[a], validation=(x[b], y[b]), calibration=(x[c], y[c])
-    )
+
+    def fit():
+        return lgb.fit_experts(
+            x[a], y[a], validation=(x[b], y[b]), calibration=(x[c], y[c])
+        )
+
+    model = fit()
     row = {
         "group": group,
         "task": task,
@@ -104,7 +122,17 @@ def trial(job):
     row["hard"] = score(np.where(hard, calibrated, raw).sum(axis=1))
     row["soft"] = score(np.where(hard, raw, calibrated).sum(axis=1))
     row["tail_n"] = n = (len(t) + 99) // 100
-    for name, parts in (("raw", raw), ("calibrated", calibrated)):
+    variants = {"raw": raw, "calibrated": calibrated}
+    if suite in ("challenge", "replication"):
+        variants["unguarded"] = calibrated
+        if any(curve is None for gate in model.gates for curve in gate.curves):
+            with patch.object(residual, "_wide_gap", return_value=False):
+                other = fit()
+            np.testing.assert_allclose(
+                other.contributions(x[t], calibrated=False), raw, atol=1e-9
+            )
+            variants["unguarded"] = other.contributions(x[t])
+    for name, parts in variants.items():
         prediction = parts.sum(axis=1)
         row[name] = score(prediction)
         loss = (prediction - y[t]) ** 2
@@ -114,7 +142,7 @@ def trial(job):
     row["hurt"] = np.sum(gain < -1e-10)
     row["saved"] = np.maximum(gain, 0).sum()
     row["added"] = np.maximum(-gain, 0).sum()
-    if suite == "holdout":
+    if suite in ("holdout", "replication"):
         v = np.r_[b, c]
         row["reference"] = score(reference(x, y, a, v, t)[0])
         for name in ("moe", "single"):
@@ -125,7 +153,7 @@ def trial(job):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("suite", choices=["development", "holdout", "stress"])
+    parser.add_argument("suite", choices=SUITES)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=5)
     parser.add_argument("--verify-previous", action="store_true")

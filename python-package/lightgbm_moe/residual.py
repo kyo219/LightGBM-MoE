@@ -48,6 +48,17 @@ def _project(z, features, design, y, initial):
     return minimize(objective, initial, method="L-BFGS-B", jac=True, options={"maxiter": 50}).x
 
 
+def _wide_gap(train, cut):
+    """Compare the empty interval with 16 distinct spacings on either side."""
+    values = np.unique(train)
+    i = np.searchsorted(values, cut, side="right")
+    if min(i, len(values) - i) < 17:
+        return False
+    left = values[i - 1] - values[i - 17]
+    right = values[i + 16] - values[i]
+    return values[i] - values[i - 1] > 8 * ((left + right) / 32)
+
+
 def _boundary(train, cut, values, gain, sigma):
     """Integrate over cuts that give exactly the same partition of the training rows."""
     lo = train[train <= cut].max(initial=-np.inf)
@@ -59,8 +70,14 @@ def _boundary(train, cut, values, gain, sigma):
     # it to the right. Tied coordinates must all change sides together.
     knots, group = np.unique(values[inside], return_inverse=True)
     score = np.r_[0.0, -np.cumsum(np.bincount(group, weights=gain[inside]))]
+    log_weight = (score - score.max()) / (2 * sigma**2)
+    # A wide hole may reflect how rows were sampled. Keep the original
+    # decision unless the selection rows strongly favor moving it.
+    original = np.searchsorted(knots, cut, side="right")
+    if log_weight[original] >= -np.log(100) and _wide_gap(train, cut):
+        return None
     knots = np.r_[lo, knots, hi]
-    mass = np.diff(knots) * np.exp((score - score.max()) / (2 * sigma**2))
+    mass = np.diff(knots) * np.exp(log_weight)
     cdf = np.r_[0.0, np.cumsum(mass)]
     return knots.tolist(), (cdf / cdf[-1]).tolist()
 
