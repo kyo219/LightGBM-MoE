@@ -786,3 +786,76 @@ def test_blend_without_two_openings_preserves_the_existing_fit(monkeypatch):
         candidate = _fit(x, y, lookahead="blend", local=local)
         assert plain.history == candidate.history
         np.testing.assert_allclose(plain.predict(x[5000:]), candidate.predict(x[5000:]))
+
+
+def test_transition_compares_against_sharp_and_random_routing():
+    from lightgbm_moe._boundary_noise import transition
+
+    x = np.arange(96.0) - 47.5
+    odds = np.sign(x) * 50
+    assert transition(x, 0, odds)[1] == 0
+    assert transition(x, 0, np.zeros_like(x)) is None
+    assert transition(x[:42], 0, odds[:42]) is None
+    odds[[40, 43, 45, 50, 52, 55]] *= -1
+    (knots, p), gain = transition(x, 0, odds)
+    assert gain > np.log(1000)
+    assert np.all(np.diff(knots) > 0) and np.all(np.diff(p) > 0)
+    assert p[0] == 0 and p[-1] == 1
+    assert np.interp(0, knots, p) == pytest.approx(0.5)
+    (mirror, q), score = transition(5 - 3 * x, 5, -odds)
+    np.testing.assert_allclose(mirror, 5 - 3 * np.array(knots[::-1]))
+    np.testing.assert_allclose(q, 1 - np.array(p[::-1]))
+    assert score == pytest.approx(gain)
+    assert transition(np.floor(x / 2), 0, odds) is None
+
+
+def test_noisy_boundary_refits_after_growth_and_preserves_curves(tmp_path):
+    x, y, _, _ = _data(35007)
+    x[:, :4] += np.random.default_rng([35007, 1]).normal(scale=0.02, size=(len(y), 4))
+    fitted = _fit(x, y, lookahead="blend", boundary_noise=True)
+    original = _fit(x, y, lookahead="blend", boundary_noise=False)
+    # Both searches finish before the new fit can influence the blend.
+    assert (
+        fitted.history[0]["lookahead"]["continuation"]
+        == original.history[0]["lookahead"]["continuation"]
+    )
+    evidence = []
+    for entry, gate in zip(
+        [h for h in fitted.history if h["retained"]], fitted.gates, strict=True
+    ):
+        if "boundary_noise" not in entry:
+            continue
+        info = entry["boundary_noise"]
+        assert info["gate"] == gate.kind
+        for gain, curve in zip(info["log_gains"], gate.curves, strict=True):
+            if gain is not None:
+                evidence.append(gain)
+                assert len(curve[0]) == 33
+                assert curve[0][0] < 1.8 < curve[0][-1]
+    assert sum(evidence) >= np.log(1000)
+    test = x[5000:]
+    assert np.mean((fitted.predict(test) - y[5000:]) ** 2) < np.mean(
+        (original.predict(test) - y[5000:]) ** 2
+    )
+    path = tmp_path / "noise.json"
+    fitted.save_model(path)
+    loaded = lgb.ExpertRegressor.load_model(path)
+    assert fitted.history == loaded.history
+    for calibrated in (True, False):
+        parts = fitted.contributions(test, calibrated=calibrated)
+        np.testing.assert_allclose(
+            loaded.contributions(test, calibrated=calibrated), parts
+        )
+        np.testing.assert_allclose(
+            loaded.predict(test, calibrated=calibrated), parts.sum(1)
+        )
+
+
+def test_noisy_boundary_abstains_on_clean_steps():
+    x, y, _, _ = _data()
+    baseline = _fit(x, y)
+    trial = _fit(x, y, boundary_noise=True)
+    assert baseline.history == trial.history
+    np.testing.assert_array_equal(baseline.predict(x[5000:]), trial.predict(x[5000:]))
+    with pytest.raises(ValueError, match="boundary_noise"):
+        _fit(x, y, boundary_noise="on")

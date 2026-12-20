@@ -9,6 +9,7 @@ import numpy as np
 from scipy.optimize import minimize, nnls
 from scipy.special import expit
 
+from ._boundary_noise import transition
 from .basic import Booster, Dataset
 from .engine import train
 from .local_growth import _learn_gates, linear, pred, regions
@@ -213,6 +214,22 @@ def _loss(design, z, y, activation):
     return err @ err
 
 
+def _best_tail(x, order, distinct, benefit):
+    # Remove the prefix or suffix with the most negative total gain.
+    cumulative = np.cumsum(benefit[order], axis=0)
+    left = cumulative[:-1]
+    right = cumulative[-1] - left
+    improvement = -np.minimum(left, right)
+    improvement[~distinct] = -np.inf
+    i, j = np.unravel_index(np.argmax(improvement), improvement.shape)
+    keep_right = bool(left[i, j] < right[i, j])
+    low, high = x[order[i : i + 2, j], j]
+    cut = 0.5 * low + 0.5 * high
+    if cut >= high:
+        cut = low
+    return improvement[i, j], int(j), float(cut), keep_right
+
+
 def _regions(x, z, design, y, seeds):
     """Find short rules by the loss of applying a correction on each row."""
     order = np.argsort(x, axis=0, kind="stable")
@@ -229,26 +246,15 @@ def _regions(x, z, design, y, seeds):
             active = np.ones(len(x), dtype=bool)
             rule = []
             for _ in range(3):
-                # Remove the prefix or suffix with the most negative total gain.
-                cumulative = np.cumsum((benefit * active)[order], axis=0)
-                left = cumulative[:-1]
-                right = cumulative[-1] - left
-                improvement = -np.minimum(left, right)
-                improvement[~distinct] = -np.inf
-                i, j = np.unravel_index(np.argmax(improvement), improvement.shape)
-                if improvement[i, j] <= 0:
+                saving, j, cut, keep_right = _best_tail(x, order, distinct, benefit * active)
+                if saving <= 0:
                     break
-                keep_right = bool(left[i, j] < right[i, j])
-                low, high = x[order[i : i + 2, j], j]
-                cut = 0.5 * low + 0.5 * high
-                if cut >= high:
-                    cut = low
                 before = active.sum()
                 active &= (x[:, j] > cut) == keep_right
                 count = active.sum()
                 if min(count, before - count) < minimum:
                     break
-                rule.append((int(j), float(cut), keep_right))
+                rule.append((j, cut, keep_right))
                 # Assign the local correction to the smaller side, so that
                 # overlapping rare regions are visible in gate_weights().
                 yield _Gate("region", (tuple(rule), bool(count > len(x) / 2)))
@@ -501,7 +507,89 @@ def _grow(x, z, target, valid, zv, *, initial, errors, lookahead):
     return ([winner, runner] if lookahead == "blend" else [winner]), comparison
 
 
-def _joint(x, y, z, valid, labels, *, zv, growth_rows, lookahead=True):
+def _rule_candidates(gates, x, z):
+    """Try short rules for continuous gates with nearly binary regions."""
+    order = None
+    for gate in gates:
+        if gate.kind not in ("axis", "region"):
+            if order is None:
+                order = np.argsort(x, axis=0, kind="stable")
+                distinct = np.diff(np.take_along_axis(x, order, axis=0), axis=0) > 0
+            mask = gate.weight(x, z) > 0.5
+            if mask.mean() > 0.5:
+                mask = ~mask
+            # Excluding a member saves one error. Excluding a nonmember costs one.
+            benefit = np.where(mask, -1.0, 1.0)
+            active = np.ones(len(x), dtype=bool)
+            terms = []
+            for _ in range(3):
+                saving, j, cut, right = _best_tail(x, order, distinct, benefit * active)
+                if saving < 12:
+                    break
+                terms.append((j, cut, right))
+                active &= (x[:, j] > cut) == right
+            if terms and np.count_nonzero(mask != ~active) <= 0.12 * mask.sum():
+                yield _Gate("region", (tuple(terms), True))
+                continue
+        yield _Gate(gate.kind, gate.rule)
+
+
+def _robust_fit(design, y):
+    """Limit leverage of large residuals from uncertain assignments."""
+    beta = _ridge(design, y)
+    for _ in range(3):
+        error = np.abs(y - design @ beta)
+        cutoff = 2.5 * max(1e-9, np.median(error) / 0.67449)
+        weight = np.sqrt(cutoff / np.maximum(cutoff, error))
+        beta = _ridge(design * weight[:, None], y * weight)
+    return beta
+
+
+def _noisy_fit(gates, x, z, y):
+    """Try a joint fit using inferred probabilities of crossing each threshold."""
+    if not gates or len(x) < 64 or x.size >= 120_000:
+        return None
+    rules = list(_rule_candidates(gates, x, z))
+    if all(g.kind not in ("axis", "region") for g in rules):
+        return None
+
+    def design():
+        return np.column_stack([z, *(z * g.weight(x, z, calibrated=True)[:, None] for g in rules)])
+
+    hard = design()
+    initial = _robust_fit(hard, y)
+    error = y - hard @ initial
+    sigma = max(1e-9, np.median(np.abs(error)) / 0.67449)
+    evidence = {}
+    total_gain = 0.0
+    for i, gate in enumerate(rules):
+        if gate.kind not in ("axis", "region"):
+            continue
+        effect = z @ initial.reshape(-1, z.shape[1])[i + 1]
+        off = error + gate.weight(x, z) * effect
+        odds = effect * (2 * off - effect) / (2 * sigma**2)
+        conditions, invert = gate.conditions()
+        curves = []
+        gains = []
+        for k, (j, cut, right) in enumerate(conditions):
+            rows = _term_rows(conditions, k, x)
+            fit = transition(x[rows, j], cut, odds[rows] if right != invert else -odds[rows])
+            curves.append(None if fit is None else fit[0])
+            gains.append(None if fit is None else fit[1])
+        # A sharp term can still need a new cut when its neighbors are noisy.
+        gain = sum(g for g in gains if g is not None)
+        if gain >= 1:
+            total_gain += gain
+            gate.curves = tuple(curves)
+            evidence[i] = {"gate": gate.kind, "log_gains": gains}
+        else:
+            rules[i] = gates[i]
+    if total_gain < np.log(1000):
+        return None
+    return rules, _robust_fit(design(), y), evidence
+
+
+def _joint(x, y, z, valid, labels, *, zv, growth_rows, lookahead=True, boundary_noise=False):
     """Discover on the current residual. Refit the entire basis after each addition."""
     offset = y.mean()
     scale = max(y.std(), 1e-8)
@@ -525,6 +613,7 @@ def _joint(x, y, z, valid, labels, *, zv, growth_rows, lookahead=True):
             normalized=normalized,
             zv=zv,
             growth_rows=growth_rows,
+            boundary_noise=boundary_noise,
             offset=offset,
             scale=scale,
             initial=initial,
@@ -533,7 +622,7 @@ def _joint(x, y, z, valid, labels, *, zv, growth_rows, lookahead=True):
     return [select(steps) for steps in paths], comparison
 
 
-def _select_prefix(steps, x, z, valid, labels, *, normalized, zv, growth_rows, offset, scale, initial):
+def _select_prefix(steps, x, z, valid, labels, *, normalized, zv, growth_rows, boundary_noise, offset, scale, initial):
     """Confirm and revise one fixed path independently of any competitor."""
     gates = [s.gate for s in steps]
     history = [{"gate": s.gate.kind, "growth_rmse": float(np.sqrt(s.mse))} for s in steps]
@@ -568,6 +657,18 @@ def _select_prefix(steps, x, z, valid, labels, *, normalized, zv, growth_rows, o
                         if gate is not gates[i]:
                             history[i]["previous_cuts"] = [cut for _, cut, _ in gates[i].conditions()[0]]
                     gates, beta = updated, fitted
+                    chosen = revised
+            if boundary_noise:
+                candidate = _noisy_fit(gates, x, z, normalized)
+                if candidate is not None:
+                    updated, fitted, info = candidate
+                    soft = np.column_stack([zv, *(zv * g.weight(valid, zv, calibrated=True)[:, None] for g in updated)])
+                    prediction = offset + scale * (soft @ fitted)
+                    difference = np.abs(prediction - labels) - np.abs(chosen - labels)
+                    if confirmed(prediction) and difference.mean() <= difference.std(ddof=1) / np.sqrt(len(labels)):
+                        gates, beta = updated, fitted
+                        for i, record in info.items():
+                            history[i]["boundary_noise"] = record
     coefficients = scale * beta.reshape(len(gates) + 1, -1)
     coefficients[0, -1] += offset
     return gates, coefficients, history
@@ -803,23 +904,26 @@ class ExpertRegressor:
 def _calibrate(model, x, y, valid, labels, *, z, zv, split, coefficients, joint):
     """Compare each adjustment with alternatives that omit other experts."""
     hard = [g.kind in ("axis", "region") for g in model.gates]
-    p = model.gate_weights(valid, calibrated=False)
+    p = model.gate_weights(valid)
     effects = zv @ coefficients[1:].T
     contributions = p * effects
     if any(hard):
         residual = y - z @ coefficients[0]
         for gate, effect in zip(model.gates, coefficients[1:], strict=True):
-            residual -= gate.weight(x, z) * (z @ effect)
+            residual -= gate.weight(x, z, calibrated=True) * (z @ effect)
         sigma = max(np.median(np.abs(residual)) / 0.67449, 1e-9)
     if not all(hard):
-        error = labels - model.predict(valid, calibrated=False)
+        error = labels - model.predict(valid)
     for i, gate in enumerate(model.gates):
         others = np.delete(contributions, i, axis=1)
         if hard[i]:
             # Compare the joint fit with this expert switched off vs on.
             off = labels - joint + contributions[:, i]
             gain = _credit(off, off - effects[:, i], others)
+            learned = gate.curves
             gate.fit_boundaries(x, valid, gain, sigma)
+            if learned:
+                gate.curves = tuple(a or b for a, b in zip(learned, gate.curves, strict=True))
         else:
             delta = _bend(p[:, i]) * (zv @ model.coefficients[i + 1])
             gate.strength = _strength(delta, error, split, others=model.weights["joint"] * others)
@@ -870,7 +974,7 @@ def _compare_blends(current, challenger, split):
     }
 
 
-def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True):
+def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True, boundary_noise=False):
     """Fit a residual expert regressor on three disjoint sets of rows.
 
     Pass two (features, targets) pairs. Validation controls discovery. Both
@@ -881,8 +985,12 @@ def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True):
     on a tie or reversal after step two. Use lookahead="two_step" to commit
     at step two or False for greedy discovery. With lookahead="blend",
     finish both openings and compare their final ensembles using validation
-    and calibration. Set local=False to omit the joint regression entirely.
+    and calibration. With boundary_noise=True, try refitting supported
+    thresholds as smooth transitions before blending. Set local=False to omit
+    the joint regression entirely.
     """
+    if not isinstance(boundary_noise, (bool, np.bool_)):
+        raise ValueError("boundary_noise must be True or False")
     if not isinstance(lookahead, (bool, np.bool_)) and not (
         isinstance(lookahead, str) and lookahead in ("two_step", "blend")
     ):
@@ -920,7 +1028,7 @@ def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True):
         if local:
             joint = zv @ coefficients[0]
             for gate, effect in zip(gates, coefficients[1:], strict=True):
-                joint += gate.weight(valid, zv) * (zv @ effect)
+                joint += gate.weight(valid, zv, calibrated=True) * (zv @ effect)
             choices["joint"] = joint
         trees, weights = _blend(x, y, valid, labels, choices, gated=bool(gates), shared=forests)
         unblended = coefficients
@@ -939,7 +1047,9 @@ def fit_experts(x, y, *, validation, calibration, local=True, lookahead=True):
 
     if not local:
         return assemble([], np.zeros_like(base)[None, :], [])
-    candidates, comparison = _joint(x, y, z, valid, labels, zv=zv, growth_rows=split, lookahead=lookahead)
+    candidates, comparison = _joint(
+        x, y, z, valid, labels, zv=zv, growth_rows=split, lookahead=lookahead, boundary_noise=boundary_noise
+    )
     model = assemble(*candidates[0])
     if len(candidates) == 2:
         other = assemble(*candidates[1])
