@@ -12,7 +12,7 @@ from report_expert_value import check, pooled, read
 
 def measure(job):
     x, y, (a, b, c, t), _, _ = inputs(job)
-    model = m.fit_experts(
+    model = m._fit_experts(
         x[a],
         y[a],
         validation=(x[b], y[b]),
@@ -95,7 +95,7 @@ def retest(item):
     x, y, (a, b, c, t), _, _ = inputs(job)
     fits = {}
     for name in ("blend", "full"):
-        model = m.fit_experts(
+        model = m._fit_experts(
             x[a],
             y[a],
             validation=(x[b], y[b]),

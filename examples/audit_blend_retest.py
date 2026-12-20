@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from benchmark_blend_selection import KEY, data
-from lightgbm_moe import fit_experts
+from lightgbm_moe.residual import _fit_experts
 from report_blend_selection import read, verify
 
 
@@ -45,7 +45,7 @@ def trial(item):
         near = np.min(np.abs(xx[:, :4] - 1.8), axis=1) <= 0.06
         result["near_count"] = near.sum()
     for method, mode in (("growth", True), ("blend", "blend")):
-        model = fit_experts(
+        model = _fit_experts(
             x[a],
             y[a],
             validation=(x[b], y[b]),

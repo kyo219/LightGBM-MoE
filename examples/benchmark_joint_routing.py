@@ -74,7 +74,8 @@ def trial(job):
     assert len(indices) == len(np.unique(indices))
 
     def fit():
-        return lgb.fit_experts(
+        fit_model = lgb.fit_experts if previous else residual._fit_experts
+        return fit_model(
             x[a],
             y[a],
             validation=(x[b], y[b]),

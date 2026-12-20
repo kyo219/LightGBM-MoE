@@ -1,5 +1,6 @@
 """End-to-end contracts for supervised discovery and joint refitting."""
 
+import inspect
 import json
 import subprocess
 import sys
@@ -7,7 +8,7 @@ import sys
 import lightgbm_moe as lgb
 import numpy as np
 import pytest
-from lightgbm_moe.residual import _stack
+from lightgbm_moe.residual import _fit_experts, _stack
 
 
 def _data(seed=9503):
@@ -22,7 +23,8 @@ def _data(seed=9503):
 
 
 def _fit(x, y, **kwargs):
-    return lgb.fit_experts(
+    fit = _fit_experts if kwargs else lgb.fit_experts
+    return fit(
         x[:4000],
         y[:4000],
         validation=(x[4000:4500], y[4000:4500]),
@@ -853,8 +855,8 @@ def test_noisy_boundary_refits_after_growth_and_preserves_curves(tmp_path):
 
 def test_noisy_boundary_abstains_on_clean_steps():
     x, y, _, _ = _data()
-    baseline = _fit(x, y)
-    trial = _fit(x, y, boundary_noise=True)
+    baseline = _fit(x, y, boundary_noise=False)
+    trial = _fit(x, y)
     assert baseline.history == trial.history
     np.testing.assert_array_equal(baseline.predict(x[5000:]), trial.predict(x[5000:]))
     with pytest.raises(ValueError, match="boundary_noise"):
@@ -890,7 +892,85 @@ def test_noisy_candidate_must_still_pass_selection(monkeypatch):
     monkeypatch.setattr(residual, "_noisy_fit", candidate)
     step = _fit(x, y, boundary_noise=False)
     assert not seen
-    model = _fit(x, y, boundary_noise=True)
+    model = _fit(x, y)
     assert seen == [4000]
     assert model.gates and model.history == step.history
     np.testing.assert_array_equal(model.predict(x[5000:]), step.predict(x[5000:]))
+
+
+def test_fit_experts_requires_only_data_and_automatically_estimates_width():
+    signature = inspect.signature(lgb.fit_experts)
+    assert list(signature.parameters) == ["x", "y", "validation", "calibration"]
+    for key in ("validation", "calibration"):
+        assert signature.parameters[key].kind is inspect.Parameter.KEYWORD_ONLY
+    x, y, _, _ = _data(35007)
+    x[:, :4] += np.random.default_rng([35007, 1]).normal(scale=0.02, size=(len(x), 4))
+    model = _fit(x, y)
+    assert any(h["retained"] and "boundary_noise" in h for h in model.history)
+    for old_option in ("local", "lookahead", "boundary_noise"):
+        with pytest.raises(TypeError, match=old_option):
+            lgb.fit_experts(
+                x, y, validation=None, calibration=None, **{old_option: True}
+            )
+
+
+def test_expert_found_after_blending_preserves_base_contributions(tmp_path):
+    rng = np.random.default_rng(33309)
+    x = rng.normal(size=(6000, 10))
+    y = (
+        3 * (x[:, 6] > 0)
+        - 5.0 * (x[:, 7] > 0.4)
+        + 4.0 * ((x[:, 8] < 0) & (x[:, 9] > 0))
+    )
+    y += (x[:, 0] > 0.8) * (x[:, 2] + x[:, 3]) + (x[:, 1] > 0.8) * (x[:, 4] - x[:, 5])
+    y += rng.normal(scale=0.5, size=len(x))
+    before = _fit(x, y, boundary_noise=True)
+    model = _fit(x, y)
+    assert model.history[:-1] == before.history
+    assert all(v > 0 for v in model.history[-1]["residual_fit"].values())
+    assert model.history[-1]["retained"]
+    assert len(model.gates) == len(before.gates) + 1 <= 4
+    test = x[5000:]
+    parts = model.contributions(test)
+    np.testing.assert_allclose(parts[:, :-1], before.contributions(test))
+    np.testing.assert_allclose(parts.sum(axis=1), model.predict(test))
+    assert np.mean((model.predict(test) - y[5000:]) ** 2) < np.mean(
+        (before.predict(test) - y[5000:]) ** 2
+    )
+    path = tmp_path / "after-trees.json"
+    model.save_model(path)
+    restored = lgb.ExpertRegressor.load_model(path)
+    assert restored.history == model.history
+    np.testing.assert_allclose(restored.contributions(test), parts)
+
+
+@pytest.mark.parametrize(
+    "conflict", ["training", "validation", "calibration", "capacity", None]
+)
+def test_residual_expert_requires_transfer_to_all_three_sets(conflict):
+    from lightgbm_moe.residual import _Gate, _residual_specialist
+
+    rng = np.random.default_rng(231)
+    x = rng.normal(size=(3000, 3))
+    y = (x[:, 0] > 0.6) * (2 * x[:, 1] - x[:, 2])
+    train, valid, confirm = np.split(np.arange(len(y)), 3)
+    for rows, group in [
+        (train, "training"),
+        (valid, "validation"),
+        (confirm, "calibration"),
+    ]:
+        if conflict == group:
+            y[rows] *= -1
+    gates = [_Gate("axis", (0, 0.0)) for _ in range(4 if conflict == "capacity" else 0)]
+    model = lgb.ExpertRegressor(
+        np.zeros(3), np.ones(3), np.zeros((1 + len(gates), 4)), gates, {}, [], {}
+    )
+    _residual_specialist(
+        model, x[train], y[train], (x[valid], y[valid]), (x[confirm], y[confirm])
+    )
+    if conflict is None:
+        assert len(model.gates) == 1
+        assert np.mean((model.predict(x) - y) ** 2) < 0.05 * np.mean(y**2)
+    else:
+        assert not model.history
+        assert len(model.gates) == (4 if conflict == "capacity" else 0)

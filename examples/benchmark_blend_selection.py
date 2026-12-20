@@ -67,7 +67,11 @@ def jobs():
 
 @lru_cache(maxsize=6)
 def external(task):
-    air = task in ("CO", "NO2")
+    air = task in ("CO", "NO2", "NOx")
+    if task == "portuguese":
+        task, subject = "grade", "student-por.csv"
+    else:
+        subject = "student-mat.csv"
     with archive("air" if air else task, sources=SOURCES) as f:
         if air:
             df = pd.read_csv(f.open("AirQualityUCI.csv"), sep=";", decimal=",")
@@ -105,7 +109,7 @@ def external(task):
             values, groups = df[cols].to_numpy(dtype=float), df[[2]].to_numpy(dtype=str)
         elif task == "grade":
             with zipfile.ZipFile(io.BytesIO(f.read("student.zip"))) as inner:
-                df = pd.read_csv(inner.open("student-mat.csv"), sep=";")
+                df = pd.read_csv(inner.open(subject), sep=";")
             # Already observed term grades and schoolwork, no end-of-year absences.
             values = df[
                 ["traveltime", "studytime", "failures", "G1", "G2", "G3"]
@@ -163,7 +167,7 @@ def trial(job):
     v = np.r_[b, c]
 
     def fit(**kwargs):
-        return m.fit_experts(
+        return m._fit_experts(
             x[a], y[a], validation=(x[b], y[b]), calibration=(x[c], y[c]), **kwargs
         )
 

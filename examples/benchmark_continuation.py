@@ -136,7 +136,7 @@ def trial(job):
 
     def fit():
         start = process_time()
-        model = m.fit_experts(
+        model = m._fit_experts(
             x[a], y[a], validation=(x[b], y[b]), calibration=(x[c], y[c])
         )
         return model, process_time() - start

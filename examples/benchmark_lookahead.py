@@ -158,7 +158,7 @@ def reference(job, sample):
 
     def fit(enabled):
         start = process_time()
-        model = m.fit_experts(
+        model = m._fit_experts(
             x[a],
             y[a],
             validation=(x[b], y[b]),

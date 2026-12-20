@@ -33,7 +33,7 @@ def compare(seed):
                 yield gate
 
     def fit():
-        return residual.fit_experts(
+        return residual._fit_experts(
             x[a],
             y[a],
             validation=(x[b], y[b]),

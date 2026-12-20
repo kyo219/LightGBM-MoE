@@ -99,7 +99,7 @@ def fit(x, y, parts, arm, seed=917):
             stack.enter_context(
                 patch.object(m, "_calibrate", lambda *args, **kwargs: None)
             )
-        return m.fit_experts(
+        return m._fit_experts(
             x[a],
             y[a],
             validation=(x[b], y[b]),

@@ -151,7 +151,7 @@ def trial(job):
             m, "_noisy_fit", sharp_center if name == "sharp" else _original
         ):
             start = process_time()
-            model = m.fit_experts(
+            model = m._fit_experts(
                 x[a],
                 y[a],
                 validation=(x[b], y[b]),
