@@ -1,6 +1,6 @@
 # Residual experts for regression
 
-[`lightgbm_moe.fit_experts`](../../python-package/lightgbm_moe/residual.py) predicts a real-valued target. It accepts dense, finite numeric data with one unweighted target per row. Provide at least 16 training rows and four rows in each selection set. Use the same feature order at inference. The existing C++ [mixture booster](parameters.md) remains available for models that need state probabilities, row weights, missing data support or the native model format.
+[`lightgbm_moe.fit_experts`](../../python-package/lightgbm_moe/residual.py) predicts a real-valued target. It accepts dense, finite numeric data with one unweighted target per row. Provide at least 16 training rows and four rows in each selection set. Use the same feature order at inference. The existing C++ [mixture booster](parameters.md) remains available for models that need probabilities over experts with distinct means, row weights, missing data support or the native model format.
 
 ## Training and migration
 
@@ -222,3 +222,31 @@ restored = lgb.AdaptiveStream.load_model("online.json")
 **Discovery.** Each check fits a gated single slope and a small residual LightGBM on 256 earlier rows when possible. The slope is clipped to the range of its input on the selected side. Both candidates face 128 later observations. Savings must survive the same checks used for the offline nonlinear correction, before and after centering. Centered squared savings must exceed three times the centered MSE times log(128) and remain positive within both separately centered halves. These are selection heuristics. The best qualifying operation wins, including a possible removal with the original uncentered checks. When all four slots are occupied, a challenger must improve predictions after displacing an incumbent. The added trees have a separate budget of at most 1,024 leaves across four online slots.
 
 A roster change clears the search window. Otherwise the next check comes after 128 more observations. The first possible change is after 384 labels. Brief changes can end before discovery. New experts use the same attenuation rule as the original monitor, applied to residuals left by the monitored base. See the [online discovery study](adaptive-stream.ja.md) and [tests](../../tests/python_package_test/test_mixture_adaptive.py).
+
+## Switching residual scales
+
+A fixed mean can have very different error distributions across rows. To fit uncertainty, set aside **new labeled rows** after the training, validation and calibration partitions. Keep a separate final test set. The mean model has already used both selection sets. Reusing them can make errors look too small. The fitted model does not store row identities to detect reuse.
+
+```python
+switching = model.fit_switching(X_scale, y_scale)
+print(switching.selection)
+dist = switching.predict_distribution(X_test)
+lo, hi = dist.interval(0.90)
+print(dist.mean, dist.std, dist.scales, dist.probabilities)
+print(-dist.logpdf(y_test).mean())
+
+# Only use this replay if each outcome arrives before the next prediction.
+stream = switching.filter()
+ordered = stream.predict_then_observe(X_test, y_test)
+stream.save_model("filter.json")
+resumed = lgb.SwitchingFilter.load_model("filter.json")
+```
+
+- `switching.predict(X)` and `dist.mean` preserve the original point predictions. The scale models learn the distribution of errors around this fixed mean. Mean misspecification can contribute to these errors. These are predictive intervals for new observations, with no coverage guarantee.
+- `dist.scales` gives the standard deviations of one or two Gaussian components, smaller first. All components share the row's predicted mean. `dist.probabilities` has shape (rows, components) and each row sums to one. These are probabilities of residual scales. They are independent of how many local corrections the mean model uses. `dist.variance` is the probability-weighted sum of squared scales. `dist.cdf(y)` and `dist.logpdf(y)` score one target per row. `interval(coverage)` returns equal-tail bounds by inverting the mixture CDF. Coverage only controls the requested output.
+- `switching.predict_distribution(X)` treats rows independently. For sequences, provide the scale-fitting rows in chronological order. Start one fresh `switching.filter()` at each series boundary. The filter starts without a previous state, including after fitting. `stream.predict_distribution(X)` forecasts consecutive rows from the current snapshot, integrating out unobserved intermediate states. It does not advance the filter. `stream.observe(X, y)` updates it on consecutive labeled rows in order. For delayed feedback keep a contiguous observed prefix and include intervening unlabeled rows in each forecast. When labels arrive, advance only through the next complete prefix.
+- Save with `switching.save_model(path)` and reload with `lgb.SwitchingRegressor.load_model(path)`. A filter checkpoint uses `stream.save_model(path)` and `lgb.SwitchingFilter.load_model(path)`. It contains the model and last posterior, without the scale-fitting rows. Only load trusted files. The scale model assumes a frozen mean. Changes from `monitor()` and `adaptive_stream()` do not propagate into it.
+
+The scale fit requires at least four rows. Fewer than 192 rows use a single Gaussian. Otherwise the first two thirds fit candidates, and the last third evaluates log predictive density. Candidates include the single Gaussian, a constant mixture, a threshold partition and a LightGBM probability gate. For soft mixtures EM alternates posterior membership and weighted scale estimation. The last six of 28 iterations can fit a gate to soft memberships. The temporal candidates estimate a persistence probability by forward likelihood with fitted scales and gate held fixed. The forecast probability of high variance is the gate probability mixed with the previous posterior in proportion to persistence. With no observed outcomes the forecast propagates probabilities without a Bayes update. The selected candidates are refit on all scale rows.
+
+See the [switching results and failure analysis](switching-scale.ja.md) and [numerical tests](../../tests/python_package_test/test_mixture_switching.py).

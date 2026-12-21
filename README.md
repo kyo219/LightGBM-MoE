@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/adaptive-stream.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/switching-scale.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where shared trees miss a change in slope.** Pass training, validation and calibration data to `fit_experts`. It chooses the number of experts, search depth, transition widths and blend weights automatically. The training API has no tuning parameters.
 
@@ -64,6 +64,12 @@ On 108 new measured-data splits the additional expert improved test RMSE on 10, 
 
 [Nonlinear corrections and failure cases (Japanese)](docs/moe/agreement.ja.md) · [Results by setting](bench_results/agreement/summary.csv) · [Earlier tree-first study](docs/moe/tree-first.ja.md)
 
+## When prediction errors vary in size
+
+Reserve labeled rows outside training, validation, calibration and testing. Call `sw = model.fit_switching(X_scale, y_scale)` to learn one or two residual scales while keeping the original mean predictions. Get a 90% prediction interval for each row with `sw.predict_distribution(X_test).interval(0.90)`. For ordered data, `sw.filter()` can update state probabilities as outcomes arrive.
+
+In a synthetic test with a common mean of 100 and standard deviations of 1 and 50, coverage of the 90% interval changed from 100% and 75.52% under constant variance to 90.31% and 89.76%. Intervals can be too narrow when errors exceed both fitted scales. [API](docs/moe/residual.md#switching-residual-scales) · [Study and failure analysis (Japanese)](docs/moe/switching-scale.ja.md)
+
 ## When outcomes arrive later
 
 Create `stream = model.monitor()` to attenuate individual experts when their corrections stop helping and restore them when they recover. Call `stream.predict(X)` to predict, then `stream.observe(X, y)` once for each labeled batch as outcomes arrive. The original `model.predict` stays fixed.
@@ -97,9 +103,9 @@ In the [earlier 21-condition evaluation before calibration](docs/moe/refinement.
 
 </details>
 
-## When you need regime probabilities
+## Using the native mixture
 
-For regime probabilities and existing model files, use the native C++ `boosting="mixture"` path. The compressor example and four-way comparison below use that model. [Initialization study (Japanese)](docs/moe/em-audit.ja.md)
+For probabilities over experts with different means and for existing native model files, use the native C++ `boosting="mixture"` path. The compressor example and four-way comparison below use that model. [Initialization study (Japanese)](docs/moe/em-audit.ja.md)
 
 <details>
 <summary>Train the native mixture and inspect regime probabilities</summary>
@@ -207,7 +213,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the protocols for [online discovery](docs/moe/adaptive-stream.ja.md#再現), [feedback](docs/moe/monitor.ja.md#再現), [nonlinear corrections](docs/moe/agreement.ja.md#再現), [tree-first discovery](docs/moe/tree-first.ja.md#再現), [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
+See the protocols for [switching residual scales](docs/moe/switching-scale.ja.md#再現), [online discovery](docs/moe/adaptive-stream.ja.md#再現), [feedback](docs/moe/monitor.ja.md#再現), [nonlinear corrections](docs/moe/agreement.ja.md#再現), [tree-first discovery](docs/moe/tree-first.ja.md#再現), [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 
