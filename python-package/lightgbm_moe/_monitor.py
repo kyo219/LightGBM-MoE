@@ -108,8 +108,12 @@ class ExpertMonitor:
         if obj.get("format") != _FORMAT:
             raise ValueError("Unsupported expert monitor format")
         monitor = cls(ExpertRegressor._restore(obj["model"]))
-        state = np.asarray(obj.get("state"), dtype=float)
-        if state.shape != monitor._state.shape or not np.isfinite(state).all() or (state[[0, 2]] < 0).any():
-            raise ValueError("Invalid expert monitor state")
-        monitor._state = state
+        monitor._state = _restore_state(obj.get("state"), len(monitor._model.gates))
         return monitor
+
+
+def _restore_state(values, count):
+    state = np.asarray(values, dtype=float)
+    if state.shape != (3, count) or not np.isfinite(state).all() or (state[[0, 2]] < 0).any():
+        raise ValueError("Invalid expert monitor state")
+    return state

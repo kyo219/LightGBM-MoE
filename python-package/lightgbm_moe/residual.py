@@ -895,6 +895,12 @@ class ExpertRegressor:
         """Predict the conditional mean. Set calibrated=False to isolate the effect of gate calibration."""
         return self.contributions(x, calibrated=calibrated).sum(axis=1)
 
+    def adaptive_stream(self):
+        """Start online discovery with a bounded window of labeled features and residuals."""
+        from ._adaptive import AdaptiveStream  # noqa: PLC0415
+
+        return AdaptiveStream(self)
+
     def monitor(self):
         """Start an independent ExpertMonitor for a stream with feedback."""
         from ._monitor import ExpertMonitor  # noqa: PLC0415

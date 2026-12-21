@@ -28,6 +28,7 @@ try:
 except ImportError:
     pass
 
+from ._adaptive import AdaptiveStream
 from ._monitor import ExpertMonitor
 from .auto_k import select_num_experts
 from .diagnostics import diagnose_moe
@@ -57,6 +58,7 @@ __all__ = [
     "fit_experts",
     "ExpertRegressor",
     "ExpertMonitor",
+    "AdaptiveStream",
     "cv",
     "LGBMModel",
     "LGBMRegressor",
