@@ -199,3 +199,26 @@ resumed = lgb.ExpertMonitor.load_model("stream.json")
 For a historical replay with each outcome available before the next prediction, use `model.monitor().predict_then_observe(X_test, y_test)`. Each prediction precedes its own update. The call advances the monitor through the last label. Using this shortcut for delayed labels would give the replay information too early. Keep a separate fixed-model score when comparing with offline results.
 
 For each nonzero signed contribution d, compute e = target − original prediction with **all** original contributions in place, even when the monitor currently suppresses one. Update H, S and V by multiplying their previous values by 15/16, 15/16 and (15/16)², then adding d², de and (de)² respectively. With other experts held fixed, the discounted least-squares multiplier is 1 + S/H. We add √V/H to favor retaining the original correction when evidence is sparse, then clip to [0, 1]. H = 0 gives a multiplier of 1. Zero contributions leave the totals unchanged. This heuristic permits recovery while bounding the adjustment. It cannot invert a correction, separate perfectly correlated contributions, detect a shift without outcomes or learn a missing expert. Compare the [feedback study and delay sensitivity](monitor.ja.md).
+
+## Discovering new experts from feedback
+
+Use `model.adaptive_stream()` when new local relationships may emerge after training. It starts with the same predictions and feedback updates as `model.monitor()`. After enough labels arrive, it can add, replace or remove up to four extra experts. The original model stays fixed. Creating a new stream starts from scratch.
+
+```python
+online = model.adaptive_stream()
+first = online.predict(X_test[:384])
+# This example assumes the entire batch has now been labeled.
+online.observe(X_test[:384], y_test[:384])
+print(online.discoveries, online.experts)
+later = online.predict(X_test[384:])
+online.save_model("online.json")
+restored = lgb.AdaptiveStream.load_model("online.json")
+```
+
+**Storage and ordering.** The stream and its checkpoint retain up to 383 recent feature rows, their residuals and the corrections used for online evaluation. Treat the checkpoint as sensitive training data. It uses a dedicated `adaptive-expert-stream-v1` format. Use trusted files only. The caller matches each new outcome to the corresponding features, sends it once in arrival order and serializes updates. No pending requests are stored. With delayed labels, the stream recomputes the residual at observation time using all earlier feedback. To evaluate an actual deployment, score the predictions recorded at issue time.
+
+**Inspection.** `online.contributions(X)` returns the shared term, the original expert contributions and the current online expert contributions. The row sums equal `online.predict(X)`. `online.weights` excludes the shared term. `online.experts` describes the current extra columns in order. The list can shrink or change between observations. Use `created_at` (number of outcomes at admission) to track identity. Slope rules record the split and the standardized feature, coefficient and clipping bounds. `online.discoveries` counts all additions including replacements. Predictions alone never update the stream. For immediate historical replay, `online.predict_then_observe(X, y)` predicts each row before observing its label, including at a change of experts.
+
+**Discovery.** Each check fits a gated single slope and a small residual LightGBM on 256 earlier rows when possible. The slope is clipped to the range of its input on the selected side. Both candidates face 128 later observations. Savings must survive the same checks used for the offline nonlinear correction, before and after centering. Centered squared savings must exceed three times the centered MSE times log(128) and remain positive within both separately centered halves. These are selection heuristics. The best qualifying operation wins, including a possible removal with the original uncentered checks. When all four slots are occupied, a challenger must improve predictions after displacing an incumbent. The added trees have a separate budget of at most 1,024 leaves across four online slots.
+
+A roster change clears the search window. Otherwise the next check comes after 128 more observations. The first possible change is after 384 labels. Brief changes can end before discovery. New experts use the same attenuation rule as the original monitor, applied to residuals left by the monitored base. See the [online discovery study](adaptive-stream.ja.md) and [tests](../../tests/python_package_test/test_mixture_adaptive.py).
