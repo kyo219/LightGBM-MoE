@@ -135,3 +135,11 @@ def test_empty_stream_and_no_experts(count):
         stream.predict_then_observe(x, model.predict(x)), model.predict(x)
     )
     np.testing.assert_array_equal(stream.weights, np.ones(count))
+
+
+def test_no_attenuation_when_tiny_corrections_have_zero_energy():
+    monitor = _model(1).monitor()
+    x = np.tile([1e-200, 0.0], (8, 1))
+    monitor.observe(x, np.zeros(len(x)))
+    np.testing.assert_array_equal(monitor.weights, [1.0])
+    np.testing.assert_array_equal(monitor.predict([[1.0, 0.0]]), [6.0])

@@ -178,3 +178,24 @@ change = loaded.gate_weights(X_test) - loaded.gate_weights(X_test, calibrated=Fa
 ```
 
 [Comparing final predictions](blend-selection.ja.md) · [Adaptive continuation study](continuation.ja.md) · [Two-step study](lookahead.ja.md) · [Joint routing study](joint-routing.ja.md) · [Gate calibration study](trust.ja.md) · [Discovery study](refinement.ja.md) · [Previous comparison](replacement.ja.md) · [Tests](../../tests/python_package_test/test_mixture_residual.py)
+
+## Feedback after deployment
+
+Create one monitor per ordered stream when true outcomes arrive after prediction. The fitted model stays fixed. A fresh monitor gives the same predictions, with one multiplier of 1 per expert. Each call to `predict` uses a single snapshot for the whole batch. Match arriving labels to the original feature rows and send each observation once, in arrival order. The caller keeps pending rows and serializes updates.
+
+```python
+stream = model.monitor()
+first = stream.predict(X_test[:24])
+# Once these 24 labels have arrived, they can affect later predictions.
+stream.observe(X_test[:24], y_test[:24])
+second = stream.predict(X_test[24:48])
+print(stream.weights)  # in the order of model.contributions(X)[:, 1:]
+stream.save_model("stream.json")
+resumed = lgb.ExpertMonitor.load_model("stream.json")
+```
+
+`stream.contributions(X)` includes the unchanged shared term in column zero. Its row sums reproduce `stream.predict(X)`. The property `stream.weights` returns a copy of the current multipliers. These are separate from the global blend weights on the fitted model. The monitor checkpoint includes the frozen model and three running totals per expert in a separate `residual-expert-monitor-v1` format. It stores no pending requests or feedback rows. Use trusted files. Start again with `model.monitor()` to clear the history.
+
+For a historical replay with each outcome available before the next prediction, use `model.monitor().predict_then_observe(X_test, y_test)`. Each prediction precedes its own update. The call advances the monitor through the last label. Using this shortcut for delayed labels would give the replay information too early. Keep a separate fixed-model score when comparing with offline results.
+
+For each nonzero signed contribution d, compute e = target − original prediction with **all** original contributions in place, even when the monitor currently suppresses one. Update H, S and V by multiplying their previous values by 15/16, 15/16 and (15/16)², then adding d², de and (de)² respectively. With other experts held fixed, the discounted least-squares multiplier is 1 + S/H. We add √V/H to favor retaining the original correction when evidence is sparse, then clip to [0, 1]. H = 0 gives a multiplier of 1. Zero contributions leave the totals unchanged. This heuristic permits recovery while bounding the adjustment. It cannot invert a correction, separate perfectly correlated contributions, detect a shift without outcomes or learn a missing expert. Compare the [feedback study and delay sensitivity](monitor.ja.md).

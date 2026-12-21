@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/agreement.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/monitor.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where shared trees miss a change in slope.** Pass training, validation and calibration data to `fit_experts`. It chooses the number of experts, search depth, transition widths and blend weights automatically. The training API has no tuning parameters.
 
@@ -63,6 +63,12 @@ This API supports finite numeric features and unweighted, single-output regressi
 On 108 new measured-data splits the additional expert improved test RMSE on 10, tied on 94 and worsened it on four. Beijing PM2.5 estimates improved by 1.29% for same-site training and 0.52% for transfer between sites. Steel energy forecasts were unchanged. **The worst split regressed by 17.72%.** If the error pattern reverses after calibration, the correction can hurt.
 
 [Nonlinear corrections and failure cases (Japanese)](docs/moe/agreement.ja.md) · [Results by setting](bench_results/agreement/summary.csv) · [Earlier tree-first study](docs/moe/tree-first.ja.md)
+
+## When outcomes arrive later
+
+Create `stream = model.monitor()` to attenuate individual experts when their corrections stop helping and restore them when they recover. Call `stream.predict(X)` to predict, then `stream.observe(X, y)` once for each labeled batch as outcomes arrive. The original `model.predict` stays fixed.
+
+With feedback before the next row, RMSE fell 39.58% relative to the fixed model when one of six synthetic effects temporarily disappeared. With all six effects stable, RMSE rose 0.11%. On Beijing data a moving average of recent errors could do better. The results depend on label delay. [Feedback API](docs/moe/residual.md#feedback-after-deployment) · [Recovery and delay study (Japanese)](docs/moe/monitor.ja.md)
 
 <details>
 <summary>Earlier studies</summary>
@@ -197,7 +203,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the protocols for [nonlinear corrections](docs/moe/agreement.ja.md#再現), [tree-first discovery](docs/moe/tree-first.ja.md#再現), [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
+See the protocols for [feedback](docs/moe/monitor.ja.md#再現), [nonlinear corrections](docs/moe/agreement.ja.md#再現), [tree-first discovery](docs/moe/tree-first.ja.md#再現), [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 
