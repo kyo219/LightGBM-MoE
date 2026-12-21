@@ -1,5 +1,7 @@
 # 共有LightGBMから専門家をゼロから探す
 
+> このページは `a8c4e253` 時点の記録。現在はこの選択後に[非線形の補正](agreement.ja.md)も試す。
+
 **木の予測誤差で担当を見つけ、専門家の寄与を引いた残りを木に学び直させる。** この方式を `fit_experts` の候補に加えた。強い・弱い・まれな6領域で前回版に計60戦全勝。実測86分割ではすべて従来の経路が選ばれ、精度は変わらなかった。公開の学習設定は増やしていない。
 
 [実装](../../python-package/lightgbm_moe/_tree_first.py) · [採点前の計画](../../bench_results/tree_first/plan.ja.md) · [比較コード](../../examples/benchmark_tree_first.py) · [条件別集計](../../bench_results/tree_first/summary.csv) · [全266分割](../../bench_results/tree_first/folds.csv)
