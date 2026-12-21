@@ -895,6 +895,16 @@ class ExpertRegressor:
         """Predict the conditional mean. Set calibrated=False to isolate the effect of gate calibration."""
         return self.contributions(x, calibrated=calibrated).sum(axis=1)
 
+    def fit_switching(self, x, y):
+        """Fit residual scales on new labeled rows disjoint from training and both selection sets.
+
+        Supply a single chronological sequence to enable filtering. Reserve
+        another independent set of rows for evaluating the distributions.
+        """
+        from ._switching import SwitchingRegressor  # noqa: PLC0415
+
+        return SwitchingRegressor(self, x, y)
+
     def adaptive_stream(self):
         """Start online discovery with a bounded window of labeled features and residuals."""
         from ._adaptive import AdaptiveStream  # noqa: PLC0415
