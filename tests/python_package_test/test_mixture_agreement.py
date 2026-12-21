@@ -84,6 +84,19 @@ def test_agreement_expert(case, tmp_path, monkeypatch):
             model.contributions(test, calibrated=calibrated),
         )
     assert restored.gate_weights(test[:0]).shape == (0, len(model.gates))
+    stream = restored.monitor()
+    np.testing.assert_array_equal(stream.predict(test), restored.predict(test))
+    # Reverse only the last specialist, then feed back its original predictions.
+    stream.observe(test, parts[:, :-1].sum(axis=1) - parts[:, -1])
+    assert stream.weights[-1] == 0
+    checkpoint = tmp_path / "monitor.json"
+    stream.save_model(checkpoint)
+    resumed = lgb.ExpertMonitor.load_model(checkpoint)
+    np.testing.assert_allclose(resumed.predict(test), stream.predict(test))
+    resumed.observe(test, parts.sum(axis=1))
+    assert resumed.weights[-1] > 0.99
+    assert stream.weights[-1] == 0
+
     obj["format"] = "residual-experts-v2"
     path.write_text(json.dumps(obj))
     with pytest.raises(ValueError, match="v3"):

@@ -28,6 +28,7 @@ try:
 except ImportError:
     pass
 
+from ._monitor import ExpertMonitor
 from .auto_k import select_num_experts
 from .diagnostics import diagnose_moe
 
@@ -55,6 +56,7 @@ __all__ = [
     "train",
     "fit_experts",
     "ExpertRegressor",
+    "ExpertMonitor",
     "cv",
     "LGBMModel",
     "LGBMRegressor",

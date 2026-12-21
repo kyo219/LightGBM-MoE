@@ -895,12 +895,21 @@ class ExpertRegressor:
         """Predict the conditional mean. Set calibrated=False to isolate the effect of gate calibration."""
         return self.contributions(x, calibrated=calibrated).sum(axis=1)
 
+    def monitor(self):
+        """Start an independent ExpertMonitor for a stream with feedback."""
+        from ._monitor import ExpertMonitor  # noqa: PLC0415
+
+        return ExpertMonitor(self)
+
     def save_model(self, filename):
         """Write the fitted coefficients, gates and LightGBM models to JSON."""
+        Path(filename).write_text(json.dumps(self._record(), allow_nan=False), encoding="utf-8")
+
+    def _record(self):
         version = 2 if any(g.curves or g.strength for g in self.gates) else 1
         if any(g.kind == "agreement" for g in self.gates):
             version = 3
-        obj = {
+        return {
             "format": f"residual-experts-v{version}",
             "center": self.center.tolist(),
             "scale": self.scale.tolist(),
@@ -912,12 +921,14 @@ class ExpertRegressor:
             "selection": self.selection,
             "weights": self.weights,
         }
-        Path(filename).write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
 
     @classmethod
     def load_model(cls, filename):
         """Read a trusted model saved with save_model."""
-        obj = json.loads(Path(filename).read_text(encoding="utf-8"))
+        return cls._restore(json.loads(Path(filename).read_text(encoding="utf-8")))
+
+    @classmethod
+    def _restore(cls, obj):
         if obj.get("format") not in ("residual-experts-v1", "residual-experts-v2", "residual-experts-v3"):
             raise ValueError("Unsupported residual expert format")
         if obj["format"] != "residual-experts-v3" and any(g["kind"] == "agreement" for g in obj["gates"]):
