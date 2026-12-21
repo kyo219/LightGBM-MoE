@@ -151,7 +151,16 @@ class _Gate:
             return ((j, cut, True),), False
         return self.rule
 
+    def agreement(self, x):
+        first, second = (pred(model, x) for model in self.rule)
+        # The shared part of the two signed corrections is the one
+        # closest to zero. Opposite signs or a zero prediction abstain.
+        same = ((first > 0) & (second > 0)) | ((first < 0) & (second < 0))
+        return same, np.where(same, np.sign(first) * np.minimum(np.abs(first), np.abs(second)), 0.0)
+
     def weight(self, x, z, *, calibrated=False):
+        if self.kind == "agreement":
+            return self.agreement(x)[0]
         if self.kind in ("axis", "region"):
             conditions, invert = self.conditions()
             smooth = calibrated and bool(self.curves)
@@ -184,6 +193,8 @@ class _Gate:
     def record(self):
         if self.kind == "tree":
             rule = self.rule.model_to_string()
+        elif self.kind == "agreement":
+            rule = [model.model_to_string() for model in self.rule]
         elif self.kind in ("axis", "region"):
             rule = list(self.rule)
         else:
@@ -200,6 +211,9 @@ class _Gate:
         kind, rule = record["kind"], record["rule"]
         if kind == "tree":
             rule = Booster(model_str=rule)
+        elif kind == "agreement":
+            first, second = rule
+            rule = (Booster(model_str=first), Booster(model_str=second))
         elif kind in ("axis", "region"):
             rule = tuple(rule)
         elif kind in ("projection", "interaction"):
@@ -871,7 +885,10 @@ class ExpertRegressor:
         for name, model in self.trees.items():
             result[:, 0] += self.weights[name] * pred(model, x)
         for i, gate in enumerate(self.gates, 1):
-            result[:, i] = gate.weight(x, z, calibrated=calibrated) * (z @ self.coefficients[i])
+            if gate.kind == "agreement":
+                result[:, i] = gate.agreement(x)[1]
+            else:
+                result[:, i] = gate.weight(x, z, calibrated=calibrated) * (z @ self.coefficients[i])
         return result
 
     def predict(self, x, *, calibrated=True):
@@ -880,10 +897,11 @@ class ExpertRegressor:
 
     def save_model(self, filename):
         """Write the fitted coefficients, gates and LightGBM models to JSON."""
+        version = 2 if any(g.curves or g.strength for g in self.gates) else 1
+        if any(g.kind == "agreement" for g in self.gates):
+            version = 3
         obj = {
-            "format": "residual-experts-v2"
-            if any(g.curves or g.strength for g in self.gates)
-            else "residual-experts-v1",
+            "format": f"residual-experts-v{version}",
             "center": self.center.tolist(),
             "scale": self.scale.tolist(),
             "coefficients": self.coefficients.tolist(),
@@ -900,8 +918,10 @@ class ExpertRegressor:
     def load_model(cls, filename):
         """Read a trusted model saved with save_model."""
         obj = json.loads(Path(filename).read_text(encoding="utf-8"))
-        if obj.get("format") not in ("residual-experts-v1", "residual-experts-v2"):
+        if obj.get("format") not in ("residual-experts-v1", "residual-experts-v2", "residual-experts-v3"):
             raise ValueError("Unsupported residual expert format")
+        if obj["format"] != "residual-experts-v3" and any(g["kind"] == "agreement" for g in obj["gates"]):
+            raise ValueError("Agreement gates require residual-experts-v3")
         model = cls(
             np.asarray(obj["center"]),
             np.asarray(obj["scale"]),
@@ -1138,9 +1158,12 @@ def fit_experts(x, y, *, validation, calibration):
 
     The tree-first path discovers individual slope changes in shared
     LightGBM residuals, then trains new trees on the remaining target.
-    It competes with joint discovery. Inspect selection for the decision
+    It competes with joint discovery. A final expert can correct nonlinear
+    errors that recur in both sets. Inspect selection for the decision
     and evolution, history and contributions for the retained model.
     """
+    from ._agreement import _correct  # noqa: PLC0415
     from ._tree_first import _automatic  # noqa: PLC0415
 
-    return _automatic(_prepare(x, y, validation, calibration))
+    data = _prepare(x, y, validation, calibration)
+    return _correct(data, _automatic(data))

@@ -84,6 +84,11 @@ def inputs(job):
     return x, y, parts(splits[i % 3])
 
 
+def previous_fit(x, y, *, validation, calibration):
+    """Reproduce the fit before the nonlinear residual expert."""
+    return _tree_first._automatic(residual._prepare(x, y, validation, calibration))
+
+
 def trial(job):
     x, y, (a, b, c, t) = inputs(job)
     assert min(map(len, (a, b, c, t))) > 0
@@ -103,7 +108,7 @@ def trial(job):
 
     fits = {}
     for name in np.random.default_rng(job[2] + 917).permutation(["prior", "auto"]):
-        fit = lgb.fit_experts if name == "auto" else residual._iterative_fit
+        fit = previous_fit if name == "auto" else residual._iterative_fit
         begin = process_time()
         fits[name] = fit(*train, **args)
         row[name + "_cpu"] = process_time() - begin

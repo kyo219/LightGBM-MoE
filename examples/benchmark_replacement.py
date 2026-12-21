@@ -90,6 +90,9 @@ def tuned_model(x, y, valid, labels, *, method="moe"):
 
 def leaf_count(model):
     trees = [*model.trees.values(), *(g.rule for g in model.gates if g.kind == "tree")]
+    trees.extend(
+        model for gate in model.gates if gate.kind == "agreement" for model in gate.rule
+    )
     return sum(t["num_leaves"] for m in trees for t in m.dump_model()["tree_info"])
 
 
