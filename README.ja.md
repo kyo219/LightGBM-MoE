@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/switching-scale.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/regimes.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
 
 **LightGBM-MoE は、共有の木だけでは予測しにくい領域を見つけ、そこで専門家による補正を加える回帰ライブラリです。** `fit_experts` に訓練・検証・確認用のデータを渡すと、専門家の人数、探索の深さ、担当の切り替え方、共有の木との混合比を自動で決めます。学習時に指定するハイパーパラメータはありません。
 
@@ -63,6 +63,12 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 新しい実測108分割で、最後の補正によってテストRMSEが10分割で下がり、94分割で同点、4分割で上がりました。北京のPM2.5推定は同じ観測所で学習した場合に1.29%、別の観測所で学習した場合に0.52%改善しました。製鉄所の電力予測は同点でした。**最大の悪化は17.72%**。確認後に誤差の傾向が反転すると補正が逆効果になります。
 
 [非線形の補正と失敗例](docs/moe/agreement.ja.md) · [条件別の結果](bench_results/agreement/summary.csv) · [前回の共有木からの探索](docs/moe/tree-first.ja.md)
+
+## 状態ごとに予測の仕組みが変わる場合
+
+同じ入力でも、ある時期は値が滑らかに変わり、別の時期は段差が生じる場合に `regimes = lgb.fit_regimes(X, y, validation=(Xv, yv), calibration=(Xc, yc))` を使えます。各状態が独自の回帰関数と誤差分散を持ち、学習中に担当を更新します。別々の回帰を使う効果が確認できなければ平均を共有します。
+
+`regimes.predict_distribution(X_test)` で各専門家の予測と状態確率を取得できます。時系列では `regimes.filter()` で過去の正解を反映します。真の状態を入力から読めず、正弦波と段差が切り替わる合成試験で、直前までの正解を使ったRMSEは共通平均に比べて43.54%下がりました。切替直後には前の状態を引きずり、かえって誤差が大きくなりました。[使い方・2本の関数を復元した図・実測の限界](docs/moe/regimes.ja.md)
 
 ## 予測の幅が変わる場合
 
@@ -213,7 +219,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ## 評価の再現
 
-数値回帰の比較は[分散の切り替え](docs/moe/switching-scale.ja.md#再現)、[学習後の発見](docs/moe/adaptive-stream.ja.md#再現)、[正解到着後の調整](docs/moe/monitor.ja.md#再現)、[非線形の補正](docs/moe/agreement.ja.md#再現)、[共有木からの探索](docs/moe/tree-first.ja.md#再現)、[弱い傾きの探索](docs/moe/sparse.ja.md#再現)、[反復学習](docs/moe/evolution.ja.md#再現)、[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
+数値回帰の比較は[状態別回帰](docs/moe/regimes.ja.md#再現)、[分散の切り替え](docs/moe/switching-scale.ja.md#再現)、[学習後の発見](docs/moe/adaptive-stream.ja.md#再現)、[正解到着後の調整](docs/moe/monitor.ja.md#再現)、[非線形の補正](docs/moe/agreement.ja.md#再現)、[共有木からの探索](docs/moe/tree-first.ja.md#再現)、[弱い傾きの探索](docs/moe/sparse.ja.md#再現)、[反復学習](docs/moe/evolution.ja.md#再現)、[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
 
 この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
 

@@ -250,3 +250,36 @@ resumed = lgb.SwitchingFilter.load_model("filter.json")
 The scale fit requires at least four rows. Fewer than 192 rows use a single Gaussian. Otherwise the first two thirds fit candidates, and the last third evaluates log predictive density. Candidates include the single Gaussian, a constant mixture, a threshold partition and a LightGBM probability gate. For soft mixtures EM alternates posterior membership and weighted scale estimation. The last six of 28 iterations can fit a gate to soft memberships. The temporal candidates estimate a persistence probability by forward likelihood with fitted scales and gate held fixed. The forecast probability of high variance is the gate probability mixed with the previous posterior in proportion to persistence. With no observed outcomes the forecast propagates probabilities without a Bayes update. The selected candidates are refit on all scale rows.
 
 See the [switching results and failure analysis](switching-scale.ja.md) and [numerical tests](../../tests/python_package_test/test_mixture_switching.py).
+
+## State-specific regressions
+
+Use `lightgbm_moe.fit_regimes` when the response function itself may change between states. The rows in each block must be in chronological order if you intend to use filtering. Keep the test rows separate.
+
+```python
+regimes = lgb.fit_regimes(
+    X_train, y_train,
+    validation=(X_valid, y_valid),
+    calibration=(X_cal, y_cal),
+)
+print(regimes.selection)
+independent = regimes.predict_distribution(X_test)
+np.testing.assert_allclose(regimes.predict(X_test), independent.mean)
+
+# Start a separate filter for each new sequence.
+stream = regimes.filter()
+first = stream.predict_distribution(X_test[:1])
+print(first.component_means, first.scales, first.probabilities)
+stream.observe(X_test[:1], y_test[:1])
+following = stream.predict_distribution(X_test[1:2])
+lo, hi = following.interval(0.90)
+```
+
+**What the model fits.** Each candidate pair learns two distinct regressions of the target. Both have their own intercept, slopes and residual variance. Either or both may also use their own weighted LightGBM to model nonlinear effects. Training alternates between estimating memberships from each expert's predictive density and fitting the experts to the weighted rows. A gate can learn from inputs. Another candidate learns how often a sequence carries the previous state forward. Training can smooth memberships using both directions within the training sequence. Filtering at prediction time uses earlier outcomes only. Feedback updates probabilities and leaves the fitted functions fixed.
+
+**Data and selection.** Use at least 16 training, 8 validation and 4 calibration rows. The pooled candidate fits `fit_experts` with the two halves of validation as its selection sets. The two regressions train on the concatenated training and validation blocks. The first two thirds of calibration screen competing pairs and fit the reference distribution. The last third compares the winner to the reference and to two controls that each use one of the learned regression functions in both states. The gain in log predictive density must pass the checks in the [evaluation plan](../../bench_results/regimes/plan.ja.md). A significant increase under the same heuristic for normalized squared error vetoes the change. The fallback estimates residual scales from all calibration rows. It is used directly below 192 calibration rows or if the combined training and validation set has fewer than 192 rows or fewer than four rows per feature.
+
+**Interpretation.** Independent and ordered predictions select their models separately. `selection["static"]` and `selection["ordered"]` describe their gates. If a pair is admitted, the corresponding `static_experts` or `ordered_experts` entry gives both regression types. Otherwise the model uses the pooled mean. The keys ending in `_start` name the selected initialization. The fraction of training and validation rows whose most likely membership changed between initialization and the final E-step appears under `_reassigned`. This measure uses training outcomes. It does not measure the accuracy of predicting future states.
+
+Each column of `component_means` is a regression function evaluated on the supplied rows. Columns match `probabilities` and the standard deviations in `scales`, in ascending scale order. State IDs can change across fits and prediction modes. The mixture mean is the probability-weighted mean of the columns. The variance includes the weighted within-state variances and the weighted squared distances of the state means from the mixture mean. The two interval endpoints are computed separately. The distribution can be skewed or bimodal.
+
+The existing `model.fit_switching` method keeps its shared mean. Both entry points return a `SwitchingRegressor` with the same filtering, saving and loading API. Models with separate regression functions use `switching-regimes-v2` and filters use `switching-filter-v2`. The loader still accepts v1 files. See the [recovery study](regimes.ja.md) and [tests](../../tests/python_package_test/test_mixture_regimes.py).
