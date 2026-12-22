@@ -30,6 +30,7 @@ except ImportError:
 
 from ._adaptive import AdaptiveStream
 from ._monitor import ExpertMonitor
+from ._regimes import fit_regimes
 from ._switching import PredictiveDistribution, SwitchingFilter, SwitchingRegressor
 from .auto_k import select_num_experts
 from .diagnostics import diagnose_moe
@@ -57,6 +58,7 @@ __all__ = [
     "register_logger",
     "train",
     "fit_experts",
+    "fit_regimes",
     "ExpertRegressor",
     "ExpertMonitor",
     "AdaptiveStream",

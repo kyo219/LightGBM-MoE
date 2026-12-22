@@ -52,6 +52,7 @@ bench_results/agreement/*.csv linguist-generated=true
 bench_results/monitor/*.csv linguist-generated=true
 bench_results/adaptive_stream/*.csv linguist-generated=true
 bench_results/switching_scale/*.csv linguist-generated=true
+bench_results/regimes/*.csv linguist-generated=true
 
 # SCM syntax highlighting & preventing 3-way merges
 # (added automatically by 'pixi init')

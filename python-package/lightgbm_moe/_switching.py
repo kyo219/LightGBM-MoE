@@ -1,8 +1,9 @@
-"""Predict residual distributions with input-dependent and persistent scale regimes."""
+"""Predict Gaussian mixtures with input-dependent and persistent regimes."""
 
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.optimize import minimize_scalar
@@ -13,13 +14,20 @@ from .engine import train
 from .local_growth import pred
 from .residual import ExpertRegressor, _rows
 
+if TYPE_CHECKING:
+    from ._regimes import _ExpertPair
+
 _FORMAT = "switching-residuals-v1"
 _FILTER_FORMAT = "switching-filter-v1"
+_REGIME_FORMAT = "switching-regimes-v2"
+_REGIME_FILTER = "switching-filter-v2"
 
 
 def _log_density(error, scales):
+    if error.ndim == 1:
+        error = error[:, None]
     with np.errstate(over="ignore"):
-        return -0.5 * ((error[:, None] / scales) ** 2 + np.log(2 * np.pi)) - np.log(scales)
+        return -0.5 * ((error / scales) ** 2 + np.log(2 * np.pi)) - np.log(scales)
 
 
 def _targets(y, n):
@@ -31,11 +39,12 @@ def _targets(y, n):
 
 @dataclass(frozen=True)
 class PredictiveDistribution:
-    """A batch of Gaussian scale mixtures, ordered from lower to higher residual scale."""
+    """Gaussian mixtures, ordered by component standard deviation."""
 
     mean: np.ndarray
     probabilities: np.ndarray
     scales: np.ndarray
+    component_means: np.ndarray | None = None
 
     def __post_init__(self):
         mean, prob, scales = (np.asarray(a, dtype=float) for a in (self.mean, self.probabilities, self.scales))
@@ -55,10 +64,24 @@ class PredictiveDistribution:
         object.__setattr__(self, "probabilities", prob)
         object.__setattr__(self, "scales", scales)
 
+        means = self.component_means
+        if means is None:
+            means = np.broadcast_to(mean[:, None], prob.shape)
+        else:
+            means = np.asarray(means, dtype=float)
+            if (
+                means.shape != prob.shape
+                or not np.isfinite(means).all()
+                or not np.allclose(mean, (prob * means).sum(axis=1), rtol=1e-10, atol=1e-12)
+            ):
+                raise ValueError("Invalid component means or inconsistent mixture mean")
+        object.__setattr__(self, "component_means", means)
+
     @property
     def variance(self):
-        """Return the conditional variance of each mixture around its common mean."""
-        return self.probabilities @ (self.scales**2)
+        """Return within-state noise plus uncertainty about the state means."""
+        between = (self.component_means - self.mean[:, None]) ** 2
+        return (self.probabilities * (self.scales**2 + between)).sum(axis=1)
 
     @property
     def std(self):
@@ -67,28 +90,32 @@ class PredictiveDistribution:
 
     def logpdf(self, y):
         """Return the natural log predictive density for each target."""
-        error = _targets(y, len(self.mean)) - self.mean
+        error = _targets(y, len(self.mean))[:, None] - self.component_means
         return logsumexp(_log_density(error, self.scales), b=self.probabilities, axis=1)
 
     def cdf(self, y):
         """Return the predictive cumulative probability at each target."""
-        error = _targets(y, len(self.mean)) - self.mean
-        return (self.probabilities * ndtr(error[:, None] / self.scales)).sum(axis=1)
+        error = _targets(y, len(self.mean))[:, None] - self.component_means
+        return (self.probabilities * ndtr(error / self.scales)).sum(axis=1)
+
+    def _bound(self, tail, sign):
+        # Invert the lower tail of sign * Y. The component quantiles bracket it.
+        means = sign * self.component_means
+        endpoints = means + ndtri(tail) * self.scales
+        lo, hi = endpoints.min(axis=1), endpoints.max(axis=1)
+        if len(self.scales) > 1:
+            for _ in range(56):
+                mid = 0.5 * lo + 0.5 * hi
+                below = (self.probabilities * ndtr((mid[:, None] - means) / self.scales)).sum(axis=1) < tail
+                lo, hi = np.where(below, mid, lo), np.where(below, hi, mid)
+        return sign * hi
 
     def interval(self, coverage=0.9):
         """Return lower and upper equal-tail predictive bounds at the requested coverage."""
         if not 0 < coverage < 1:
             raise ValueError("Expected coverage strictly between 0 and 1")
         tail = (1 - coverage) / 2
-        z = -ndtri(tail)
-        lo = np.full_like(self.mean, z * self.scales[0])
-        hi = np.full_like(self.mean, z * self.scales[-1])
-        if len(self.scales) > 1:
-            for _ in range(48):
-                mid = 0.5 * (lo + hi)
-                below = (self.probabilities * ndtr(-mid[:, None] / self.scales)).sum(axis=1) > tail
-                lo, hi = np.where(below, mid, lo), np.where(below, hi, mid)
-        return self.mean - hi, self.mean + hi
+        return self._bound(tail, 1), self._bound(tail, -1)
 
 
 def _forward(gate, likelihood, persistence, previous):
@@ -119,6 +146,8 @@ class _Law:
     scales: np.ndarray
     gate: float | tuple | Booster | None = None
     persistence: float = 0.0
+    experts: "_ExpertPair | None" = None
+    flipped: bool = False
 
     def high(self, x):
         if self.kind == "mixture":
@@ -126,9 +155,16 @@ class _Law:
         if self.kind == "split":
             axis, cut, right = self.gate
             return np.where((x[:, axis] > cut) == right, 1 - 1e-6, 1e-6)
-        return np.clip(pred(self.gate, x), 1e-6, 1 - 1e-6) if len(x) else np.empty(0)
+        p = np.clip(pred(self.gate, x), 1e-6, 1 - 1e-6) if len(x) else np.empty(0)
+        return 1 - p if self.flipped else p
 
-    def forecast(self, x, mean, *, error=None, previous=None):
+    def forecast(self, x, mean, *, target=None, previous=None):
+        means = None if self.experts is None else self.experts.predict(x)
+        error = None
+        if target is not None:
+            error = target - mean if means is None else target[:, None] - means
+            if not np.isfinite(error).all():
+                raise ValueError("Expected finite residuals")
         if self.kind == "normal":
             prob = np.ones((len(x), 1))
         else:
@@ -137,11 +173,17 @@ class _Law:
                 likelihood = None if error is None else _likelihood(error, self.scales)
                 p, previous = _forward(p, likelihood, self.persistence, previous)
             prob = np.column_stack([1 - p, p])
-        return PredictiveDistribution(mean, prob, self.scales.copy()), previous
+        if means is not None:
+            mean = (prob * means).sum(axis=1)
+        return PredictiveDistribution(mean, prob, self.scales.copy(), means), previous
 
     def record(self):
         gate = self.gate.model_to_string() if self.kind == "tree" else self.gate
-        return {"kind": self.kind, "scales": self.scales.tolist(), "gate": gate, "persistence": self.persistence}
+        data = {"kind": self.kind, "scales": self.scales.tolist(), "gate": gate, "persistence": self.persistence}
+        if self.experts is not None:
+            data["experts"] = self.experts.record()
+            data["flipped"] = self.flipped
+        return data
 
 
 def _rms(error):
@@ -253,7 +295,7 @@ def _select(x, error):
             key = candidate.kind, bool(candidate.persistence)
             if key in scores:
                 continue
-            dist, _ = candidate.forecast(x[b], np.zeros(len(error[b])), error=error[b])
+            dist, _ = candidate.forecast(x[b], np.zeros(len(error[b])), target=error[b])
             scores[key] = dist.logpdf(error[b])
     static = ("normal", False)
     for key, score in scores.items():
@@ -266,7 +308,7 @@ def _select(x, error):
     return static[0], ordered[0] if ordered != static else None
 
 
-def _restore_law(obj, width):
+def _restore_law(obj, width, *, regimes):
     kind = obj["kind"]
     scales = np.asarray(obj["scales"], dtype=float)
     rho = float(obj["persistence"])
@@ -293,18 +335,28 @@ def _restore_law(obj, width):
         gate = tuple(gate)
     elif kind != "normal" or gate is not None or rho:
         raise ValueError("Invalid switching gate")
-    return _Law(kind, scales, gate, rho)
+    experts = None
+    if "experts" in obj:
+        from ._regimes import _ExpertPair  # noqa: PLC0415
+
+        if not regimes or kind not in ("mixture", "tree"):
+            raise ValueError("Invalid regime model format")
+        experts = _ExpertPair.restore(obj["experts"], width)
+    flipped = obj.get("flipped", False)
+    if not isinstance(flipped, bool) or (flipped and (experts is None or kind != "tree")):
+        raise ValueError("Invalid expert gate orientation")
+    return _Law(kind, scales, gate, rho, experts, flipped)
 
 
 def _read(filename, expected):
     record = json.loads(Path(filename).read_text(encoding="utf-8"))
-    if record.get("format") != expected:
+    if record.get("format") not in expected:
         raise ValueError("Unsupported switching model format")
     return record
 
 
 class SwitchingRegressor:
-    """A frozen ExpertRegressor with one or two Gaussian residual scales.
+    """A Gaussian mixture with shared or state-specific regression functions.
 
     Use predict_distribution for independent rows. Create a separate filter
     per ordered sequence when past outcomes are available.
@@ -326,17 +378,29 @@ class SwitchingRegressor:
 
     @property
     def selection(self):
-        """Return the selected independent and sequential scale models."""
-        return {"static": self._static.kind, "ordered": self._ordered.kind, "persistence": self._ordered.persistence}
+        """Return the selected gates, regression types and state persistence."""
+        result = {"static": self._static.kind, "ordered": self._ordered.kind, "persistence": self._ordered.persistence}
+        for mode, law in (("static", self._static), ("ordered", self._ordered)):
+            if law.experts is not None:
+                result[mode + "_experts"] = law.experts.kinds
+                result[mode + "_start"] = law.experts.start
+                result[mode + "_reassigned"] = law.experts.reassigned
+        return result
+
+    def _forecast(self, law, x, *, target=None, previous=None):
+        x = self._model._features(x)
+        if target is not None:
+            target = _targets(target, len(x))
+        mean = self._model.predict(x) if law.experts is None else None
+        return law.forecast(x, mean, target=target, previous=previous)
 
     def predict(self, x):
-        """Return the unchanged conditional mean."""
-        return self._model.predict(x)
+        """Return the probability-weighted mean for independent rows."""
+        return self.predict_distribution(x).mean
 
     def predict_distribution(self, x):
         """Return independent predictive distributions without conditioning on past labels."""
-        x = self._model._features(x)
-        return self._static.forecast(x, self.predict(x))[0]
+        return self._forecast(self._static, x)[0]
 
     def filter(self):
         """Start a new sequence with no previous observations."""
@@ -344,33 +408,38 @@ class SwitchingRegressor:
 
     def _record(self):
         return {
-            "format": _FORMAT,
+            "format": _REGIME_FORMAT if self._static.experts or self._ordered.experts else _FORMAT,
             "model": self._model._record(),
             "static": self._static.record(),
             "ordered": None if self._ordered is self._static else self._ordered.record(),
         }
 
     def save_model(self, filename):
-        """Save the mean model and both selected scale models."""
+        """Save the pooled model and both selected predictive distributions."""
         Path(filename).write_text(json.dumps(self._record(), allow_nan=False), encoding="utf-8")
 
     @classmethod
     def _restore(cls, obj):
-        if obj.get("format") != _FORMAT:
+        if obj.get("format") not in (_FORMAT, _REGIME_FORMAT):
             raise ValueError("Unsupported switching model format")
         result = cls.__new__(cls)
         result._model = ExpertRegressor._restore(obj["model"])
         width = len(result._model.center)
-        result._static = _restore_law(obj["static"], width)
+        regimes = obj["format"] == _REGIME_FORMAT
+        result._static = _restore_law(obj["static"], width, regimes=regimes)
         if result._static.persistence:
             raise ValueError("Static scale model cannot have persistence")
-        result._ordered = result._static if obj["ordered"] is None else _restore_law(obj["ordered"], width)
+        result._ordered = (
+            result._static if obj["ordered"] is None else _restore_law(obj["ordered"], width, regimes=regimes)
+        )
+        if regimes != (result._static.experts is not None or result._ordered.experts is not None):
+            raise ValueError("Inconsistent switching model format")
         return result
 
     @classmethod
     def load_model(cls, filename):
         """Load a trusted switching model."""
-        return cls._restore(_read(filename, _FORMAT))
+        return cls._restore(_read(filename, (_FORMAT, _REGIME_FORMAT)))
 
 
 class SwitchingFilter:
@@ -382,17 +451,14 @@ class SwitchingFilter:
 
     def predict_distribution(self, x):
         """Forecast consecutive rows without observing outcomes or advancing the filter."""
-        x = self._switching._model._features(x)
-        return self._switching._ordered.forecast(x, self._switching.predict(x), previous=self._previous)[0]
+        return self._switching._forecast(self._switching._ordered, x, previous=self._previous)[0]
 
     def predict_then_observe(self, x, y):
         """Predict each row before using its observed outcome to update the state."""
-        x = self._switching._model._features(x)
-        mean = self._switching.predict(x)
-        error = _targets(y, len(x)) - mean
-        if not np.isfinite(error).all():
-            raise ValueError("Expected finite residuals")
-        result, self._previous = self._switching._ordered.forecast(x, mean, error=error, previous=self._previous)
+        target = np.asarray(y, dtype=float)
+        result, self._previous = self._switching._forecast(
+            self._switching._ordered, x, target=target, previous=self._previous
+        )
         return result
 
     def observe(self, x, y):
@@ -401,13 +467,18 @@ class SwitchingFilter:
 
     def save_model(self, filename):
         """Save the switching model and the current filtered state."""
-        obj = {"format": _FILTER_FORMAT, "switching": self._switching._record(), "previous": self._previous}
+        record = self._switching._record()
+        fmt = _REGIME_FILTER if record["format"] == _REGIME_FORMAT else _FILTER_FORMAT
+        obj = {"format": fmt, "switching": record, "previous": self._previous}
         Path(filename).write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
 
     @classmethod
     def load_model(cls, filename):
         """Resume a trusted filter checkpoint."""
-        obj = _read(filename, _FILTER_FORMAT)
+        obj = _read(filename, (_FILTER_FORMAT, _REGIME_FILTER))
+        expected = _REGIME_FORMAT if obj["format"] == _REGIME_FILTER else _FORMAT
+        if obj["switching"].get("format") != expected:
+            raise ValueError("Inconsistent filter format")
         result = cls(SwitchingRegressor._restore(obj["switching"]))
         p = obj["previous"]
         if p is not None and not 0 <= p <= 1:
