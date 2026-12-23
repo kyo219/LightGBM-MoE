@@ -283,3 +283,36 @@ lo, hi = following.interval(0.90)
 Each column of `component_means` is a regression function evaluated on the supplied rows. Columns match `probabilities` and the standard deviations in `scales`, in ascending scale order. State IDs can change across fits and prediction modes. The mixture mean is the probability-weighted mean of the columns. The variance includes the weighted within-state variances and the weighted squared distances of the state means from the mixture mean. The two interval endpoints are computed separately. The distribution can be skewed or bimodal.
 
 The existing `model.fit_switching` method keeps its shared mean. Both entry points return a `SwitchingRegressor` with the same filtering, saving and loading API. Models with separate regression functions use `switching-regimes-v2` and filters use `switching-filter-v2`. The loader still accepts v1 files. See the [recovery study](regimes.ja.md) and [tests](../../tests/python_package_test/test_mixture_regimes.py).
+
+## Growing the number of regressions
+
+Use `fit_adaptive_regimes` when different groups may have different regression functions and residual variances, and you do not know how many groups to expect. Supply the same four arguments as for `fit_regimes`. Keep the three data blocks disjoint and in time order, with separate test rows.
+
+```python
+model = lgb.fit_adaptive_regimes(
+    X_train, y_train,
+    validation=(X_valid, y_valid),
+    calibration=(X_cal, y_cal),
+)
+print(model.selection)
+independent = model.predict_distribution(X_test)
+np.testing.assert_allclose(independent.mean, model.predict(X_test))
+
+stream = model.filter()
+first = stream.predict_then_observe(X_test[:100], y_test[:100])
+stream.save_model("growth-stream.json")
+resumed = lgb.AdaptiveRegimeFilter.load_model("growth-stream.json")
+next_row = resumed.predict_distribution(X_test[100:101])
+print(next_row.component_means, next_row.scales, next_row.probabilities)
+```
+
+**Structure search.** The search begins with one regression. It proposes splitting a state when a feature changes the relationship between inputs and errors, or when similar errors persist over time. It also tries an input-independent mixture if neither path yields multiple regressions. Each proposal refits the regressions, variances and gates using posterior weights. A temporal proposal learns a full transition matrix, using forward and backward probabilities within training. The search tests merging the closest two experts and dropping the least supported expert. It can keep one regression. The internal limit is eight. This is a greedy search with approximate EM updates.
+
+**Selection.** The minimum sizes are 16 training, eight validation and four calibration rows. When calibration has fewer than 240 rows, training plus validation has fewer than 240 rows or fewer than four rows per feature, or the combined response is constant, the model delegates to `fit_regimes`. Otherwise the structure search uses the latest training and validation rows, up to the larger of 6,144 rows and four times the feature count. Older rows remain available to the existing estimators. The first 60% of calibration scores structure changes and trains alternatives. The remaining 40% selects independent and ordered branches separately. It scores squared error and log predictive density, with a lower limit on the density used for selection. The reported distribution retains its original density. Calibration is part of fitting. Always evaluate on fresh rows.
+
+- `selection` gives the gate type, source and number of distinct mean regressions for each mode, and the residual lag coefficient. A single mean can still have multiple noise scales. Sources include `previous` (the existing two-state procedure), `pooled`, `additive`, `single`, `input`, `markov`, `marginal` (a Markov model with constant prior probabilities), `constant` (an independent mixture), and the residual predictors `linear_ar`, `autoregressive` and `additive_ar`.
+- `history` records proposals. For `split`, `merge` and `delete`, `count` is the number before the operation. `accepted` is local to a search path. A later proposal may undo it. The accepted `select` entry for each mode gives the fitted branch. Its RMSE and negative log density are confirmation scores. Small-data fallback has an empty history.
+- `predict` and `predict_distribution` treat rows independently. Each `filter()` creates a new sequence. `predict_then_observe(X, y)` returns each forecast made before using its own target. `observe` only advances through labeled rows. `predict_distribution` on a filter leaves its state unchanged. Start a new filter at each independent sequence. Outcomes update the state or residual, leaving the fitted regressions unchanged. For autoregressive branches, the shift decays over an unlabeled horizon and the intervals use one-step innovation scales throughout. These intervals omit the accumulation of future innovation noise.
+- Save a fitted model with `model.save_model(path)` and restore it with `lgb.AdaptiveRegimeRegressor.load_model(path)`. A filter checkpoint also stores the last posterior or residual. Use the matching classes for `adaptive-regimes-v1` and `adaptive-regime-filter-v1`. Load trusted files only. Existing formats and entry points are unchanged.
+
+See the [paired evaluation](regime-growth.ja.md), [search implementation](../../python-package/lightgbm_moe/_regime_growth.py), [filter tests](../../tests/python_package_test/test_mixture_regime_filter.py) and [end-to-end tests](../../tests/python_package_test/test_mixture_regime_growth.py).
