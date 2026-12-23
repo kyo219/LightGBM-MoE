@@ -45,14 +45,16 @@ def current_weights(initial, state):
     return _marginal(np.asarray(initial, dtype=float), joint)
 
 
-def update_weights(initial, scale, means, y, state=None):
+def update_weights(initial, scale, means, y, state=None, *, loss_floor=0.0):
     """Issue weights before each observation, then update using bounded squared losses."""
     initial = np.asarray(initial, dtype=float)
     validate_state(initial, state)
     means = np.asarray(means, dtype=float)
     y = np.asarray(y, dtype=float)
     if (
-        not np.isfinite(scale)
+        not np.isfinite(loss_floor)
+        or loss_floor < 0
+        or not np.isfinite(scale)
         or scale <= 0
         or y.ndim != 1
         or means.shape != (len(y), len(initial))
@@ -77,7 +79,9 @@ def update_weights(initial, scale, means, y, state=None):
         weights[t] = _marginal(initial, joint)
         # Temper the Gaussian score and cap it at three past RMS errors.
         # The score multiplies relative odds by at most exp(9/4).
-        loss = np.minimum(losses[t] / mse, 9)
+        # A run of quiet observations should not make a tiny difference
+        # decisive. Keep the calibration error as a reference scale.
+        loss = np.minimum(losses[t] / max(mse, loss_floor), 9)
         joint *= np.exp(-0.25 * loss)
         joint /= joint.sum()
         # Draw a new method from the calibration prior on each restart.

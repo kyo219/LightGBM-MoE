@@ -97,7 +97,13 @@ class _Mixture:
             ):
                 raise ValueError("Invalid interval gate")
         for tree in self.forests + (self.gate or ()):
-            if tree is not None and (tree.num_feature() != width or tree.num_model_per_iteration() != 1):
+            if tree is None:
+                continue
+            # A binary native mixture stores two experts and one gate, yet
+            # returns a scalar. Keep multi-output GBDTs out of this path.
+            if tree.num_feature() != width or (
+                tree.num_model_per_iteration() != 1 and not (tree.is_mixture() and tree.num_model_per_iteration() == 3)
+            ):
                 raise ValueError("Invalid regime tree width or output")
 
     def means(self, x):
@@ -282,7 +288,9 @@ class _Dynamic:
 
     @property
     def kind(self):
-        return "ar_markov" if self.count > 1 else "ar_linear"
+        if self.count > 1:
+            return "ar_markov"
+        return "ar_tree" if self.model.forests[0] is not None else "ar_linear"
 
     def _state(self, previous):
         if not isinstance(previous, (tuple, list)) or len(previous) != 3:
@@ -373,11 +381,15 @@ class _Portfolio:
     weights: np.ndarray
     online: bool
     scale: float
+    loss_floor: float = 0.0
 
     def __post_init__(self):
         if (
             not self.branches
             or not isinstance(self.online, bool)
+            or not isinstance(self.loss_floor, (float, int))
+            or not np.isfinite(self.loss_floor)
+            or self.loss_floor < 0
             or not isinstance(self.scale, (float, int))
             or not np.isfinite(self.scale)
             or self.scale <= 0
@@ -428,7 +440,7 @@ class _Portfolio:
         distributions, children = zip(*results, strict=True)
         if self.online and y is not None and len(x):
             predictions = np.column_stack([d.mean for d in distributions])
-            weights, state = update_weights(self.weights, self.scale, predictions, y, state)
+            weights, state = update_weights(self.weights, self.scale, predictions, y, state, loss_floor=self.loss_floor)
             previous = (list(children), state)
         else:
             w = current_weights(self.weights, state) if self.online else self.weights
@@ -446,12 +458,15 @@ class _Portfolio:
             "weights": self.weights.tolist(),
             "online": self.online,
             "scale": self.scale,
+            "loss_floor": self.loss_floor,
         }
 
     @classmethod
     def _restore(cls, obj):
         members = tuple(_restore_branch(b, member=True) for b in obj["branches"])
-        return cls(members, np.asarray(obj["weights"], dtype=float), obj["online"], obj["scale"])
+        return cls(
+            members, np.asarray(obj["weights"], dtype=float), obj["online"], obj["scale"], obj.get("loss_floor", 0.0)
+        )
 
 
 def _restore_branch(obj, *, member=False):

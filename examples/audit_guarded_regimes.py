@@ -56,7 +56,13 @@ def inspect_case(job):
                     for b in portfolio.branches
                 ]
             )
-            issued, _ = update_weights(initial, portfolio.scale, means, y[segment])
+            issued, _ = update_weights(
+                initial,
+                portfolio.scale,
+                means,
+                y[segment],
+                loss_floor=portfolio.loss_floor,
+            )
             predictions.append(means)
             weights.append(issued)
         forecasts = np.vstack(predictions)

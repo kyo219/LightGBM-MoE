@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy.special import logsumexp
 
+from . import _regime_refit
 from ._regime_filter import forward, smooth
 from ._regime_model import AdaptiveRegimeRegressor, _Branch, _Dynamic, _Intervals, _Mixture
 from ._regime_selection import select as _select
@@ -525,7 +526,7 @@ def _combine(static, ordered, c, target, history, *, audit):
     if not audit:
         return full
     without_ar_em = [b for b in ordered if b.source != "arx_markov"]
-    blocked = {"input", "markov", "marginal", "constant", "arx_markov"}
+    blocked = {"smooth", "input", "markov", "marginal", "constant", "arx_markov"}
     without_growth = model(
         [b for b in static if b.source not in blocked], [b for b in ordered if b.source not in blocked], []
     )
@@ -584,7 +585,15 @@ def _fit_guarded(x, y, *, validation, calibration, audit=False):
     if lag is not None:
         ordered.append(replace(lag, source="additive_ar"))
     _extend(static, ordered, options, train, response)
-    return _combine(static, ordered, c[cut:], target[cut:], options.history, audit=audit)
+    for candidate in list(_regime_refit.candidates(train, response, options, static)):
+        static.append(candidate)
+        ordered.append(candidate)
+    _regime_refit.extend_persistent(train, response, options, static, ordered)
+    result = _combine(static, ordered, c[cut:], target[cut:], options.history, audit=audit)
+    features, labels = np.vstack([train, c]), np.r_[response, target]
+    if audit:
+        return tuple(_regime_refit.finish(m, features, labels, len(c), len(c) - cut) for m in result)
+    return _regime_refit.finish(result, features, labels, len(c), len(c) - cut)
 
 
 def fit_adaptive_regimes(x, y, *, validation, calibration):

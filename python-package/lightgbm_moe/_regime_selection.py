@@ -56,6 +56,26 @@ def _stack(errors, density, block, reference):
     return mixture / mixture.sum()
 
 
+def _loss_floor(residual, scale):
+    # In units of the calibration MSE, estimate how concentrated the loss
+    # is in rare shocks. Normal errors have fourth moment 3. Only excess
+    # concentration contributes to the minimum denominator of the update.
+    fourth = np.mean((residual / scale) ** 4)
+    return float(np.sqrt(max(fourth / 3 - 1, 0.0)))
+
+
+def _shrink_static(w, errors, groups, reference):
+    """Discount gains that fluctuate across adjacent time blocks."""
+    difference = (errors @ reference) ** 2 - (errors @ w) ** 2
+    gains = np.array([difference[g].mean() for g in groups])
+    gain = max(float(gains.mean()), 0.0)
+    spread = float(gains.std())
+    if gain == 0:
+        return reference
+    weight = gain**2 / (spread**2 + gain**2)
+    return weight * w + (1 - weight) * reference
+
+
 def select(branches, x, y, history, mode):
     distributions = [m.distribution(x, y)[0] for m in branches]
     errors = np.column_stack([d.mean - y for d in distributions])
@@ -82,8 +102,13 @@ def select(branches, x, y, history, mode):
                 gain = (errors[:, j] ** 2 - errors[:, i] ** 2) / rms**2 + 0.06 * (density[:, i] - density[:, j])
                 means = np.array([gain[g].mean() for g in groups])
                 keep[i] = means.mean() > means.std() / np.sqrt(len(groups))
+    anchor = np.array([b.source == "native" for b in branches])
+    keep &= ~anchor
     w = np.zeros(len(branches))
     w[keep] = _stack(errors[:, keep] / scale, density[:, keep], groups, reference[keep])
+    if anchor.any():
+        baseline = np.array([b.source in {"randomized", "native"} for b in branches], dtype=float)
+        w = _shrink_static(w, errors / scale, groups, baseline / baseline.sum())
     # Keep a single interpretable model if the mixture does not change
     # the predictions appreciably or if one candidate already dominates.
     best = int(w.argmax())
@@ -113,4 +138,7 @@ def select(branches, x, y, history, mode):
     kept = np.flatnonzero(w)
     if len(kept) == 1:
         return branches[best]
-    return _Portfolio(tuple(branches[i] for i in kept), w[kept], mode == "ordered", float(_rms(errors @ w)))
+    residual = errors @ w
+    rms = float(_rms(residual))
+    floor = _loss_floor(residual, rms) if mode == "ordered" else 0.0
+    return _Portfolio(tuple(branches[i] for i in kept), w[kept], mode == "ordered", rms, floor)

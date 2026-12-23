@@ -173,7 +173,7 @@ def run(path, worker, jobs, workers):
 SUITES = {"fresh": fresh, "dev": prior.plan}
 
 
-def frozen(initial, scale, means, y, state=None):
+def frozen(initial, scale, means, y, state=None, *, loss_floor=0.0):
     """Keep method weights fixed, leaving component filters and lag updates intact."""
     return np.broadcast_to(initial, means.shape), state
 
