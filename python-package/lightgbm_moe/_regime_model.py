@@ -290,7 +290,9 @@ class _Dynamic:
     def kind(self):
         if self.count > 1:
             return "ar_markov"
-        return "ar_tree" if self.model.forests[0] is not None else "ar_linear"
+        # Older linear branches may also have residual trees. Preserve
+        # their reported kind when loading an existing checkpoint.
+        return "ar_tree" if self.source == "lag_tree" else "ar_linear"
 
     def _state(self, previous):
         if not isinstance(previous, (tuple, list)) or len(previous) != 3:
