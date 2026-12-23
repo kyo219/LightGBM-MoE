@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/regime-growth.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/regime-guard.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where shared trees miss a change in slope.** Pass training, validation and calibration data to `fit_experts`. It chooses the number of experts, search depth, transition widths and blend weights automatically. The training API has no tuning parameters.
 
@@ -68,11 +68,11 @@ On 108 new measured-data splits the additional expert improved test RMSE on 10, 
 
 ## When the number of states is unknown
 
-Use `model = lgb.fit_adaptive_regimes(X, y, validation=(Xv, yv), calibration=(Xc, yc))`. The search starts with one regression, looks for changes in the way errors depend on inputs or time, and splits an expert to fit distinct functions and variances. It also tries merging or removing experts. It can select an additive model or the previous two-state procedure if those work better on held-out rows.
+Use `model = lgb.fit_adaptive_regimes(X, y, validation=(Xv, yv), calibration=(Xc, yc))`. The search starts with one regression and uses patterns in the errors to propose splits, merges and removals. EM alternates between assigning rows probabilistically and fitting each expert’s regression and noise variance. On ordered data, the effect of the previous observation can also differ by state.
 
-Call `model.predict(X_test)` for independent rows. When each outcome arrives before the next prediction, start a sequence with `stream = model.filter()`. Call `stream.predict_then_observe(X_test, y_test)` to forecast each row before observing its target. Inspect `model.selection` for the source and expert count used in each mode.
+Call `model.predict(X_test)` for independent rows. When each outcome arrives before the next prediction, start a sequence with `stream = model.filter()`. Call `stream.predict_then_observe(X_test, y_test)` to forecast each row before observing its target. If several methods survive selection, their weights adapt to past errors. Inspect `model.selection["ordered_members"]` and `stream.weights` for the methods and their weights for the next forecast.
 
-On 30 synthetic splits with three or four hidden states, sequential forecasts lowered RMSE by 31.77% on average versus the two-state procedure. Across 57 measured splits, weighting four tasks equally, sequential forecasts improved by 4.34% while independent predictions worsened by 4.31%. On measured sequences RMSE was 3.37% higher than with the new splits disabled. [Study and examples (Japanese)](docs/moe/regime-growth.ja.md) · [Training and checkpoints](docs/moe/residual.md#growing-the-number-of-regressions)
+On 68 new splits, averaging RMSE ratios across 15 tasks, sequential forecasts improved by 6.45% over the previous version and independent predictions by 0.45%. Sequential forecasts won 40 splits, tied 12 and lost 16. The gain averaged 43.31% on two synthetic tasks with switching autoregressions and 1.63% on four measured tasks. Giving the previous version explicit lagged features and targets reduced the 15-task gain to 1.97%. [Study and failure cases (Japanese)](docs/moe/regime-guard.ja.md) · [Training and checkpoints](docs/moe/residual.md#growing-the-number-of-regressions)
 
 ## When you want to test two regressions
 
@@ -229,7 +229,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the protocols for [growing and pruning experts](docs/moe/regime-growth.ja.md#再現), [state-specific regressions](docs/moe/regimes.ja.md#再現), [switching residual scales](docs/moe/switching-scale.ja.md#再現), [online discovery](docs/moe/adaptive-stream.ja.md#再現), [feedback](docs/moe/monitor.ja.md#再現), [nonlinear corrections](docs/moe/agreement.ja.md#再現), [tree-first discovery](docs/moe/tree-first.ja.md#再現), [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
+See the protocols for [switching autoregressions](docs/moe/regime-guard.ja.md#再現), [growing and pruning experts](docs/moe/regime-growth.ja.md#再現), [state-specific regressions](docs/moe/regimes.ja.md#再現), [switching residual scales](docs/moe/switching-scale.ja.md#再現), [online discovery](docs/moe/adaptive-stream.ja.md#再現), [feedback](docs/moe/monitor.ja.md#再現), [nonlinear corrections](docs/moe/agreement.ja.md#再現), [tree-first discovery](docs/moe/tree-first.ja.md#再現), [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 

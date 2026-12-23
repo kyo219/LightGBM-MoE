@@ -1,0 +1,421 @@
+suite,task,arm,folds,test,rmse,nll,sources,separate,three_plus
+fresh,hidden_slopes3,additive,5,10000,2.50770363092,,,,
+fresh,hidden_slopes3,native,5,10000,2.51212862797,,,,
+fresh,hidden_slopes3,lag,5,10000,2.51337559056,,,,
+fresh,hidden_slopes3,static,5,10000,2.47398753201,1.65282704407,additive=1 marginal=4,4,4
+fresh,hidden_slopes3,ordered,5,10000,1.1232778783,0.926279442848,arx_markov=1 markov=4,5,5
+fresh,hidden_slopes3,regimes_static,5,10000,2.52049301235,1.9653407619,,,
+fresh,hidden_slopes3,regimes_ordered,5,10000,1.62467620794,1.58136728099,,,
+fresh,hidden_slopes3,previous_static,5,10000,2.49880275891,1.55381327849,marginal=5,5,5
+fresh,hidden_slopes3,previous_ordered,5,10000,1.12552686612,0.927016406278,markov=5,5,5
+fresh,hidden_slopes3,no_ar_em_static,5,10000,2.47398753201,1.65282704407,additive=1 marginal=4,4,4
+fresh,hidden_slopes3,no_ar_em_ordered,5,10000,1.12335329125,0.926048269998,markov=5,5,5
+fresh,hidden_slopes3,no_growth_static,5,10000,2.50901709993,2.14655202903,additive=1 previous=2 single=2,1,0
+fresh,hidden_slopes3,no_growth_ordered,5,10000,1.61068944575,1.57156566858,previous=5,5,0
+fresh,hidden_slopes3,frozen_static,5,10000,2.47398753201,1.65282704407,additive=1 marginal=4,4,4
+fresh,hidden_slopes3,frozen_ordered,5,10000,1.1232778783,0.926279442848,arx_markov=1 markov=4,5,5
+fresh,hidden_slopes4,additive,5,10000,3.1378615171,,,,
+fresh,hidden_slopes4,native,5,10000,3.15997167816,,,,
+fresh,hidden_slopes4,lag,5,10000,3.14446310649,,,,
+fresh,hidden_slopes4,static,5,10000,3.12606929328,1.9991073732,marginal=3 previous=1 randomized=1,3,3
+fresh,hidden_slopes4,ordered,5,10000,1.22107744293,0.993718813308,markov=5,5,5
+fresh,hidden_slopes4,regimes_static,5,10000,3.14408304727,2.29967668951,,,
+fresh,hidden_slopes4,regimes_ordered,5,10000,1.8438714849,1.93550259607,,,
+fresh,hidden_slopes4,previous_static,5,10000,3.13357676637,1.81247816324,marginal=5,5,5
+fresh,hidden_slopes4,previous_ordered,5,10000,1.22259954532,0.99608981051,markov=5,5,5
+fresh,hidden_slopes4,no_ar_em_static,5,10000,3.12606929328,1.9991073732,marginal=3 previous=1 randomized=1,3,3
+fresh,hidden_slopes4,no_ar_em_ordered,5,10000,1.22107744293,0.993718813308,markov=5,5,5
+fresh,hidden_slopes4,no_growth_static,5,10000,3.14411222372,2.36284522473,additive=2 pooled=1 previous=1 single=1,1,0
+fresh,hidden_slopes4,no_growth_ordered,5,10000,1.7915299661,1.92174586612,previous=5,5,0
+fresh,hidden_slopes4,frozen_static,5,10000,3.12606929328,1.9991073732,marginal=3 previous=1 randomized=1,3,3
+fresh,hidden_slopes4,frozen_ordered,5,10000,1.22107744293,0.993718813308,markov=5,5,5
+fresh,hidden_curves3,additive,5,10000,2.18632005201,,,,
+fresh,hidden_curves3,native,5,10000,2.1773394496,,,,
+fresh,hidden_curves3,lag,5,10000,2.20084792887,,,,
+fresh,hidden_curves3,static,5,10000,2.14647388716,1.58097710977,marginal=5,5,5
+fresh,hidden_curves3,ordered,5,10000,1.04541505592,0.999368851999,markov=5,5,5
+fresh,hidden_curves3,regimes_static,5,10000,2.1837099531,1.89564418394,,,
+fresh,hidden_curves3,regimes_ordered,5,10000,1.68224911493,1.73431803869,,,
+fresh,hidden_curves3,previous_static,5,10000,2.14647388716,1.58097710977,marginal=5,5,5
+fresh,hidden_curves3,previous_ordered,5,10000,1.04541505592,0.999368851999,markov=5,5,5
+fresh,hidden_curves3,no_ar_em_static,5,10000,2.14647388716,1.58097710977,marginal=5,5,5
+fresh,hidden_curves3,no_ar_em_ordered,5,10000,1.04541505592,0.999368851999,markov=5,5,5
+fresh,hidden_curves3,no_growth_static,5,10000,2.18126437729,1.92276561138,previous=5,5,0
+fresh,hidden_curves3,no_growth_ordered,5,10000,1.68049239557,1.7333973206,previous=5,5,0
+fresh,hidden_curves3,frozen_static,5,10000,2.14647388716,1.58097710977,marginal=5,5,5
+fresh,hidden_curves3,frozen_ordered,5,10000,1.04541505592,0.999368851999,markov=5,5,5
+fresh,visible_slopes3,additive,5,10000,0.718663428033,,,,
+fresh,visible_slopes3,native,5,10000,0.719144290851,,,,
+fresh,visible_slopes3,lag,5,10000,0.715496268343,,,,
+fresh,visible_slopes3,static,5,10000,0.673878703088,0.846107272179,input=5,5,5
+fresh,visible_slopes3,ordered,5,10000,0.673384287985,0.844249447321,input=5,5,5
+fresh,visible_slopes3,regimes_static,5,10000,0.715531407912,0.957737634527,,,
+fresh,visible_slopes3,regimes_ordered,5,10000,0.715531407912,0.957737634527,,,
+fresh,visible_slopes3,previous_static,5,10000,0.672854560256,0.843602750378,input=5,5,5
+fresh,visible_slopes3,previous_ordered,5,10000,0.672854560256,0.843602750378,input=5,5,5
+fresh,visible_slopes3,no_ar_em_static,5,10000,0.673878703088,0.846107272179,input=5,5,5
+fresh,visible_slopes3,no_ar_em_ordered,5,10000,0.673384287985,0.844249447321,input=5,5,5
+fresh,visible_slopes3,no_growth_static,5,10000,0.706658546492,0.945373753087,additive=2 previous=3,0,0
+fresh,visible_slopes3,no_growth_ordered,5,10000,0.706677148268,0.944812551665,additive=2 previous=3,0,0
+fresh,visible_slopes3,frozen_static,5,10000,0.673878703088,0.846107272179,input=5,5,5
+fresh,visible_slopes3,frozen_ordered,5,10000,0.673878703088,0.846107272179,input=5,5,5
+fresh,visible_slopes4,additive,5,10000,0.704509251009,,,,
+fresh,visible_slopes4,native,5,10000,0.735103019033,,,,
+fresh,visible_slopes4,lag,5,10000,0.704661090466,,,,
+fresh,visible_slopes4,static,5,10000,0.652254133524,0.853484765736,input=5,5,5
+fresh,visible_slopes4,ordered,5,10000,0.652247684964,0.852702335582,input=5,5,5
+fresh,visible_slopes4,regimes_static,5,10000,0.704709828617,0.985448994875,,,
+fresh,visible_slopes4,regimes_ordered,5,10000,0.704709828617,0.985448994875,,,
+fresh,visible_slopes4,previous_static,5,10000,0.652132591379,0.853338833049,input=5,5,5
+fresh,visible_slopes4,previous_ordered,5,10000,0.652132591379,0.853338833049,input=5,5,5
+fresh,visible_slopes4,no_ar_em_static,5,10000,0.652254133524,0.853484765736,input=5,5,5
+fresh,visible_slopes4,no_ar_em_ordered,5,10000,0.652247684964,0.852702335582,input=5,5,5
+fresh,visible_slopes4,no_growth_static,5,10000,0.698879519244,0.972836262197,additive=4 previous=1,0,0
+fresh,visible_slopes4,no_growth_ordered,5,10000,0.698879519244,0.972836262197,additive=4 previous=1,0,0
+fresh,visible_slopes4,frozen_static,5,10000,0.652254133524,0.853484765736,input=5,5,5
+fresh,visible_slopes4,frozen_ordered,5,10000,0.652254133524,0.853484765736,input=5,5,5
+fresh,visible_curves4,additive,5,10000,0.809661570612,,,,
+fresh,visible_curves4,native,5,10000,0.795172342717,,,,
+fresh,visible_curves4,lag,5,10000,0.812087559857,,,,
+fresh,visible_curves4,static,5,10000,0.723171596713,0.963626388646,direct=1 input=4,4,4
+fresh,visible_curves4,ordered,5,10000,0.718995542208,0.946631622098,direct=1 input=4,4,4
+fresh,visible_curves4,regimes_static,5,10000,0.812118437307,1.0862249396,,,
+fresh,visible_curves4,regimes_ordered,5,10000,0.812118437307,1.0862249396,,,
+fresh,visible_curves4,previous_static,5,10000,0.744444855476,1.02651824045,input=4 previous=1,4,4
+fresh,visible_curves4,previous_ordered,5,10000,0.744444855476,1.02651824045,input=4 previous=1,4,4
+fresh,visible_curves4,no_ar_em_static,5,10000,0.723171596713,0.963626388646,direct=1 input=4,4,4
+fresh,visible_curves4,no_ar_em_ordered,5,10000,0.718995542208,0.946631622098,direct=1 input=4,4,4
+fresh,visible_curves4,no_growth_static,5,10000,0.787489072976,1.11987397129,additive=1 direct=3 previous=1,0,0
+fresh,visible_curves4,no_growth_ordered,5,10000,0.787272273385,1.11863748108,additive=1 direct=3 previous=1,0,0
+fresh,visible_curves4,frozen_static,5,10000,0.723171596713,0.963626388646,direct=1 input=4,4,4
+fresh,visible_curves4,frozen_ordered,5,10000,0.723429645847,0.964464045709,direct=1 input=4,4,4
+fresh,one,additive,5,10000,0.610918637954,,,,
+fresh,one,native,5,10000,0.631797391939,,,,
+fresh,one,lag,5,10000,0.611152648966,,,,
+fresh,one,static,5,10000,0.610905182631,0.926322707245,additive=1 single=4,0,0
+fresh,one,ordered,5,10000,0.610804522762,0.926215253011,additive=1 single=4,0,0
+fresh,one,regimes_static,5,10000,0.611134387611,0.927020682124,,,
+fresh,one,regimes_ordered,5,10000,0.611134387611,0.927020682124,,,
+fresh,one,previous_static,5,10000,0.610717668863,0.926075938791,previous=1 single=4,0,0
+fresh,one,previous_ordered,5,10000,0.610717668863,0.926075938791,previous=1 single=4,0,0
+fresh,one,no_ar_em_static,5,10000,0.610905182631,0.926322707245,additive=1 single=4,0,0
+fresh,one,no_ar_em_ordered,5,10000,0.610804522762,0.926215253011,additive=1 single=4,0,0
+fresh,one,no_growth_static,5,10000,0.610905182631,0.926322707245,additive=1 single=4,0,0
+fresh,one,no_growth_ordered,5,10000,0.610804522762,0.926215253011,additive=1 single=4,0,0
+fresh,one,frozen_static,5,10000,0.610905182631,0.926322707245,additive=1 single=4,0,0
+fresh,one,frozen_ordered,5,10000,0.610908255066,0.926329232092,additive=1 single=4,0,0
+fresh,two,additive,5,10000,3.11934887466,,,,
+fresh,two,native,5,10000,3.1625597478,,,,
+fresh,two,lag,5,10000,3.12067892981,,,,
+fresh,two,static,5,10000,3.09853905348,1.39556750121,marginal=2 previous=3,5,0
+fresh,two,ordered,5,10000,1.42306525132,0.949066892423,arx_markov=1 markov=1 previous=3,5,0
+fresh,two,regimes_static,5,10000,3.10016297046,1.3960366656,,,
+fresh,two,regimes_ordered,5,10000,1.42229235477,0.948949392198,,,
+fresh,two,previous_static,5,10000,3.10016297046,1.3960366656,previous=5,5,0
+fresh,two,previous_ordered,5,10000,1.42229235477,0.948949392198,previous=5,5,0
+fresh,two,no_ar_em_static,5,10000,3.09853905348,1.39556750121,marginal=2 previous=3,5,0
+fresh,two,no_ar_em_ordered,5,10000,1.42213417304,0.948751923034,markov=2 previous=3,5,0
+fresh,two,no_growth_static,5,10000,3.10016297046,1.3960366656,previous=5,5,0
+fresh,two,no_growth_ordered,5,10000,1.42229235477,0.948949392198,previous=5,5,0
+fresh,two,frozen_static,5,10000,3.09853905348,1.39556750121,marginal=2 previous=3,5,0
+fresh,two,frozen_ordered,5,10000,1.42306525132,0.949066892423,arx_markov=1 markov=1 previous=3,5,0
+fresh,iid3,additive,5,10000,2.55272823531,,,,
+fresh,iid3,native,5,10000,2.58648478946,,,,
+fresh,iid3,lag,5,10000,2.56460120033,,,,
+fresh,iid3,static,5,10000,2.54518253213,1.64218622084,constant=4 previous=1,5,4
+fresh,iid3,ordered,5,10000,2.54493644214,1.59554702419,arx_markov=1 constant=4,5,5
+fresh,iid3,regimes_static,5,10000,2.5557797012,1.9152272183,,,
+fresh,iid3,regimes_ordered,5,10000,2.5557797012,1.9152272183,,,
+fresh,iid3,previous_static,5,10000,2.54535162727,1.64244992467,constant=4 previous=1,5,4
+fresh,iid3,previous_ordered,5,10000,2.54535162727,1.64244992467,constant=4 previous=1,5,4
+fresh,iid3,no_ar_em_static,5,10000,2.54518253213,1.64218622084,constant=4 previous=1,5,4
+fresh,iid3,no_ar_em_ordered,5,10000,2.54518253213,1.64218622084,constant=4 previous=1,5,4
+fresh,iid3,no_growth_static,5,10000,2.55103268073,1.92956242346,additive=1 previous=4,4,0
+fresh,iid3,no_growth_ordered,5,10000,2.55105694676,1.92859795197,additive=1 previous=4,4,0
+fresh,iid3,frozen_static,5,10000,2.54518253213,1.64218622084,constant=4 previous=1,5,4
+fresh,iid3,frozen_ordered,5,10000,2.54493644214,1.59554702419,arx_markov=1 constant=4,5,5
+fresh,hidden_arx3,additive,5,10000,3.3328100754,,,,
+fresh,hidden_arx3,native,5,10000,3.33915400284,,,,
+fresh,hidden_arx3,lag,5,10000,2.88848032702,,,,
+fresh,hidden_arx3,static,5,10000,3.35512862793,2.49616922262,marginal=3 previous=1 single=1,4,3
+fresh,hidden_arx3,ordered,5,10000,1.32274202413,0.931807191204,arx_markov=5,5,5
+fresh,hidden_arx3,regimes_static,5,10000,3.33887493701,2.53835456381,,,
+fresh,hidden_arx3,regimes_ordered,5,10000,2.79815557981,2.36850328039,,,
+fresh,hidden_arx3,previous_static,5,10000,3.35247975343,2.46185278458,marginal=4 previous=1,5,4
+fresh,hidden_arx3,previous_ordered,5,10000,2.11013960029,1.97838082231,markov=5,5,5
+fresh,hidden_arx3,no_ar_em_static,5,10000,3.35512862793,2.49616922262,marginal=3 previous=1 single=1,4,3
+fresh,hidden_arx3,no_ar_em_ordered,5,10000,2.09431833083,1.97541121182,markov=5,5,5
+fresh,hidden_arx3,no_growth_static,5,10000,3.33247710476,2.55862507633,previous=3 single=2,1,0
+fresh,hidden_arx3,no_growth_ordered,5,10000,2.79410704048,2.38294674828,additive=1 arx=2 linear_ar=1 previous=1,1,0
+fresh,hidden_arx3,frozen_static,5,10000,3.35512862793,2.49616922262,marginal=3 previous=1 single=1,4,3
+fresh,hidden_arx3,frozen_ordered,5,10000,1.32274202413,0.931807191204,arx_markov=5,5,5
+fresh,hidden_arx4,additive,5,10000,4.00593042139,,,,
+fresh,hidden_arx4,native,5,10000,4.02657706766,,,,
+fresh,hidden_arx4,lag,5,10000,4.00367215203,,,,
+fresh,hidden_arx4,static,5,10000,4.01046568848,2.75606767382,marginal=1 pooled=1 previous=1 single=2,1,1
+fresh,hidden_arx4,ordered,5,10000,1.45258918917,1.00509307639,arx_markov=5,5,5
+fresh,hidden_arx4,regimes_static,5,10000,4.01125210319,2.72763585782,,,
+fresh,hidden_arx4,regimes_ordered,5,10000,3.70263150543,2.62138528256,,,
+fresh,hidden_arx4,previous_static,5,10000,4.00120196952,2.66650008581,marginal=5,5,5
+fresh,hidden_arx4,previous_ordered,5,10000,2.86582710967,2.23431948143,markov=5,5,5
+fresh,hidden_arx4,no_ar_em_static,5,10000,4.01046568848,2.75606767382,marginal=1 pooled=1 previous=1 single=2,1,1
+fresh,hidden_arx4,no_ar_em_ordered,5,10000,2.85584492603,2.22987717964,markov=5,5,5
+fresh,hidden_arx4,no_growth_static,5,10000,4.01293877322,2.77176476551,pooled=2 previous=1 single=2,0,0
+fresh,hidden_arx4,no_growth_ordered,5,10000,3.40521556386,2.59812229324,autoregressive=1 previous=4,4,0
+fresh,hidden_arx4,frozen_static,5,10000,4.01046568848,2.75606767382,marginal=1 pooled=1 previous=1 single=2,1,1
+fresh,hidden_arx4,frozen_ordered,5,10000,1.45258918917,1.00509307639,arx_markov=5,5,5
+fresh,PM10,additive,4,8366,31.16139085,,,,
+fresh,PM10,native,4,8366,31.965372626,,,,
+fresh,PM10,lag,4,8366,24.491938611,,,,
+fresh,PM10,static,4,8366,28.9094532955,3.69295117965,input=2 marginal=1 previous=1,4,3
+fresh,PM10,ordered,4,8366,18.3029970521,3.47286859609,arx_markov=2 linear_ar=2,2,2
+fresh,PM10,regimes_static,4,8366,32.0359384212,4.38566499304,,,
+fresh,PM10,regimes_ordered,4,8366,27.656884783,4.26197506773,,,
+fresh,PM10,previous_static,4,8366,29.3264480048,4.08964460471,input=1 marginal=1 previous=2,4,2
+fresh,PM10,previous_ordered,4,8366,18.782591761,4.45976053433,linear_ar=4,0,0
+fresh,PM10,no_ar_em_static,4,8366,28.9094532955,3.69295117965,input=2 marginal=1 previous=1,4,3
+fresh,PM10,no_ar_em_ordered,4,8366,18.3156589937,3.91234612102,linear_ar=4,0,0
+fresh,PM10,no_growth_static,4,8366,30.3994199764,4.41919710337,additive=3 previous=1,1,0
+fresh,PM10,no_growth_ordered,4,8366,18.43560534,4.22440504177,linear_ar=4,0,0
+fresh,PM10,frozen_static,4,8366,28.9094532955,3.69295117965,input=2 marginal=1 previous=1,4,3
+fresh,PM10,frozen_ordered,4,8366,18.555952593,3.42733894659,arx_markov=2 linear_ar=2,2,2
+fresh,night_pressure,additive,3,8955,0.0253983310233,,,,
+fresh,night_pressure,native,3,8955,0.0256777762162,,,,
+fresh,night_pressure,lag,3,8955,0.0276143389998,,,,
+fresh,night_pressure,static,3,8955,0.0245169756404,-3.94045915648,additive=1 input=1 randomized=1,1,0
+fresh,night_pressure,ordered,3,8955,0.0247556428803,-4.00234494854,additive_ar=1 input=1 randomized=1,1,0
+fresh,night_pressure,regimes_static,3,8955,0.0259710001076,-3.84141957799,,,
+fresh,night_pressure,regimes_ordered,3,8955,0.0259710001076,-3.84141957799,,,
+fresh,night_pressure,previous_static,3,8955,0.0248316007791,-4.11781600715,input=2 previous=1,3,1
+fresh,night_pressure,previous_ordered,3,8955,0.0248316007791,-4.11781600715,input=2 previous=1,3,1
+fresh,night_pressure,no_ar_em_static,3,8955,0.0245169756404,-3.94045915648,additive=1 input=1 randomized=1,1,0
+fresh,night_pressure,no_ar_em_ordered,3,8955,0.024758027842,-4.00159434036,additive_ar=1 input=1 randomized=1,1,0
+fresh,night_pressure,no_growth_static,3,8955,0.024526428933,-3.73477772634,additive=2 randomized=1,0,0
+fresh,night_pressure,no_growth_ordered,3,8955,0.0246646063442,-3.90579532911,additive_ar=2 randomized=1,0,0
+fresh,night_pressure,frozen_static,3,8955,0.0245169756404,-3.94045915648,additive=1 input=1 randomized=1,1,0
+fresh,night_pressure,frozen_ordered,3,8955,0.0249181485757,-3.93132083634,additive_ar=1 input=1 randomized=1,1,0
+fresh,night_current,additive,3,8955,0.0229735683504,,,,
+fresh,night_current,native,3,8955,0.0240495501217,,,,
+fresh,night_current,lag,3,8955,0.0241205551871,,,,
+fresh,night_current,static,3,8955,0.0219925642358,-3.92308633335,additive=1 direct=1 input=1,1,1
+fresh,night_current,ordered,3,8955,0.0220011284566,-3.96300066747,additive=1 additive_ar=1 direct=1,0,0
+fresh,night_current,regimes_static,3,8955,0.0237299029481,-4.15219705828,,,
+fresh,night_current,regimes_ordered,3,8955,0.0237299029481,-4.15219705828,,,
+fresh,night_current,previous_static,3,8955,0.0220918071004,-4.02284958254,additive=1 input=1 previous=1,2,1
+fresh,night_current,previous_ordered,3,8955,0.0220918071004,-4.02284958254,additive=1 input=1 previous=1,2,1
+fresh,night_current,no_ar_em_static,3,8955,0.0219925642358,-3.92308633335,additive=1 direct=1 input=1,1,1
+fresh,night_current,no_ar_em_ordered,3,8955,0.0220032216855,-3.96068315209,additive=1 additive_ar=1 direct=1,0,0
+fresh,night_current,no_growth_static,3,8955,0.0223972580236,-3.76462451265,additive=2 direct=1,0,0
+fresh,night_current,no_growth_ordered,3,8955,0.0224368837601,-3.8357804898,additive=1 additive_ar=1 direct=1,0,0
+fresh,night_current,frozen_static,3,8955,0.0219925642358,-3.92308633335,additive=1 direct=1 input=1,1,1
+fresh,night_current,frozen_ordered,3,8955,0.0224482306208,-3.93120303243,additive=1 additive_ar=1 direct=1,0,0
+fresh,humidity,additive,3,10273,0.147448341818,,,,
+fresh,humidity,native,3,10273,0.152267269847,,,,
+fresh,humidity,lag,3,10273,0.145447424235,,,,
+fresh,humidity,static,3,10273,0.147231760544,-1.0799576599,additive=1 marginal=2,2,1
+fresh,humidity,ordered,3,10273,0.142616232819,-1.61617690179,additive=1 arx_markov=2,2,2
+fresh,humidity,regimes_static,3,10273,0.145511081039,-0.138447904753,,,
+fresh,humidity,regimes_ordered,3,10273,0.145511081039,-0.543719620651,,,
+fresh,humidity,previous_static,3,10273,0.147105431561,2.23198654456,additive=1 previous=2,0,0
+fresh,humidity,previous_ordered,3,10273,0.14743534735,2.2579331871,additive=1 autoregressive=1 markov=1,1,1
+fresh,humidity,no_ar_em_static,3,10273,0.147231760544,-1.0799576599,additive=1 marginal=2,2,1
+fresh,humidity,no_ar_em_ordered,3,10273,0.147289015561,-0.525407929867,additive=1 markov=2,2,1
+fresh,humidity,no_growth_static,3,10273,0.147450248924,0.949143891905,additive=3,0,0
+fresh,humidity,no_growth_ordered,3,10273,0.14734075297,1.02549898543,additive=2 autoregressive=1,0,0
+fresh,humidity,frozen_static,3,10273,0.147231760544,-1.0799576599,additive=1 marginal=2,2,1
+fresh,humidity,frozen_ordered,3,10273,0.146514233714,-1.49564992758,additive=1 arx_markov=2,2,2
+dev,hidden_slopes3,additive,10,20000,2.58077355277,,,,
+dev,hidden_slopes3,native,10,20000,2.60972263768,,,,
+dev,hidden_slopes3,lag,10,20000,2.59935013794,,,,
+dev,hidden_slopes3,static,10,20000,2.57200884512,1.6880695234,marginal=8 previous=2,10,8
+dev,hidden_slopes3,ordered,10,20000,1.14085419427,0.982751002739,arx_markov=1 markov=9,10,10
+dev,hidden_slopes3,regimes_static,10,20000,2.5883941978,1.98330386056,,,
+dev,hidden_slopes3,regimes_ordered,10,20000,1.63921860947,1.66593119023,,,
+dev,hidden_slopes3,previous_static,10,20000,2.57857622329,1.60741859093,marginal=10,10,10
+dev,hidden_slopes3,previous_ordered,10,20000,1.14104955986,0.983228415386,markov=10,10,10
+dev,hidden_slopes3,no_ar_em_static,10,20000,2.57200884512,1.6880695234,marginal=8 previous=2,10,8
+dev,hidden_slopes3,no_ar_em_ordered,10,20000,1.14095162908,0.982516325506,markov=10,10,10
+dev,hidden_slopes3,no_growth_static,10,20000,2.57953481955,2.01064345484,additive=3 previous=7,6,0
+dev,hidden_slopes3,no_growth_ordered,10,20000,1.62445013835,1.65854694629,previous=10,10,0
+dev,hidden_slopes3,frozen_static,10,20000,2.57200884512,1.6880695234,marginal=8 previous=2,10,8
+dev,hidden_slopes3,frozen_ordered,10,20000,1.14464533799,0.985654379086,arx_markov=1 markov=9,10,10
+dev,hidden_slopes4,additive,10,20000,3.06889348394,,,,
+dev,hidden_slopes4,native,10,20000,3.09376159924,,,,
+dev,hidden_slopes4,lag,10,20000,3.07299488764,,,,
+dev,hidden_slopes4,static,10,20000,3.06383092312,2.02135242906,additive=1 marginal=6 pooled=1 previous=1 single=1,7,6
+dev,hidden_slopes4,ordered,10,20000,1.2635194108,1.03744002671,arx_markov=1 markov=9,10,10
+dev,hidden_slopes4,regimes_static,10,20000,3.07709417187,2.27917710287,,,
+dev,hidden_slopes4,regimes_ordered,10,20000,1.82408114065,1.93170787377,,,
+dev,hidden_slopes4,previous_static,10,20000,3.06529050599,1.82879933881,marginal=10,10,10
+dev,hidden_slopes4,previous_ordered,10,20000,1.26383223121,1.03766694605,markov=10,10,10
+dev,hidden_slopes4,no_ar_em_static,10,20000,3.06383092312,2.02135242906,additive=1 marginal=6 pooled=1 previous=1 single=1,7,6
+dev,hidden_slopes4,no_ar_em_ordered,10,20000,1.2634563532,1.03715360336,markov=10,10,10
+dev,hidden_slopes4,no_growth_static,10,20000,3.073626819,2.29982459168,additive=1 pooled=4 previous=4 single=1,3,0
+dev,hidden_slopes4,no_growth_ordered,10,20000,1.79619891449,1.92779766791,previous=10,10,0
+dev,hidden_slopes4,frozen_static,10,20000,3.06383092312,2.02135242906,additive=1 marginal=6 pooled=1 previous=1 single=1,7,6
+dev,hidden_slopes4,frozen_ordered,10,20000,1.26549463399,1.04199473264,arx_markov=1 markov=9,10,10
+dev,hidden_curves3,additive,10,20000,2.2177246005,,,,
+dev,hidden_curves3,native,10,20000,2.20879428819,,,,
+dev,hidden_curves3,lag,10,20000,2.22492812193,,,,
+dev,hidden_curves3,static,10,20000,2.18438051143,1.6399688,marginal=10,10,10
+dev,hidden_curves3,ordered,10,20000,1.11208559607,1.06841592667,markov=10,10,10
+dev,hidden_curves3,regimes_static,10,20000,2.20784367001,1.93434892644,,,
+dev,hidden_curves3,regimes_ordered,10,20000,1.69033386919,1.74636122002,,,
+dev,hidden_curves3,previous_static,10,20000,2.18438051143,1.6399688,marginal=10,10,10
+dev,hidden_curves3,previous_ordered,10,20000,1.11208559607,1.06841592667,markov=10,10,10
+dev,hidden_curves3,no_ar_em_static,10,20000,2.18438051143,1.6399688,marginal=10,10,10
+dev,hidden_curves3,no_ar_em_ordered,10,20000,1.11208559607,1.06841592667,markov=10,10,10
+dev,hidden_curves3,no_growth_static,10,20000,2.20744185006,1.97550745306,previous=9 single=1,9,0
+dev,hidden_curves3,no_growth_ordered,10,20000,1.7462578652,1.79351558911,previous=9 single=1,9,0
+dev,hidden_curves3,frozen_static,10,20000,2.18438051143,1.6399688,marginal=10,10,10
+dev,hidden_curves3,frozen_ordered,10,20000,1.11208559607,1.06841592667,markov=10,10,10
+dev,visible_slopes3,additive,10,20000,0.703947575517,,,,
+dev,visible_slopes3,native,10,20000,0.721194709951,,,,
+dev,visible_slopes3,lag,10,20000,0.704719358904,,,,
+dev,visible_slopes3,static,10,20000,0.653778635374,0.823407901193,input=10,10,10
+dev,visible_slopes3,ordered,10,20000,0.653247534759,0.821604333291,input=10,10,10
+dev,visible_slopes3,regimes_static,10,20000,0.704584931142,0.954922561999,,,
+dev,visible_slopes3,regimes_ordered,10,20000,0.704584931142,0.954922561999,,,
+dev,visible_slopes3,previous_static,10,20000,0.660533702732,0.835894125374,input=9 previous=1,9,9
+dev,visible_slopes3,previous_ordered,10,20000,0.660533702732,0.835894125374,input=9 previous=1,9,9
+dev,visible_slopes3,no_ar_em_static,10,20000,0.653778635374,0.823407901193,input=10,10,10
+dev,visible_slopes3,no_ar_em_ordered,10,20000,0.653247534759,0.821604333291,input=10,10,10
+dev,visible_slopes3,no_growth_static,10,20000,0.693310724953,0.944250846596,additive=4 previous=6,0,0
+dev,visible_slopes3,no_growth_ordered,10,20000,0.692227943047,0.942868374992,additive=4 previous=6,0,0
+dev,visible_slopes3,frozen_static,10,20000,0.653778635374,0.823407901193,input=10,10,10
+dev,visible_slopes3,frozen_ordered,10,20000,0.653778635374,0.823407901193,input=10,10,10
+dev,visible_slopes4,additive,10,20000,0.691426503673,,,,
+dev,visible_slopes4,native,10,20000,0.711961901434,,,,
+dev,visible_slopes4,lag,10,20000,0.699665079037,,,,
+dev,visible_slopes4,static,10,20000,0.644405802153,0.839641320575,input=10,10,10
+dev,visible_slopes4,ordered,10,20000,0.64426011176,0.839246649731,input=10,10,10
+dev,visible_slopes4,regimes_static,10,20000,0.699559058757,0.985817697433,,,
+dev,visible_slopes4,regimes_ordered,10,20000,0.699559058757,0.985817697433,,,
+dev,visible_slopes4,previous_static,10,20000,0.644456226233,0.839886705582,input=10,10,10
+dev,visible_slopes4,previous_ordered,10,20000,0.644456226233,0.839886705582,input=10,10,10
+dev,visible_slopes4,no_ar_em_static,10,20000,0.644405802153,0.839641320575,input=10,10,10
+dev,visible_slopes4,no_ar_em_ordered,10,20000,0.64426011176,0.839246649731,input=10,10,10
+dev,visible_slopes4,no_growth_static,10,20000,0.693732466193,0.994835706068,additive=9 previous=1,0,0
+dev,visible_slopes4,no_growth_ordered,10,20000,0.693686027835,0.994632464679,additive=9 previous=1,0,0
+dev,visible_slopes4,frozen_static,10,20000,0.644405802153,0.839641320575,input=10,10,10
+dev,visible_slopes4,frozen_ordered,10,20000,0.644405802153,0.839641320575,input=10,10,10
+dev,visible_curves4,additive,10,20000,0.803418927404,,,,
+dev,visible_curves4,native,10,20000,0.821198480467,,,,
+dev,visible_curves4,lag,10,20000,0.81172217627,,,,
+dev,visible_curves4,static,10,20000,0.725396373641,0.952523112887,input=10,10,10
+dev,visible_curves4,ordered,10,20000,0.725659783914,0.951705629598,input=10,10,10
+dev,visible_curves4,regimes_static,10,20000,0.811479809299,1.0934620319,,,
+dev,visible_curves4,regimes_ordered,10,20000,0.811479809299,1.0934620319,,,
+dev,visible_curves4,previous_static,10,20000,0.741467443352,0.996990464743,input=8 previous=2,8,8
+dev,visible_curves4,previous_ordered,10,20000,0.741467443352,0.996990464743,input=8 previous=2,8,8
+dev,visible_curves4,no_ar_em_static,10,20000,0.725396373641,0.952523112887,input=10,10,10
+dev,visible_curves4,no_ar_em_ordered,10,20000,0.725659783914,0.951705629598,input=10,10,10
+dev,visible_curves4,no_growth_static,10,20000,0.788318080418,1.09605186263,additive=2 direct=8,0,0
+dev,visible_curves4,no_growth_ordered,10,20000,0.789131709763,1.09664413318,additive=2 direct=8,0,0
+dev,visible_curves4,frozen_static,10,20000,0.725396373641,0.952523112887,input=10,10,10
+dev,visible_curves4,frozen_ordered,10,20000,0.72542756934,0.95234585843,input=10,10,10
+dev,one,additive,10,20000,0.605546971423,,,,
+dev,one,native,10,20000,0.626634635756,,,,
+dev,one,lag,10,20000,0.605709799414,,,,
+dev,one,static,10,20000,0.604852981411,0.916174262439,additive=2 previous=4 single=4,0,0
+dev,one,ordered,10,20000,0.604778407719,0.916082119612,additive=2 previous=4 single=4,0,0
+dev,one,regimes_static,10,20000,0.605627628036,0.917576816191,,,
+dev,one,regimes_ordered,10,20000,0.605627628036,0.917576816191,,,
+dev,one,previous_static,10,20000,0.604956401585,0.916777470716,additive=1 previous=7 single=2,0,0
+dev,one,previous_ordered,10,20000,0.604956401585,0.916777470716,additive=1 previous=7 single=2,0,0
+dev,one,no_ar_em_static,10,20000,0.604852981411,0.916174262439,additive=2 previous=4 single=4,0,0
+dev,one,no_ar_em_ordered,10,20000,0.604778407719,0.916082119612,additive=2 previous=4 single=4,0,0
+dev,one,no_growth_static,10,20000,0.604852981411,0.916174262439,additive=2 previous=4 single=4,0,0
+dev,one,no_growth_ordered,10,20000,0.604778407719,0.916082119612,additive=2 previous=4 single=4,0,0
+dev,one,frozen_static,10,20000,0.604852981411,0.916174262439,additive=2 previous=4 single=4,0,0
+dev,one,frozen_ordered,10,20000,0.604852981411,0.916174262439,additive=2 previous=4 single=4,0,0
+dev,two,additive,10,20000,3.10003052598,,,,
+dev,two,native,10,20000,3.1275636622,,,,
+dev,two,lag,10,20000,3.1004598268,,,,
+dev,two,static,10,20000,3.09030619958,1.39551159372,marginal=5 previous=5,10,0
+dev,two,ordered,10,20000,1.44681195581,0.919489195259,arx_markov=3 markov=3 previous=4,10,0
+dev,two,regimes_static,10,20000,3.08945181656,1.35583117504,,,
+dev,two,regimes_ordered,10,20000,1.44688111908,0.919197665864,,,
+dev,two,previous_static,10,20000,3.08945181656,1.35583117504,previous=10,10,0
+dev,two,previous_ordered,10,20000,1.44688111908,0.919197665864,previous=10,10,0
+dev,two,no_ar_em_static,10,20000,3.09030619958,1.39551159372,marginal=5 previous=5,10,0
+dev,two,no_ar_em_ordered,10,20000,1.44665694883,0.919067030046,markov=5 previous=5,10,0
+dev,two,no_growth_static,10,20000,3.09014306586,1.39609505571,previous=10,10,0
+dev,two,no_growth_ordered,10,20000,1.44688111908,0.919197665864,previous=10,10,0
+dev,two,frozen_static,10,20000,3.09030619958,1.39551159372,marginal=5 previous=5,10,0
+dev,two,frozen_ordered,10,20000,1.44718134161,0.91972650163,arx_markov=3 markov=3 previous=4,10,0
+dev,iid3,additive,10,20000,2.53693634672,,,,
+dev,iid3,native,10,20000,2.56959707387,,,,
+dev,iid3,lag,10,20000,2.54122673608,,,,
+dev,iid3,static,10,20000,2.5304209357,1.61930429091,constant=10,10,10
+dev,iid3,ordered,10,20000,2.53049595982,1.61993199065,constant=10,10,10
+dev,iid3,regimes_static,10,20000,2.54196077933,1.88464432572,,,
+dev,iid3,regimes_ordered,10,20000,2.54196077933,1.88464432572,,,
+dev,iid3,previous_static,10,20000,2.53072796206,1.6028135267,constant=10,10,10
+dev,iid3,previous_ordered,10,20000,2.53072796206,1.6028135267,constant=10,10,10
+dev,iid3,no_ar_em_static,10,20000,2.5304209357,1.61930429091,constant=10,10,10
+dev,iid3,no_ar_em_ordered,10,20000,2.53049595982,1.61993199065,constant=10,10,10
+dev,iid3,no_growth_static,10,20000,2.53414877043,1.9860029159,additive=1 pooled=1 previous=7 single=1,6,0
+dev,iid3,no_growth_ordered,10,20000,2.53422337878,1.9867303316,additive=1 pooled=1 previous=7 single=1,6,0
+dev,iid3,frozen_static,10,20000,2.5304209357,1.61930429091,constant=10,10,10
+dev,iid3,frozen_ordered,10,20000,2.5304209357,1.61930429091,constant=10,10,10
+dev,PM2.5,additive,48,98900,22.9776679704,,,,
+dev,PM2.5,native,48,98900,23.6004569659,,,,
+dev,PM2.5,lag,48,98900,15.6047972604,,,,
+dev,PM2.5,static,48,98900,22.6794974384,3.80200849459,additive=13 direct=6 input=9 marginal=2 previous=10 randomized=8,14,8
+dev,PM2.5,ordered,48,98900,11.4936642737,3.03350805375,additive_ar=2 arx=4 arx_markov=38 autoregressive=2 linear_ar=1 markov=1,39,39
+dev,PM2.5,regimes_static,48,98900,23.0492402202,4.28828434031,,,
+dev,PM2.5,regimes_ordered,48,98900,21.3153308176,4.18817619893,,,
+dev,PM2.5,previous_static,48,98900,23.8051012509,4.12152462611,additive=10 input=17 marginal=2 previous=19,26,15
+dev,PM2.5,previous_ordered,48,98900,14.7220955782,3.80603505242,additive_ar=6 autoregressive=7 input=1 linear_ar=19 markov=13 previous=2,16,14
+dev,PM2.5,no_ar_em_static,48,98900,22.6794974384,3.80200849459,additive=13 direct=6 input=9 marginal=2 previous=10 randomized=8,14,8
+dev,PM2.5,no_ar_em_ordered,48,98900,12.2389459276,3.20246302388,additive_ar=9 arx=15 autoregressive=9 linear_ar=5 markov=10,10,10
+dev,PM2.5,no_growth_static,48,98900,22.643299239,4.37334007898,additive=16 direct=6 pooled=1 previous=10 randomized=11 single=4,5,0
+dev,PM2.5,no_growth_ordered,48,98900,12.4696338372,3.74584721599,additive_ar=12 arx=19 autoregressive=10 linear_ar=7,0,0
+dev,PM2.5,frozen_static,48,98900,22.6794974384,3.80200849459,additive=13 direct=6 input=9 marginal=2 previous=10 randomized=8,14,8
+dev,PM2.5,frozen_ordered,48,98900,11.7884628373,3.0381857676,additive_ar=2 arx=4 arx_markov=38 autoregressive=2 linear_ar=1 markov=1,39,39
+dev,metro,additive,3,8970,0.0318028835687,,,,
+dev,metro,native,3,8970,0.0355161020956,,,,
+dev,metro,lag,3,8970,0.0320793646446,,,,
+dev,metro,static,3,8970,0.0335557653754,-3.37122088141,direct=1 input=1 randomized=1,1,1
+dev,metro,ordered,3,8970,0.0326859015065,-3.4098408297,direct=1 input=1 randomized=1,1,1
+dev,metro,regimes_static,3,8970,0.0342172326186,-3.69864205247,,,
+dev,metro,regimes_ordered,3,8970,0.0342172326186,-3.69864205247,,,
+dev,metro,previous_static,3,8970,0.0357193787937,-3.60905585718,additive=1 input=2,2,2
+dev,metro,previous_ordered,3,8970,0.0357193787937,-3.60905585718,additive=1 input=2,2,2
+dev,metro,no_ar_em_static,3,8970,0.0335557653754,-3.37122088141,direct=1 input=1 randomized=1,1,1
+dev,metro,no_ar_em_ordered,3,8970,0.0319243159807,-3.3132064889,direct=1 input=1 randomized=1,1,1
+dev,metro,no_growth_static,3,8970,0.0318344779298,-3.06327859839,direct=1 previous=1 randomized=1,1,0
+dev,metro,no_growth_ordered,3,8970,0.0316774482358,-3.12514822152,direct=1 previous=1 randomized=1,1,0
+dev,metro,frozen_static,3,8970,0.0335557653754,-3.37122088141,direct=1 input=1 randomized=1,1,1
+dev,metro,frozen_ordered,3,8970,0.0337243868175,-3.49168988951,direct=1 input=1 randomized=1,1,1
+dev,metro_current,additive,3,8970,0.0357860790829,,,,
+dev,metro_current,native,3,8970,0.037069662424,,,,
+dev,metro_current,lag,3,8970,0.0347934164623,,,,
+dev,metro_current,static,3,8970,0.0326501013417,-3.38761180008,direct=1 input=1 randomized=1,1,1
+dev,metro_current,ordered,3,8970,0.0308011162384,-2.99211594129,direct=1 input=1 randomized=1,1,1
+dev,metro_current,regimes_static,3,8970,0.033232093138,-3.51823506157,,,
+dev,metro_current,regimes_ordered,3,8970,0.033232093138,-3.51823506157,,,
+dev,metro_current,previous_static,3,8970,0.0352117147929,-3.51067603194,input=1 marginal=1 previous=1,3,1
+dev,metro_current,previous_ordered,3,8970,0.0350870443796,-2.8254927269,input=1 linear_ar=1 previous=1,2,1
+dev,metro_current,no_ar_em_static,3,8970,0.0326501013417,-3.38761180008,direct=1 input=1 randomized=1,1,1
+dev,metro_current,no_ar_em_ordered,3,8970,0.0308042186838,-2.99638505719,direct=1 input=1 randomized=1,1,1
+dev,metro_current,no_growth_static,3,8970,0.0330740872771,-2.66303751006,direct=1 previous=1 randomized=1,1,0
+dev,metro_current,no_growth_ordered,3,8970,0.0321566374109,-2.72066223861,direct=1 previous=1 randomized=1,1,0
+dev,metro_current,frozen_static,3,8970,0.0326501013417,-3.38761180008,direct=1 input=1 randomized=1,1,1
+dev,metro_current,frozen_ordered,3,8970,0.0327730267466,-3.36042765536,direct=1 input=1 randomized=1,1,1
+dev,office,additive,3,2049,37.8796304844,,,,
+dev,office,native,3,2049,37.0909748804,,,,
+dev,office,lag,3,2049,36.5165253426,,,,
+dev,office,static,3,2049,36.7678463597,19.1776567231,intercept=2 randomized=1,0,0
+dev,office,ordered,3,2049,36.6800405445,19.1519211404,intercept=2 randomized=1,0,0
+dev,office,regimes_static,3,2049,38.2106461927,13.7751823931,,,
+dev,office,regimes_ordered,3,2049,38.2106461927,12.1265846655,,,
+dev,office,previous_static,3,2049,39.5879965264,7.6565225953,marginal=1 previous=1 single=1,1,0
+dev,office,previous_ordered,3,2049,39.5879965264,7.6565225953,marginal=1 previous=1 single=1,1,0
+dev,office,no_ar_em_static,3,2049,36.7678463597,19.1776567231,intercept=2 randomized=1,0,0
+dev,office,no_ar_em_ordered,3,2049,36.6823210404,19.1521705964,intercept=2 randomized=1,0,0
+dev,office,no_growth_static,3,2049,36.8140192013,19.3090401616,intercept=2 randomized=1,0,0
+dev,office,no_growth_ordered,3,2049,36.6842957931,19.1521853412,intercept=2 randomized=1,0,0
+dev,office,frozen_static,3,2049,36.7678463597,19.1776567231,intercept=2 randomized=1,0,0
+dev,office,frozen_ordered,3,2049,36.7925204865,19.1119135813,intercept=2 randomized=1,0,0
