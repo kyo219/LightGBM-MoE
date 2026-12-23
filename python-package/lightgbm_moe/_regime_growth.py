@@ -6,9 +6,12 @@ import numpy as np
 from scipy.special import logsumexp
 
 from ._regime_filter import forward, smooth
-from ._regime_model import AdaptiveRegimeRegressor, _Branch, _Intervals, _Mixture
+from ._regime_model import AdaptiveRegimeRegressor, _Branch, _Dynamic, _Intervals, _Mixture
+from ._regime_selection import select as _select
 from ._regimes import _regress, fit_regimes
 from ._switching import _gate, _log_density, _rms
+from .basic import Dataset
+from .engine import train as fit_trees
 from .local_growth import pred, trees
 from .residual import _prepare, fit_experts
 
@@ -71,6 +74,27 @@ def _robust(logp, scale):
 def _wins(current, new, penalty):
     delta = new - current
     return delta.sum() > max(penalty, delta.max(), 1.5 * np.sqrt(len(delta)) * delta.std())
+
+
+def _memberships(emissions, initial, transition):
+    prior, filtered, _ = forward(initial, transition, emissions)
+    return smooth(prior, filtered, transition)
+
+
+def _transition(counts):
+    """Pool poorly supported transition probabilities using a BIC penalty."""
+    k = len(counts)
+    full = counts + 0.5
+    full /= full.sum(1, keepdims=True)
+    jumps = counts.copy()
+    np.fill_diagonal(jumps, 0)
+    rate = (jumps.sum() + 0.5) / (counts.sum() + 1)
+    tied = np.full_like(full, rate / (k - 1))
+    np.fill_diagonal(tied, 1 - rate)
+    gain = (counts * np.log(full / tied)).sum()
+    if 2 * gain > (k * (k - 1) - 1) * np.log1p(counts.sum()):
+        return full, False
+    return tied, True
 
 
 class _Search:
@@ -185,6 +209,9 @@ class _Search:
                 return True
         return False
 
+    def _coefficients(self, z, y, w):
+        return _regress(z, y, w)
+
     def fit(self, r, mode, rounds):
         k = r.shape[1]
         counts = None
@@ -192,7 +219,7 @@ class _Search:
             mass = r.sum(0)
             if mass.min() < max(28, self.z.shape[1] + 2):
                 return None
-            beta = np.column_stack([_regress(self.z, self.y, w) for w in r.T])
+            beta = np.column_stack([self._coefficients(self.z, self.y, w) for w in r.T])
             errors = self.y[:, None] - self.z @ beta
             forests = [None] * k
             for i, w in enumerate(r.T):
@@ -309,6 +336,48 @@ class _Search:
             event["accepted"] = True
         return current
 
+    def _refit(self, model):
+        """Keep the discovered structure and use the screening rows in a final linear EM fit."""
+        if model.gate is not None or any(m is not None for m in model.forests):
+            return model
+        z = np.vstack([self.z, np.column_stack([np.ones(len(self.c)), (self.c - self.center) / self.scale])])
+        y = np.r_[self.y, self.target]
+        beta, scales = model.beta, model.scales
+        initial, transition = model.initial, model.transition
+        fixed = None
+        if model.intervals is not None:
+            fixed = model.intervals.probabilities(np.vstack([self.x, self.c]))
+        for _ in range(4):
+            ll = _log_density(y[:, None] - z @ beta, scales)
+            tied = False
+            if transition is None:
+                joint = ll + np.log(initial if fixed is None else fixed)
+                r = np.exp(joint - logsumexp(joint, axis=1, keepdims=True))
+            else:
+                # Neither the initial state nor the lag crosses the split.
+                train, left = _memberships(ll[: len(self.y)], initial, transition)
+                screen, right = _memberships(ll[len(self.y) :], initial, transition)
+                r = np.vstack([train, screen])
+                transition, tied = _transition(left + right)
+            mass = r.sum(0)
+            if mass.min() < max(28, z.shape[1] + 2):
+                return model
+            initial = np.full_like(mass, 1 / len(mass)) if tied else (mass + 0.5) / (len(y) + 0.5 * len(mass))
+            beta = np.column_stack([self._coefficients(z, y, w) for w in r.T])
+            scales = np.maximum(np.sqrt((r * (y[:, None] - z @ beta) ** 2).sum(0) / mass), self.floor)
+        order = np.argsort(scales, kind="stable")
+        intervals = model.intervals
+        if intervals is not None:
+            intervals = replace(intervals, columns=np.argsort(order)[intervals.columns])
+        return replace(
+            model,
+            initial=initial[order],
+            beta=beta[:, order],
+            scales=scales[order],
+            intervals=intervals,
+            transition=None if transition is None else transition[np.ix_(order, order)],
+        )
+
     def paths(self):
         cuts = np.quantile(self.x, np.arange(1, 16) / 16, axis=0)
         self.codes = [np.searchsorted(cuts[:, i], col) for i, col in enumerate(self.x.T)]
@@ -321,9 +390,66 @@ class _Search:
             state = self.grow(root, mode)
             if state is not root and len(state.model.scales) > 1:
                 found = True
-                yield mode, state.model
+                fitted = self._refit(state.model)
+                yield mode, fitted
                 if mode == "markov":
-                    yield "marginal", replace(state.model, transition=None)
+                    yield "marginal", replace(fitted, transition=None)
+
+
+class _DynamicSearch(_Search):
+    """Grow Markov-switching ARX regressions on observed one-step lags."""
+
+    def __init__(self, x, y, c, target):
+        self.center_y = float(y.mean())
+        design = np.column_stack([x[1:], x[:-1], y[:-1] - self.center_y])
+        calibration = np.column_stack([c, np.vstack([c[:1], c[:-1]]), np.r_[0, target[:-1] - self.center_y]])
+        super().__init__(design, y[1:], calibration, target)
+        self.reference = _regress(self.z, self.y, np.ones(len(self.y)))
+        self.reference[-1] = np.clip(self.reference[-1], -0.995 * self.scale[-1], 0.995 * self.scale[-1])
+
+    def _coefficients(self, z, y, w):
+        # Ridge toward the pooled dynamics. When the unconstrained lag
+        # would be unstable, fit the other coefficients at its nearest bound.
+        gram = z.T @ (w[:, None] * z)
+        rhs = z.T @ (w * y)
+        ridge = np.sqrt(z.shape[1]) * (1 - w.mean()) + 1e-5 * w.sum()
+        gram.flat[:: len(gram) + 1] += ridge
+        rhs += ridge * self.reference
+        beta = np.linalg.solve(gram, rhs)
+        limit = 0.995 * self.scale[-1]
+        if abs(beta[-1]) > limit:
+            beta[-1] = np.clip(beta[-1], -limit, limit)
+            beta[:-1] = np.linalg.solve(gram[:-1, :-1], rhs[:-1] - gram[:-1, -1] * beta[-1])
+        return beta
+
+    def _nonlinear(self, error, w):
+        return False
+
+    def split(self, state, j, mode):
+        # Look for persistent changes in slope and in the lag coefficient.
+        # If the signed scores do not persist, try a pure volatility break.
+        side = super().split(state, j, mode)
+        if side is not None:
+            return side
+        w = state.membership[:, j]
+        if w.sum() < 100:
+            return None
+        noise = np.clip(np.abs(state.errors[:, j]) / state.model.scales[j], 0, 4)
+        centered = w * (noise - np.average(noise, weights=w))
+        lagged = _window(centered)
+        products = centered * lagged
+        if products.sum() < 4 * np.linalg.norm(products):
+            return None
+        return _partition((centered + lagged) / np.maximum(w + _window(w), 1), w)
+
+    def candidates(self):
+        root = self.fit(np.ones((len(self.y), 1)), "markov", 1)
+        yield _Dynamic("arx", root.model, self.center_y)
+        state = self.grow(root, "markov")
+        if len(state.model.scales) > 1:
+            yield _Dynamic("arx_markov", self._refit(state.model), self.center_y)
+        for event in self.history:
+            event["mode"] = "arx_markov"
 
 
 def _linear_ar(search):
@@ -358,45 +484,65 @@ def _lag(base, x, y):
     return _Branch("autoregressive", innovations, lag=coefficient)
 
 
-def _select(branches, x, y, history, mode):
-    # Penalize a deteriorating mean even if a broad distribution gives a
-    # competitive density. Both criteria are invariant to a change of units.
-    estimates = [m.distribution(x, y)[0] for m in branches]
-    loss = np.array([(d.mean - y) ** 2 for d in estimates])
-    baseline = max(loss[0].mean(), 1e-24)
-    density = np.array([d.logpdf(y) for d in estimates])
-    score = _robust(density, np.sqrt(baseline)) * 0.2 - loss / baseline
-    best = 0
-    minimum = loss.mean(1).argmin()
-    for j in np.argsort(-score.mean(1)):
-        extra = loss[j] - loss[minimum]
-        if extra.mean() > max(0.01 * baseline, 1.5 * extra.std() / np.sqrt(len(y))):
-            continue
-        if _wins(score[0], score[j], 0.2 * np.log(len(y))):
-            best = int(j)
-            break
-    for j, m in enumerate(branches):
-        history.append(
-            {
-                "mode": mode,
-                "action": "select",
-                "source": m.source,
-                "count": m.count,
-                "accepted": j == best,
-                "rmse": float(np.sqrt(loss[j].mean())),
-                "nll": float(-density[j].mean()),
-            }
-        )
-    return branches[best]
+def _additional(train, y, options):
+    # A low-variance intercept for weak signals, and a direct tree fit
+    # for relationships with no persistent state changes.
+    intercept = float(y.mean())
+    center = np.zeros(train.shape[1])
+    beta = np.r_[intercept, center][:, None]
+    params = {
+        "objective": "regression",
+        "extra_trees": True,
+        "num_leaves": 32,
+        "min_data_in_leaf": 24,
+        "lambda_l2": 2.0,
+        "learning_rate": 0.09,
+        "num_threads": 1,
+        "force_col_wise": True,
+        "verbosity": -1,
+        "boost_from_average": False,
+    }
+    randomized = fit_trees(params, Dataset(train, label=y - intercept), num_boost_round=220)
+    for name, forest in (
+        ("intercept", None),
+        ("direct", trees(train, y - intercept, 120, leaves=16, rate=0.08)),
+        ("randomized", randomized),
+    ):
+        errors = options.target - intercept
+        if forest is not None:
+            errors = errors - pred(forest, options.c)
+        model = _Mixture(center, center + 1, beta, (forest,), np.array([_rms(errors)]), np.ones(1))
+        yield _Branch(name, model)
 
 
-def fit_adaptive_regimes(x, y, *, validation, calibration):
-    """Choose separate regressions by growing and pruning mixtures from one state.
+def _combine(static, ordered, c, target, history, *, audit):
+    def model(first, second, log):
+        independent = _select(first, c, target, log, "static")
+        sequential = _select(second, c, target, log, "ordered")
+        return AdaptiveRegimeRegressor(independent, sequential, log)
 
-    Pass disjoint numeric training, validation and calibration blocks in
-    chronological order. Independent and sequential predictions are selected
-    separately. Keep final test rows separate from all three blocks.
-    """
+    full = model(static, ordered, history)
+    if not audit:
+        return full
+    without_ar_em = [b for b in ordered if b.source != "arx_markov"]
+    blocked = {"input", "markov", "marginal", "constant", "arx_markov"}
+    without_growth = model(
+        [b for b in static if b.source not in blocked], [b for b in ordered if b.source not in blocked], []
+    )
+    return full, model(static, without_ar_em, []), without_growth
+
+
+def _extend(static, ordered, options, train, response):
+    for branch in _additional(train, response, options):
+        static.append(branch)
+        ordered.append(branch)
+    if len(options.y) > 2 * options.x.shape[1] + 32:
+        dynamic = _DynamicSearch(options.x, options.y, options.c, options.target)
+        ordered.extend(dynamic.candidates())
+        options.history.extend(dynamic.history)
+
+
+def _fit_guarded(x, y, *, validation, calibration, audit=False):
     data = _prepare(x, y, validation, calibration)
     x, y = data.x, data.y
     v, labels = data.validation
@@ -408,7 +554,8 @@ def fit_adaptive_regimes(x, y, *, validation, calibration):
     static = [_Branch("previous", incumbent)]
     ordered = [_Branch("previous", incumbent, ordered=True)]
     if not search:
-        return AdaptiveRegimeRegressor(static[0], ordered[0], [])
+        fallback = AdaptiveRegimeRegressor(static[0], ordered[0], [])
+        return (fallback, fallback, fallback) if audit else fallback
     # Bound repeated EM fits while preserving contiguous transitions.
     span = max(6144, 4 * x.shape[1])
     options = _Search(train[-span:], response[-span:], c[:cut], target[:cut])
@@ -436,6 +583,18 @@ def fit_adaptive_regimes(x, y, *, validation, calibration):
     lag = _lag(additive, c[half:cut], target[half:cut])
     if lag is not None:
         ordered.append(replace(lag, source="additive_ar"))
-    independent = _select(static, c[cut:], target[cut:], options.history, "static")
-    sequential = _select(ordered, c[cut:], target[cut:], options.history, "ordered")
-    return AdaptiveRegimeRegressor(independent, sequential, options.history)
+    _extend(static, ordered, options, train, response)
+    return _combine(static, ordered, c[cut:], target[cut:], options.history, audit=audit)
+
+
+def fit_adaptive_regimes(x, y, *, validation, calibration):
+    """Choose separate regressions by growing and pruning mixtures from one state.
+
+    Pass disjoint numeric training, validation and calibration blocks in
+    chronological order. Independent and sequential predictions are selected
+    separately. Ordered candidates include Markov regressions with a
+    different autoregressive coefficient for each state. If several
+    predictors are retained, their weights can change with feedback.
+    Keep final test rows separate from all three blocks.
+    """
+    return _fit_guarded(x, y, validation=validation, calibration=calibration)

@@ -7,12 +7,15 @@ from pathlib import Path
 import numpy as np
 
 from ._regime_filter import forecast, forward
+from ._regime_weights import current_weights, update_weights, validate_state
 from ._switching import PredictiveDistribution, SwitchingRegressor, _log_density, _read, _targets
 from .basic import Booster
 from .local_growth import pred
 
-_FORMAT = "adaptive-regimes-v1"
-_FILTER_FORMAT = "adaptive-regime-filter-v1"
+_FORMAT = "adaptive-regimes-v2"
+_V1 = "adaptive-regimes-v1"
+_FILTER_FORMAT = "adaptive-regime-filter-v2"
+_FILTER_V1 = "adaptive-regime-filter-v1"
 
 
 def _probabilities(values, shape):
@@ -23,6 +26,13 @@ def _probabilities(values, shape):
         or not np.allclose(values.sum(axis=-1), 1, rtol=0, atol=1e-10)
     ):
         raise ValueError("Invalid regime probabilities")
+
+
+def _features(x, width):
+    x = np.asarray(x, dtype=float)
+    if x.ndim != 2 or x.shape[1] != width or not np.isfinite(x).all():
+        raise ValueError("Expected finite features in training column order")
+    return x
 
 
 @dataclass(frozen=True)
@@ -99,9 +109,7 @@ class _Mixture:
         return means
 
     def distribution(self, x, y=None, previous=None):
-        x = np.asarray(x, dtype=float)
-        if x.ndim != 2 or x.shape[1] != len(self.center) or not np.isfinite(x).all():
-            raise ValueError("Expected finite features in training column order")
+        x = _features(x, len(self.center))
         if y is not None:
             y = _targets(y, len(x))
         means = self.means(x)
@@ -241,11 +249,268 @@ class _Branch:
         return cls(obj["source"], model._restore(obj["model"]), obj["lag"], obj["ordered"])
 
 
+@dataclass(frozen=True)
+class _Dynamic:
+    """Regression on current and lagged features and the last centered target."""
+
+    source: str
+    model: _Mixture
+    center_y: float
+    ordered = True
+    lag = 0.0
+
+    def __post_init__(self):
+        if (
+            not isinstance(self.source, str)
+            or not isinstance(self.center_y, (int, float))
+            or not np.isfinite(self.center_y)
+            or not self.width
+            or len(self.model.center) != 2 * self.width + 1
+            or self.model.intervals is not None
+            or self.model.gate is not None
+            or (self.count > 1 and self.model.transition is None)
+        ):
+            raise ValueError("Invalid dynamic regime model")
+
+    @property
+    def width(self):
+        return (len(self.model.center) - 1) // 2
+
+    @property
+    def count(self):
+        return len(self.model.scales)
+
+    @property
+    def kind(self):
+        return "ar_markov" if self.count > 1 else "ar_linear"
+
+    def _state(self, previous):
+        if not isinstance(previous, (tuple, list)) or len(previous) != 3:
+            raise ValueError("Invalid dynamic regime state")
+        last_x, last_y, posterior = previous
+        last_x = np.asarray(last_x, dtype=float)
+        if (
+            last_x.shape != (self.width,)
+            or not np.isfinite(last_x).all()
+            or not isinstance(last_y, (float, int))
+            or not np.isfinite(last_y)
+        ):
+            raise ValueError("Invalid lagged features or target")
+        if self.model.transition is not None:
+            posterior = np.asarray(posterior, dtype=float)
+            _probabilities(posterior, (self.count,))
+        elif posterior is not None:
+            raise ValueError("Unexpected dynamic regime posterior")
+        return last_x, last_y, posterior
+
+    def distribution(self, x, y=None, previous=None):
+        x = _features(x, self.width)
+        if y is not None:
+            y = _targets(y, len(x))
+        if previous is not None:
+            previous = self._state(previous)
+        design = np.empty((len(x), 2 * self.width + 1))
+        if not len(x):
+            return self.model.distribution(design)[0], previous
+        last_x, last_y, posterior = (x[0], self.center_y, None) if previous is None else previous
+        design[:, : self.width] = x
+        design[0, self.width : -1] = last_x
+        design[1:, self.width : -1] = x[:-1]
+        design[0, -1] = last_y - self.center_y
+        if y is None and len(x) == 1:
+            return self.model.distribution(design, previous=posterior)[0], previous
+        if y is None:
+            return self._forecast(design, posterior), previous
+        design[1:, -1] = y[:-1] - self.center_y
+        result, posterior = self.model.distribution(design, y, posterior)
+        return result, (x[-1].copy(), float(y[-1]), posterior)
+
+    def _forecast(self, design, posterior):
+        model = self.model
+        transition = model.transition
+        prob = (
+            np.ones((len(design), 1))
+            if transition is None
+            else forecast(model.initial, transition, len(design), previous=posterior)
+        )
+        # Conditional on the next state, average the previous state's first
+        # moment using its joint probability with that destination state.
+        design[1:, -1] = 0
+        means = model.beta[0] + ((design - model.center) / model.scale) @ model.beta[1:]
+        slope = model.beta[-1] / model.scale[-1]
+        trees = [(k, tree) for k, tree in enumerate(model.forests) if tree is not None]
+        lag = np.full(self.count, design[0, -1])
+        for t, row in enumerate(means):
+            if t:
+                lag = means[t - 1] - self.center_y
+                if transition is not None:
+                    joint = (prob[t - 1] * lag) @ transition
+                    lag = np.divide(joint, prob[t], out=np.zeros_like(joint), where=prob[t] > 0)
+                row += slope * lag
+            # Trees use a plug-in lag, which is exact for trees ignoring that input.
+            for k, tree in trees:
+                design[t, -1] = lag[k]
+                row[k] += tree.predict(design[t : t + 1], raw_score=True, num_threads=1)[0]
+        return PredictiveDistribution((prob * means).sum(axis=1), prob, model.scales.copy(), means)
+
+    def _record(self):
+        return {"type": "dynamic", "source": self.source, "model": self.model._record(), "center_y": self.center_y}
+
+    @classmethod
+    def _restore(cls, obj):
+        return cls(obj["source"], _Mixture._restore(obj["model"]), obj["center_y"])
+
+
+def _independent(branch):
+    return not branch.ordered and not branch.lag and branch.kind != "markov"
+
+
+@dataclass(frozen=True)
+class _Portfolio:
+    """Mix complete predictive distributions, retaining every component."""
+
+    branches: tuple
+    weights: np.ndarray
+    online: bool
+    scale: float
+
+    def __post_init__(self):
+        if (
+            not self.branches
+            or not isinstance(self.online, bool)
+            or not isinstance(self.scale, (float, int))
+            or not np.isfinite(self.scale)
+            or self.scale <= 0
+            or any(not isinstance(b, (_Branch, _Dynamic)) or b.width != self.width for b in self.branches)
+            or (not self.online and not all(_independent(b) for b in self.branches))
+        ):
+            raise ValueError("Invalid regime portfolio")
+        _probabilities(self.weights, (len(self.branches),))
+        if self.online:
+            validate_state(self.weights, None)
+
+    @property
+    def width(self):
+        return self.branches[0].width
+
+    @property
+    def ordered(self):
+        return self.online
+
+    @property
+    def leader(self):
+        return self.branches[self.weights.argmax()]
+
+    @property
+    def count(self):
+        return self.leader.count
+
+    @property
+    def source(self):
+        return self.leader.source
+
+    @property
+    def lag(self):
+        return self.leader.lag
+
+    @property
+    def kind(self):
+        return self.leader.kind
+
+    def distribution(self, x, y=None, previous=None):
+        x = _features(x, self.width)
+        if y is not None:
+            y = _targets(y, len(x))
+        if previous is not None and not self.online:
+            raise ValueError("Unexpected state for a static portfolio")
+        children, state = ([None] * len(self.branches), None) if previous is None else previous
+        results = [b.distribution(x, y, p) for b, p in zip(self.branches, children, strict=True)]
+        distributions, children = zip(*results, strict=True)
+        if self.online and y is not None and len(x):
+            predictions = np.column_stack([d.mean for d in distributions])
+            weights, state = update_weights(self.weights, self.scale, predictions, y, state)
+            previous = (list(children), state)
+        else:
+            w = current_weights(self.weights, state) if self.online else self.weights
+            weights = np.broadcast_to(w, (len(x), len(w)))
+        scales = np.concatenate([d.scales for d in distributions])
+        order = np.argsort(scales, kind="stable")
+        means = np.column_stack([d.component_means for d in distributions])[:, order]
+        prob = np.column_stack([d.probabilities * weights[:, i, None] for i, d in enumerate(distributions)])[:, order]
+        return PredictiveDistribution((prob * means).sum(axis=1), prob, scales[order], means), previous
+
+    def _record(self):
+        return {
+            "type": "portfolio",
+            "branches": [b._record() for b in self.branches],
+            "weights": self.weights.tolist(),
+            "online": self.online,
+            "scale": self.scale,
+        }
+
+    @classmethod
+    def _restore(cls, obj):
+        members = tuple(_restore_branch(b, member=True) for b in obj["branches"])
+        return cls(members, np.asarray(obj["weights"], dtype=float), obj["online"], obj["scale"])
+
+
+def _restore_branch(obj, *, member=False):
+    kind = obj.get("type", "branch")
+    if kind == "branch":
+        return _Branch._restore(obj)
+    if kind == "dynamic":
+        return _Dynamic._restore(obj)
+    if kind == "portfolio" and not member:
+        return _Portfolio._restore(obj)
+    raise ValueError("Invalid regime branch type")
+
+
+def _restore_state(branch, value, *, observed=False):
+    if value is None:
+        if observed and (
+            isinstance(branch, _Dynamic)
+            or branch.kind == "markov"
+            or branch.lag
+            or (isinstance(branch.model, SwitchingRegressor) and branch.law.persistence)
+        ):
+            raise ValueError("Missing portfolio member state")
+        return None
+    if isinstance(branch, _Portfolio):
+        if (
+            not branch.online
+            or not isinstance(value, list)
+            or len(value) != 2
+            or not isinstance(value[0], list)
+            or len(value[0]) != len(branch.branches)
+            or value[1] is None
+        ):
+            raise ValueError("Invalid portfolio state")
+        children, state = value
+        state = np.asarray(state, dtype=float)
+        validate_state(branch.weights, state)
+        return [_restore_state(b, p, observed=True) for b, p in zip(branch.branches, children, strict=True)], state
+    if isinstance(branch, _Dynamic):
+        return branch._state(value)
+    if branch.kind == "markov":
+        value = np.asarray(value, dtype=float)
+        _probabilities(value, (branch.count,))
+    elif not isinstance(value, (float, int)) or not np.isfinite(value):
+        raise ValueError("Invalid regime filter state")
+    elif not branch.lag and (isinstance(branch.model, _Mixture) or not branch.law.persistence or not 0 <= value <= 1):
+        raise ValueError("Invalid regime filter probability")
+    return value
+
+
+def _members(branch):
+    branches, weights = (branch.branches, branch.weights) if isinstance(branch, _Portfolio) else ((branch,), (1.0,))
+    return [{"source": b.source, "count": b.count, "weight": float(w)} for b, w in zip(branches, weights, strict=True)]
+
+
 class AdaptiveRegimeRegressor:
     """Independent predictions and an optional ordered model for each new sequence."""
 
-    def __init__(self, static: _Branch, ordered: _Branch, history):
-        if static.width != ordered.width or static.ordered or static.lag or static.kind == "markov":
+    def __init__(self, static: _Branch | _Portfolio, ordered: _Branch | _Dynamic | _Portfolio, history):
+        if static.width != ordered.width or not _independent(static):
             raise ValueError("Inconsistent regime width or static branch")
         if not isinstance(history, list) or not all(isinstance(row, dict) for row in history):
             raise ValueError("Invalid regime history")
@@ -255,7 +520,7 @@ class AdaptiveRegimeRegressor:
 
     @property
     def selection(self):
-        """Return the selected sources, gate kinds, mean expert counts and residual lag."""
+        """Return members and initial weights. Counts, kinds and sources describe the largest initial member."""
         return {
             "static": self._static.kind,
             "ordered": self._ordered.kind,
@@ -263,6 +528,8 @@ class AdaptiveRegimeRegressor:
             "ordered_count": self._ordered.count,
             "static_source": self._static.source,
             "ordered_source": self._ordered.source,
+            "static_members": _members(self._static),
+            "ordered_members": _members(self._ordered),
             "lag": self._ordered.lag,
         }
 
@@ -292,16 +559,16 @@ class AdaptiveRegimeRegressor:
 
     @classmethod
     def _restore(cls, obj):
-        if obj.get("format") != _FORMAT:
+        if obj.get("format") not in (_FORMAT, _V1):
             raise ValueError("Unsupported adaptive regime format")
-        static = _Branch._restore(obj["static"])
-        ordered = static if obj["ordered"] is None else _Branch._restore(obj["ordered"])
+        static = _restore_branch(obj["static"])
+        ordered = static if obj["ordered"] is None else _restore_branch(obj["ordered"])
         return cls(static, ordered, obj["history"])
 
     @classmethod
     def load_model(cls, filename):
         """Load a trusted adaptive regime model."""
-        return cls._restore(_read(filename, (_FORMAT,)))
+        return cls._restore(_read(filename, (_FORMAT, _V1)))
 
 
 class AdaptiveRegimeFilter:
@@ -310,6 +577,16 @@ class AdaptiveRegimeFilter:
     def __init__(self, model: AdaptiveRegimeRegressor):
         self._model = model
         self._previous = None
+
+    @property
+    def weights(self):
+        """Return the next forecast's weights in ordered_members order."""
+        branch = self._model._ordered
+        if not isinstance(branch, _Portfolio):
+            return np.ones(1)
+        if self._previous is None:
+            return branch.weights.copy()
+        return current_weights(branch.weights, self._previous[1]).copy()
 
     def predict_distribution(self, x):
         """Forecast without updating. AR intervals use one-step innovation scales at every horizon."""
@@ -329,29 +606,14 @@ class AdaptiveRegimeFilter:
         self.predict_then_observe(x, y)
 
     def save_model(self, filename):
-        """Save the selected model and current posterior or last residual."""
-        previous = self._previous
-        if isinstance(previous, np.ndarray):
-            previous = previous.tolist()
-        record = {"format": _FILTER_FORMAT, "model": self._model._record(), "previous": previous}
-        Path(filename).write_text(json.dumps(record, allow_nan=False), encoding="utf-8")
+        """Save the model and stream state, including the last row and outcome for dynamic members."""
+        record = {"format": _FILTER_FORMAT, "model": self._model._record(), "previous": self._previous}
+        Path(filename).write_text(json.dumps(record, allow_nan=False, default=np.ndarray.tolist), encoding="utf-8")
 
     @classmethod
     def load_model(cls, filename):
         """Resume a trusted filter checkpoint."""
-        obj = _read(filename, (_FILTER_FORMAT,))
+        obj = _read(filename, (_FILTER_FORMAT, _FILTER_V1))
         result = cls(AdaptiveRegimeRegressor._restore(obj["model"]))
-        branch = result._model._ordered
-        previous = obj["previous"]
-        if previous is not None:
-            if branch.kind == "markov":
-                previous = np.asarray(previous, dtype=float)
-                _probabilities(previous, (branch.count,))
-            elif not isinstance(previous, (float, int)) or not np.isfinite(previous):
-                raise ValueError("Invalid regime filter state")
-            elif not branch.lag and (
-                isinstance(branch.model, _Mixture) or not branch.law.persistence or not 0 <= previous <= 1
-            ):
-                raise ValueError("Invalid regime filter probability")
-        result._previous = previous
+        result._previous = _restore_state(result._model._ordered, obj["previous"])
         return result
