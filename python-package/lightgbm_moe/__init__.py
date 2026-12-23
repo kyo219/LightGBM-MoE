@@ -30,6 +30,8 @@ except ImportError:
 
 from ._adaptive import AdaptiveStream
 from ._monitor import ExpertMonitor
+from ._regime_growth import fit_adaptive_regimes
+from ._regime_model import AdaptiveRegimeFilter, AdaptiveRegimeRegressor
 from ._regimes import fit_regimes
 from ._switching import PredictiveDistribution, SwitchingFilter, SwitchingRegressor
 from .auto_k import select_num_experts
@@ -59,6 +61,9 @@ __all__ = [
     "train",
     "fit_experts",
     "fit_regimes",
+    "fit_adaptive_regimes",
+    "AdaptiveRegimeRegressor",
+    "AdaptiveRegimeFilter",
     "ExpertRegressor",
     "ExpertMonitor",
     "AdaptiveStream",
