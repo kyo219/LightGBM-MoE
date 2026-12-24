@@ -70,6 +70,9 @@ def test_variance_alone_discovers_switches_before_observing_the_target(tmp_path)
     )
     assert m.n_experts == 2
     assert all(m.history[-1]["variance_splits"])
+    # Compare between-state structure before permitting the one-state
+    # variance surface to explain the whole residual.
+    assert m.history[1]["action"] == "split"
     assert any(
         e.get("seed") == "volatility" and e["accepted"] and e["variance_movement"]
         for e in m.history

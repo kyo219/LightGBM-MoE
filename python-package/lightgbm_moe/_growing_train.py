@@ -444,7 +444,9 @@ def _specialize(model, scores, x, y, validation, *, reference, history):
     candidate, score, motion = _fit_noise(model, model.posterior(x, y), x, y, validation, reference=reference)
     if candidate is None:
         return model, scores
-    gain = _gain(score - scores)
+    # One additional calibrated variance parameter per accepted split.
+    extra = sum(len(tree.rules) for tree in candidate.noise if tree is not None)
+    gain = float(_gain(score - scores) - 0.5 * extra * np.log1p(len(scores)))
     history.append({"action": "variance", "accepted": gain > 0, "movement": motion, "gain": gain})
     return (candidate, score) if gain > 0 else (model, scores)
 
@@ -579,17 +581,15 @@ def _refine(current, x, y, validation, history):
     trial, score = _specialize(trial, score, x, y, validation, reference=ref, history=history)
     delta = score - _evaluate(current, v, t, ref)
 
-    # Reject an apparent density win if there is also clear evidence
-    # of worse point forecasts on the same rows.
+    # A density improvement alone cannot justify replacing the means.
     def loss(model):
         residual = t[:, None] - model.means(v)
         q = model.gate.probabilities(v)
         prior, _, _ = model.gate.infer(q, _log_density(residual, model.sigma(v)))
         return ((residual * q).sum(1)) ** 2 + ((residual * prior).sum(1)) ** 2
 
-    improvement = loss(current) - loss(trial)
-    reduction = float(improvement.mean())
-    keep = bool(_gain(delta) > 0 and _gain(-improvement) <= 0)
+    reduction = float((loss(current) - loss(trial)).mean())
+    keep = bool(_gain(delta) > 0 and reduction >= 0)
     history.append(
         {
             "action": "rebuild",
@@ -638,7 +638,6 @@ def _search(x, y, validation, calibration):
     reference = _rms(y - y.mean())
     current = root
     scores = _evaluate(current, v, t, reference)
-    current, scores = _specialize(current, scores, x, y, validation, reference=reference, history=history)
     for step in range(2 * LIMIT):
         winner = None
         best = 0
@@ -655,6 +654,11 @@ def _search(x, y, validation, calibration):
                 best = margin
                 winner = trial, score, event
         if winner is None:
+            # Let a difference in regression functions explain the residual
+            # before a flexible one-state variance can absorb it. A split
+            # based on a changing variance law still competes from step one.
+            if current is root:
+                current, scores = _specialize(current, scores, x, y, validation, reference=reference, history=history)
             break
         current, scores, event = winner
         event["accepted"] = True
