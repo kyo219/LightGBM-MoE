@@ -26,3 +26,5 @@ PYTHONPATH="$out/05678d8b" python examples/benchmark_online_regimes.py "$out/cac
 python examples/benchmark_online_regimes.py "$out/cache" --score "$out/results" --first "$out/first" --suite revision
 python examples/benchmark_online_regimes.py --report "$out/results" --suite revision
 ```
+
+作図は `python examples/plot_online_revision.py "$out/results"` で行う。初回の図は `PYTHONPATH="$out/05678d8b" python examples/plot_online_regimes.py "$out/first"` の前に、`python examples/benchmark_online_regimes.py --report "$out/first" --suite all` で初回分の集計を作成する。どちらも初回の100分割を含む一式が必要。
