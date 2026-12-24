@@ -19,6 +19,8 @@ The first command installs upstream `lightgbm` alongside this fork's `lightgbm_m
 
 ## Single growing mixture
 
+For v5 and v5.1, follow the [paired forecasting and assignment experiments](../bench_results/mean_specialization/README.ja.md#再現方法). The main comparison and follow-up each use two separately installed versions on matching input rows. The simulated controls test whether updating assignments after each tree helps when the initial split contains mistakes.
+
 Use the same installation and data download as above. Run `python examples/benchmark_growing.py` to compare against the stored baselines, `python examples/benchmark_membership.py` to vary membership updates at fixed tree counts, then `python examples/plot_membership.py growing-output`. Run `python examples/benchmark_recovery.py --replication --output growing-output/replication.csv` for the 120 new sequences. See the [design and results](../docs/moe/growing.ja.md) for the matched controls and reproduction commands.
 
 ## Regression check against the previous API
