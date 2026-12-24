@@ -37,7 +37,7 @@ def _pollution(a):
     time = pd.to_datetime(a[["year", "month", "day", "hour"]])
     if not time.diff().iloc[1:].eq(pd.Timedelta(hours=1)).all():
         raise ValueError("Irregular Beijing time index")
-    x = np.column_stack([time.dt.hour, time.dt.dayofweek])
+    x = np.column_stack([time.dt.hour, time.dt.day_of_week])
     y = a["PM2.5"].to_numpy(dtype=float)
     edges = np.diff(np.r_[0, np.isfinite(y), 0])
     runs = zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True)
@@ -69,12 +69,12 @@ def _meter(name, z):
         if not t.is_monotonic_increasing or t.duplicated().any():
             raise ValueError("Bad bike timestamps")
         x = np.column_stack(
-            [t.dt.hour, t.dt.dayofweek, a.workingday, a.temp.shift(), a.hum.shift()]
+            [t.dt.hour, t.dt.day_of_week, a.workingday, a.temp.shift(), a.hum.shift()]
         )
         return x, a.registered.to_numpy(dtype=float)
     if not t.diff().iloc[1:].eq(pd.Timedelta(minutes=step)).all():
         raise ValueError("Break in the power series")
-    x = np.column_stack([t.dt.dayofweek, t.dt.hour, t.dt.minute, *weather])
+    x = np.column_stack([t.dt.day_of_week, t.dt.hour, t.dt.minute, *weather])
     return x, y.to_numpy(dtype=float)
 
 
