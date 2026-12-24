@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ._regime_filter import forecast, forward, smooth
+from ._regime_filter import forecast, forward, project, smooth
 from ._regime_tree import _grow, _predictive_scale, _Tree
 from ._switching import PredictiveDistribution, _log_density
 
@@ -55,7 +55,7 @@ class _Law:
             return self.tree.predict(x)
         if self.beta is None:
             return base
-        return self.beta[0] + x @ self.beta[1:]
+        return self.beta[0] + project(x, self.beta[1:])
 
     def _fields(self):
         return {
@@ -263,7 +263,7 @@ def _upgrade(laws, fitted, train_rows):
     return None
 
 
-def _search(laws, rows, seen):
+def _search(laws, rows, seen, revision=None):
     """Build candidates on past rows and compare causal densities on the following block."""
     train = rows[:-_BLOCK]
     x, window = _Window.unpack(rows)
@@ -272,6 +272,12 @@ def _search(laws, rows, seen):
     fit, check = z2[:-_BLOCK].mean(), z2[-_BLOCK:].mean()
     if 0.55 < fit < 1.6 or 0.6 < check < 1.4:
         return None
+    if revision is not None:
+        # Do not duplicate a freshly adopted correction that already explains
+        # the innovation. This veto cannot promote any candidate.
+        remaining = ((y - m)[-_BLOCK:] - revision) / scale[-_BLOCK:]
+        if np.minimum(remaining**2, 16).mean() <= 2:
+            return None
     allow_regression = fit > 2 and check > 2
     half = _BLOCK // 2
     result = None
@@ -354,7 +360,6 @@ class _Tracker:
         start = 0
         # The incumbent can change its own corrections between predictions.
         # Start a fresh search after each such change until the first birth.
-        resets = set(changes)
         for end in [*changes, len(y)]:
             while start < end:
                 used = 0 if state.rows is None else len(state.rows)
@@ -375,9 +380,10 @@ class _Tracker:
                     rows = block if state.rows is None else np.vstack([state.rows, block])
                     # A simultaneous correction still supersedes simple proposals.
                     # Let a tree that passed the extra comparisons finish a full window.
-                    reset = stop in resets and not state.laws
+                    reset = stop in changes and not state.laws
                     if len(rows) == _WINDOW:
-                        found = _search(state.laws, rows, seen + stop)
+                        revision = changes[stop] if reset else None
+                        found = _search(state.laws, rows, seen + stop, revision)
                         if found and (not reset or any(law.tree is not None for law in found[0])):
                             state = _Tracker(*found)
                         else:

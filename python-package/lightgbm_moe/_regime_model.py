@@ -8,7 +8,7 @@ import numpy as np
 
 from . import _regime_birth as birth
 from . import _regime_discovery as discovery
-from ._regime_filter import forecast, forward
+from ._regime_filter import forecast, forward, project
 from ._regime_weights import current_weights, update_weights, validate_state
 from ._switching import PredictiveDistribution, SwitchingRegressor, _log_density, _read, _targets
 from .basic import Booster
@@ -112,7 +112,7 @@ class _Mixture:
                 raise ValueError("Invalid regime tree width or output")
 
     def means(self, x):
-        means = self.beta[0] + ((x - self.center) / self.scale) @ self.beta[1:]
+        means = self.beta[0] + project((x - self.center) / self.scale, self.beta[1:])
         if len(x):
             for k, tree in enumerate(self.forests):
                 if tree is not None:
@@ -351,7 +351,7 @@ class _Dynamic:
         # Conditional on the next state, average the previous state's first
         # moment using its joint probability with that destination state.
         design[1:, -1] = 0
-        means = model.beta[0] + ((design - model.center) / model.scale) @ model.beta[1:]
+        means = model.beta[0] + project((design - model.center) / model.scale, model.beta[1:])
         slope = model.beta[-1] / model.scale[-1]
         trees = [(k, tree) for k, tree in enumerate(model.forests) if tree is not None]
         lag = np.full(self.count, design[0, -1])

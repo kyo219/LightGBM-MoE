@@ -3,6 +3,26 @@
 import numpy as np
 
 
+def project(x, beta):
+    """Keep the same BLAS reduction for a single observation and a batch.
+
+    Tiny changes in the summation order can break ties between two splits
+    with identical training support. Use fixed matrix shapes even for the
+    tail, without copying the complete input to pad the final block.
+    """
+    block = 16
+    n, width = x.shape
+    full = n - n % block
+    if full:
+        values = (x[:full].reshape(-1, block, width) @ beta).reshape(full, *beta.shape[1:])
+        if n == full:
+            return values
+    tail = np.zeros((block, width), dtype=x.dtype)
+    tail[: n - full] = x[full:]
+    last = (tail @ beta)[: n - full]
+    return np.concatenate([values, last]) if full else last.copy()
+
+
 def _scan(start, matrices, *, normalize):
     """Apply successive row-vector updates, including the starting distribution."""
     result = np.empty((len(matrices) + 1, len(start)))

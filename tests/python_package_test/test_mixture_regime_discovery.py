@@ -236,6 +236,13 @@ def test_pair_of_plateaus_can_become_one_slope(sequence, tmp_path):
     y[:192] = 2.5 * active[:192] * np.sign(x[:192, 1])
     stream.observe(x[:192], y[:192])
     assert [e["kind"] for e in stream.experts] == ["region", "region"]
+    # A new state would duplicate the two corrections and persist after the merge.
+    assert stream.states == ()
+    chunks = model.filter()
+    for first, last in [(0, 150), (150, 191), (191, 192)]:
+        chunks.observe(x[first:last], y[first:last])
+    assert chunks.states == ()
+    assert chunks.experts == stream.experts
     before = stream.predict(x[384:])
     stream.observe(x[192:384], y[192:384])
     assert [e["kind"] for e in stream.experts] == ["slope"]

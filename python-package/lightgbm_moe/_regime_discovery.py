@@ -8,6 +8,7 @@ import numpy as np
 from scipy.special import logsumexp, softmax
 
 from ._agreement import _learn
+from ._regime_filter import project
 from ._switching import PredictiveDistribution, _log_density
 from .basic import Booster
 from .local_growth import pred
@@ -329,7 +330,7 @@ class _Discovery:
     def shift(self, x):
         if not self.experts:
             return np.zeros(len(x))
-        return _effects(self.experts, x) @ np.array([e.weight for e in self.experts])
+        return project(_effects(self.experts, x), np.array([e.weight for e in self.experts]))
 
     def observe(self, x, y, base):
         n = self.seen + len(y)
@@ -480,8 +481,8 @@ def advance(branch, x, y, previous, state):
     """Publish neither state if any observed block is invalid."""
     if not len(y):
         result, previous = branch.distribution(x, y, previous)
-        return result, previous, state, []
-    chunks, changes = [], []
+        return result, previous, state, {}
+    chunks, changes = [], {}
     start = 0
     while start < len(y):
         used = 0 if state.rows is None else len(state.rows)
@@ -492,10 +493,17 @@ def advance(branch, x, y, previous, state):
         shift = state.shift(x[part])
         base, previous = branch.distribution(x[part], y[part] - shift, previous)
         chunks.append(shifted(base, shift))
+        before = state
         state = state.observe(x[part], y[part], base)
         start += len(y[part])
         if state.rows is None:
-            changes.append(start)
+            # The independent state search may end on the same row. Give it
+            # the change on the last block, including rows from earlier calls.
+            recent = x[part]
+            if len(recent) < _BLOCK and before.rows is not None:
+                recent = np.vstack([before.rows[-_BLOCK:, : x.shape[1]], recent])
+            recent = recent[-_BLOCK:]
+            changes[start] = state.shift(recent) - before.shift(recent)
     result = (
         chunks[0]
         if len(chunks) == 1
