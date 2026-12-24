@@ -17,6 +17,10 @@ python examples/plot_single.py single-output
 
 The first command installs upstream `lightgbm` alongside this fork's `lightgbm_moe`. The download step verifies source checksums. The runner fits models and writes `folds.csv`. The report checks the full list of splits and reconstructs data fingerprints before writing `tasks.csv` and `summary.csv`. For a quick check without training or downloads, copy the [stored folds](../bench_results/single_lgbm/folds.csv) into `single-output/` and run the last two commands without `--check-data`.
 
+## Single growing mixture
+
+Use the same installation and data download as above. Run `python examples/benchmark_growing.py` to compare against the stored baselines, `python examples/benchmark_membership.py` to vary membership updates at fixed tree counts, then `python examples/plot_membership.py growing-output`. See the [design and results](../docs/moe/growing.ja.md).
+
 ## Regression check against the previous API
 
 To replay the [published evaluation](../docs/moe/regime-opening.ja.md), run from the repository root.

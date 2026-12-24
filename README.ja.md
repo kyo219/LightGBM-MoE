@@ -86,6 +86,10 @@ print(np.sqrt(np.mean((dist.mean - y[4000:]) ** 2)))
 
 [標準設定・定期再学習との比較と限界](docs/moe/single-lightgbm.ja.md) · [分割別の結果](bench_results/single_lgbm/folds.csv) · [再現手順](examples/README.md)
 
+## 1人の専門家から育てる実験版
+
+[`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) は、単一のLightGBMから始め、専門家に木を1本ずつ追加するたびに担当確率を更新します。専門家の分裂・統合・削除を一つのモデル内で行います。上の成績は従来の `fit_moe` のものです。[成長型の精度と初期担当を崩した実験](docs/moe/growing.ja.md#初期担当を崩しても回復するか)を別に掲載しています。
+
 ## 詳しく知る
 
 - [学習・保存・再開](docs/moe/residual.md) · [旧APIからの移行](docs/moe/migration.md) · [旧加法型・初代EMとの比較](docs/moe/regime-opening.ja.md)

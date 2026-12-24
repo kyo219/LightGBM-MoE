@@ -94,6 +94,20 @@ def report(frame, reference, root):
     )
     if len(data) != len(reference) or len(frame) != len(reference):
         raise ValueError("Incomplete benchmark or changed input fingerprint")
+    for mode in ("independent", "sequential", "root"):
+        mask = (
+            data.task.isin(tasks.ORDERED)
+            if mode == "sequential"
+            else np.ones(len(data), bool)
+        )
+        metrics = ["rmse", "mae"] if mode == "root" else ["rmse", "mae", "nll"]
+        values = data[[mode + "_" + k for k in metrics]].to_numpy()
+        if (
+            not np.isfinite(values[mask]).all()
+            or not np.isnan(values[~mask]).all()
+            or np.any(values[mask, :2] <= 0)
+        ):
+            raise ValueError(f"Invalid {mode} scores")
     records = []
     for (group, name), block in data.groupby(["group", "task"], sort=False):
         modes = [("independent", "moe", "tuned")]
