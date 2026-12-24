@@ -489,7 +489,15 @@ int KMeansImpl(const CompactBinMatrix<BinT>& x, int k, data_size_t n, uint32_t s
     if (groups == k) break;
     double total = 0;
     for (data_size_t i = 0; i < n; ++i) {
-      const double mass = (weights ? weights[i] : 1.0) * distance(i, c);
+      // Subtract before scaling. A fused multiply-subtract against the
+      // rounded center can otherwise give identical rows nonzero distance
+      // and let k-means++ seed the same input more than once.
+      double squared_distance = 0.0;
+      for (int f = 0; f < d; ++f) {
+        const double diff = (x.Raw(i, f) - x.Raw(row, f)) * x.inv_std[f];
+        squared_distance += diff * diff;
+      }
+      const double mass = (weights ? weights[i] : 1.0) * squared_distance;
       probability[i] = c == 0 ? mass : std::min(probability[i], mass);
       total += probability[i];
     }

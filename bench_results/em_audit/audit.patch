@@ -1,0 +1,42 @@
+--- a/src/boosting/mixture_gbdt.cpp
++++ b/src/boosting/mixture_gbdt.cpp
+@@ -249,6 +249,15 @@
+   es_first_metric_only_ = config_->first_metric_only;
+ 
+   InitResponsibilities();
++  if (const char* seed = std::getenv("AUDIT_SHUFFLE")) {
++    std::mt19937 rng(std::atoi(seed));
++    for (int i = num_data_ - 1; i > 0; --i) {
++      const int j = std::uniform_int_distribution<int>(0, i)(rng);
++      for (int k = 0; k < num_experts_; ++k) {
++        std::swap(responsibilities_[i * num_experts_ + k], responsibilities_[j * num_experts_ + k]);
++      }
++    }
++  }
+ 
+   // Log temperature annealing config
+   if (config_->mixture_gate_temperature_init != config_->mixture_gate_temperature_final) {
+@@ -315,8 +324,22 @@
+ 
+   const bool past_warmup = (moe_iter >= warmup_iters);
+ 
+-  if (past_warmup) {
++  const char* mode = std::getenv("AUDIT_ESTEP");
++  const bool locked = mode && !std::strcmp(mode, "locked");
++  const bool limited = mode && !std::strncmp(mode, "stop", 4) && moe_iter < std::atoi(mode + 4);
++  if (past_warmup && (!mode || !std::strcmp(mode, "full") || locked || limited ||
++                      (!std::strcmp(mode, "once") && moe_iter == warmup_iters))) {
++    std::vector<double> previous;
++    if (locked) previous = responsibilities_;
+     EStep();
++    if (locked) {
++      CHECK_EQ(num_experts_, 2);
++      for (size_t i = 0; i < previous.size(); i += 2) {
++        double& a = responsibilities_[i];
++        double& b = responsibilities_[i + 1];
++        if ((previous[i] > previous[i + 1]) != (a > b)) std::swap(a, b);
++      }
++    }
+     UpdateExpertVariances();
+   }
+   PrepareExpertRows();

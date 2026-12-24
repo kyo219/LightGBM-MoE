@@ -1,5 +1,18 @@
-LightGBM Python-package
+LightGBM-MoE for Python
 =======================
+
+Start with the `regression example <https://github.com/kyo219/LightGBM-MoE#quick-start>`__.
+Import the package as ``lightgbm_moe`` and call ``fit_moe``. Use ``model.predict(X)``
+for independent rows or ``model.filter()`` to follow a sequence. Reload saved
+JSON files with ``MoERegressor.load_model`` or ``MoEFilter.load_model``.
+Existing native mixture models still use ``Booster``.
+
+Upstream LightGBM installation reference
+=======================================
+
+The upstream distribution described below provides ``lightgbm``.
+For the fork, run ``python -m pip install ./python-package`` from a checkout
+of LightGBM-MoE with its submodules initialized.
 
 |License| |Python Versions| |PyPI Version| |PyPI Downloads| |conda Version| |conda Downloads| |API Docs|
 

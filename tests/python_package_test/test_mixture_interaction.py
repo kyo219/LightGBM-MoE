@@ -1,10 +1,9 @@
 """Interaction initialization must find a change of slope without access to regime labels."""
 
+import lightgbm_moe as lgb
 import numpy as np
 import pytest
 from scipy.sparse import csr_matrix
-
-import lightgbm_moe as lgb
 
 
 def _model(x, y, k=2, weights=None, **params):
@@ -310,6 +309,20 @@ def test_kmeans_shares_duplicate_centers_without_splitting_identical_rows():
     assert np.unique(r, axis=0).shape[0] == 2
     assert np.all(r.sum(axis=0) > 0)
     assert not np.any(r[0] * r[-1])
+
+
+@pytest.mark.parametrize("init", ["kmeans_features", "gmm_features", "gmm"])
+def test_weighted_duplicate_centers_share_all_experts(init):
+    x = np.tile([[0.0, 3.0], [1.0, 0.0], [2.0, 1.0]], (100, 1))
+    weights = np.tile([0.3, 1.1, 4.7], 100)
+    y = np.tile([0.1, -2.3, 1.7], 100)
+    r = _model(x, y, k=7, weights=weights, mixture_init=init).get_responsibilities()
+    np.testing.assert_allclose(r.sum(axis=1), 1)
+    np.testing.assert_allclose(r, np.tile(r[:3], (100, 1)))
+    # All seven experts share one of three distinct inputs, including
+    # when the label is an extra clustering coordinate.
+    np.testing.assert_array_equal((r[:3] > 0).sum(axis=0), np.ones(7))
+    np.testing.assert_array_equal(np.sort((r[:3] > 0).sum(axis=1)), [2, 2, 3])
 
 
 @pytest.mark.parametrize("init", ["kmeans_features", "gmm_features", "gmm"])

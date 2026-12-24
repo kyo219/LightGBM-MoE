@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import itertools
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -38,8 +39,9 @@ CONTROLS = ("switch", "rare", "smooth", "hidden", "null")
 TASKS = (*SOURCES, *CONTROLS)
 
 
-def archive(name, download=False):
-    source, expected = (AUDIT if name in AUDIT else SOURCES)[name]
+def archive(name, download=False, *, sources=None):
+    catalog = (AUDIT if name in AUDIT else SOURCES) if sources is None else sources
+    source, expected = catalog[name]
     path = CACHE / (source.split("/")[0] + ".zip")
     if path.exists():
         data = path.read_bytes()
@@ -47,7 +49,8 @@ def archive(name, download=False):
         with urllib.request.urlopen(f"https://archive.ics.uci.edu/static/public/{source}.zip", timeout=90) as response:
             data = response.read()
     else:
-        raise FileNotFoundError(f"Missing {path}. Run benchmark.py --download first.")
+        script = "benchmark.py" if sources is None else "benchmark_single.py"
+        raise FileNotFoundError(f"Missing {path}. Run {script} --download first.")
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"Unexpected UCI archive for {name}. Check for upstream changes before comparing results.")
     if not path.exists():
@@ -89,7 +92,7 @@ def grouped(values, keys):
 def rolling(clock, edges, horizon, validation, block):
     """All boundaries and lead times refer to target timestamps, not row offsets."""
     splits = []
-    for start, end in zip(edges[:-1], edges[1:], strict=True):
+    for start, end in itertools.pairwise(edges):
         train = np.flatnonzero(clock < start - horizon)
         test = np.flatnonzero((clock >= start) & (clock < end))
         inner = []
@@ -166,14 +169,25 @@ def load_grouped(name, z):
     raise ValueError(name)
 
 
+EXTRA_TARGETS = {
+    "casual": ("bike", 14),
+    "registered": ("bike", 15),
+    "zone2": ("power", 7),
+    "zone3": ("power", 8),
+    "co": ("turbine", 9),
+}
+
+
 def load(name):
+    # Use only the selected target for past demand, never totals or other zones.
+    name, target = EXTRA_TARGETS.get(name, (name, None))
     with archive(name) as z:
         if name == "bike":
-            a = np.loadtxt(z.open("hour.csv"), dtype=str, delimiter=",", skiprows=1, usecols=(1, 5, 16))
+            a = np.loadtxt(z.open("hour.csv"), dtype=str, delimiter=",", skiprows=1, usecols=(1, 5, target or 16))
             stamps = a[:, 0].astype("datetime64[D]") + a[:, 1].astype("timedelta64[h]")
             return demand(stamps, a[:, 2].astype(float), True)
         if name == "power":
-            a = np.loadtxt(z.open(z.namelist()[0]), dtype=str, delimiter=",", skiprows=1, usecols=(0, 6))
+            a = np.loadtxt(z.open(z.namelist()[0]), dtype=str, delimiter=",", skiprows=1, usecols=(0, target or 6))
             stamps = np.array([datetime.strptime(t, "%m/%d/%Y %H:%M") for t in a[:, 0]], dtype="datetime64[m]")
             return demand(stamps, a[:, 1].astype(float), False)
         if name == "turbine":
@@ -181,7 +195,7 @@ def load(name):
             values = np.vstack(years)
             edges = np.cumsum([len(a) for a in years])[1:]
             splits = rolling(np.arange(len(values)), edges, 1, 1500, 168)
-            return Task(values[:, :9], values[:, 10], splits, {})
+            return Task(values[:, :9], values[:, target or 10], splits, {})
         return load_grouped(name, z)
 
 

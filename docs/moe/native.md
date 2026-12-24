@@ -1,0 +1,134 @@
+# Using the native mixture
+
+For probabilities over experts with different means and for existing native model files, use the native C++ `boosting="mixture"` path. The compressor example and four-way comparison below use that model. [Initialization study (Japanese)](em-audit.ja.md)
+
+<details>
+<summary>Train the native mixture and inspect regime probabilities</summary>
+
+This standalone example generates a slope reversal, reserves separate rows for early stopping and testing, and checks that **the gate-weighted sum of the experts equals the model prediction**.
+
+```python
+import numpy as np
+import lightgbm_moe as lgb
+
+rng = np.random.default_rng(42)
+X = rng.normal(size=(5000, 4))
+slope = np.where(X[:, 0] > 0.5 * X[:, 3], 3.0, -3.0)
+y = slope * X[:, 1] + X[:, 2] + rng.normal(scale=0.5, size=len(X))
+
+train = lgb.Dataset(X[:3000], label=y[:3000])
+valid = lgb.Dataset(X[3000:4000], label=y[3000:4000], reference=train)
+model = lgb.train(
+    {
+        "boosting": "mixture",
+        "mixture_num_experts": 2,
+        "objective": "regression",
+        "metric": "rmse",
+        "verbosity": -1,
+    },
+    train,
+    num_boost_round=300,
+    valid_sets=[valid],
+    callbacks=[lgb.early_stopping(30, verbose=False)],
+)
+
+test = X[4000:]
+pred = model.predict(test)
+weights = model.predict_regime_proba(test)  # (1000, 2)
+experts = model.predict_expert_pred(test)   # (1000, 2)
+np.testing.assert_allclose(pred, (weights * experts).sum(axis=1), atol=1e-8)
+print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
+```
+
+`model.predict_regime(test)` returns the index of the highest-weight expert per row. There are no quotas on expert usage. To check the value of routing, compare against a fixed blend of the same experts with [`diagnose_moe`](advanced-collapse.md).
+
+### On your own data
+
+1. For time series, reserve a final holdout. On earlier rows, [`select_num_experts`](migration.md#python) compares a single model with two to four experts under a common leaf cap. Set `gap` for the forecast horizon and refit using the selected `params` and `best_iteration`.
+2. Start with `mixture_num_experts=2` and `mixture_init="auto"`. Use validation results to decide whether to tune gate size and loss. [All 12 settings](parameters.md) · [Initialization study (Japanese)](initialization.ja.md) · [Gate study (Japanese)](predictive-routing.ja.md)
+3. For persistent states, try lagged inputs. With positive `mixture_smoothing_lambda`, `predict_markov` blends gate weights from adjacent rows. Only the statistical baseline in the table updates state probabilities after observing each outcome.
+
+</details>
+
+## A compressor comes under load
+
+We forecast the pressure change over the next 9–10 seconds on a train's air compressor. In the [MetroPT-3 test windows](switching-protocol.ja.md), pressure **fell by 0.020 bar** per reading on average when unloaded and **rose by 0.115 bar** under load. We reserved the valve signal that records load for evaluation.
+
+![The first June load cycle. Observed and predicted pressure changes above, gate weight for the load-associated expert below. Inputs include pressure and motor current.](../../bench_results/switching_v1/routing.png)
+
+This is the first load cycle in the June test window, using pressure history and motor current. The shaded band marks the recorded load. The weight on the expert associated with load rose from 49% at onset to 92% one reading later. It was still 73% at the first unloaded reading. [See all four forecasts for this cycle](../../bench_results/switching_v1/cycle.png)
+
+## Four-way comparison
+
+All four methods saw the same explicit features. We selected settings on two earlier validation windows, refit each method and scored one-step forecasts on later observations. State labels were withheld from training and selection. **RMSE** pools all test observations within each row. Bold marks the lowest value. Compare across columns within a row because units vary.
+
+| Task | Markov switching | LightGBM | Two-model mean | LightGBM-MoE |
+|---|---:|---:|---:|---:|
+| Compressor pressure history (bar) | 0.03796 | 0.03435 | 0.03363 | **0.03275** |
+| Same readings + motor current | 0.03608 | 0.03470 | 0.03314 | **0.03312** |
+| Office CO₂ change (ppm) | 40.36 | 40.88 | 39.65 | **36.58** |
+| US real GNP growth | **1.140** | 1.156 | 1.158 | 1.161 |
+| Synthetic, cue visible | 1.487 | 1.394 | 1.346 | **0.772** |
+| Synthetic, cue hidden | **1.486** | 2.251 | 2.296 | 2.311 |
+| Synthetic, no switches | **0.496** | 0.522 | 0.520 | 0.527 |
+
+![MoE RMSE relative to each baseline. MoE beats all three on pressure history. Hiding the synthetic cue puts MoE 55.51% above Markov switching.](../../bench_results/switching_v1/comparison.png)
+
+**Left of zero favors MoE.** Each dot shows `100 × (MoE RMSE / baseline RMSE − 1)`. Lines cover the middle 95% of 2,000 paired resamples of time blocks for real data and seeds for synthetic data. Blue-gray intervals cross zero. The two rows of panels use different scales. The intervals exclude variation from refitting.
+
+### Overall error and error right after a switch
+
+With pressure history alone, MoE reduced RMSE by **4.64%** against one LightGBM and **2.62%** against the two-model mean. The mean did best on the first reading after load changed. Here we forecast the next pressure change once the switch has occurred. Predicting the switch in advance is a separate task.
+
+| First reading after a switch (146 events) | Markov switching | LightGBM | Two-model mean | LightGBM-MoE |
+|---|---:|---:|---:|---:|
+| Pressure history (bar) | 0.09962 | 0.07330 | **0.07163** | 0.07322 |
+| Same readings + motor current | 0.08366 | 0.05346 | 0.05281 | **0.05190** |
+
+Adding motor current cut MoE's error by **29.1% on these 146 readings**. Its overall RMSE across 8,970 readings rose slightly. With current, the overall difference from the two-model mean was just −0.06% (−0.79% to +0.81%). If mistakes during transitions are costly, score that subset separately.
+
+### When to try the native mixture
+
+- **The inputs reveal the regime.** In the synthetic experiment, a regression slope flips between +3 and −3. When inputs reveal the boundary, MoE beats the two-model mean by 42.7% on RMSE. The default initializer specifically looks for this kind of slope change.
+- **The regime persists but is hidden.** Replacing the cue with an independent sequence favored Markov switching regression, which updates state probabilities using past forecast errors. It also had the lowest RMSE on real GNP, though 60 test quarters and eight transitions leave the difference uncertain.
+- **You need interpretable states.** MoE had the lowest error for office CO₂ changes, yet the gate's balanced accuracy against occupancy records was 50.0%. Expert IDs can change across fits. Check their meaning against independent records.
+
+In a previous comparison on [six other public datasets](benchmark-results.ja.md), the native mixture won once, tied twice and lost three times using a ±1% practical tie range. Its median change in RMSE was +1.35% against a single model. [See all six comparisons](../../bench_results/regression_v4/comparison.svg)
+
+<details>
+<summary>Training budgets, model definitions and supporting data</summary>
+
+- **Markov switching regression** mixes two Gaussian linear regressions using state probabilities before observing the target, then updates them after each observation. Eight settings vary slope sharing, variance sharing and regularization.
+- **LightGBM** uses this fork's standard GBDT. The **two-model mean** averages predictions from two independently seeded LightGBMs, each sampling 80% of rows per round.
+- **LightGBM-MoE** uses two experts and an input-dependent gate. Each tree method searches eight settings at six leaf budgets up to 4,096 total leaves, including the gate. Runtime varies by method.
+
+[Protocol and data sources (Japanese)](switching-protocol.ja.md) · [Transition results and limitations (Japanese)](switching-results.ja.md) · [Summary CSV](../../bench_results/switching_v1/summary.csv) · [Per-fold CSV](../../bench_results/switching_v1/folds.csv)
+
+</details>
+
+## Reproduce the results
+
+Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
+
+```bash
+git submodule update --init --recursive
+python -m pip install ./python-package pandas numba matplotlib
+python examples/benchmark_switching.py --download
+python examples/benchmark_switching.py --jobs 4
+python examples/plot_switching.py switching-output
+```
+
+For synthetic controls alone, skip the download and run `python examples/benchmark_switching.py --tasks visible latent constant --jobs 3`.
+
+<details>
+<summary>General regression benchmark and previous evaluations</summary>
+
+```bash
+python -m pip install xlrd==2.0.2 openpyxl==3.1.5
+python examples/benchmark.py --download
+python examples/benchmark.py --jobs 4
+```
+
+[Protocol (Japanese)](benchmark-protocol.ja.md) · [Summary CSV](../../bench_results/regression_v4/raw/summary.csv) · [v0.7](../../bench_results/v0_7_acceptance_FINAL.md) · [v0.8](../../bench_results/v0_8_acceptance_FINAL.md) · [500-trial search](../../bench_results/v0_8_search_FINAL.md) · [Partition regrowth](../v0.8/partition_regrow_design.md)
+
+</details>

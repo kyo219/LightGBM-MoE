@@ -2,78 +2,13 @@
 
 # LightGBM-MoE
 
-[English](README.md) · **日本語**  |  [4方式の比較](#4方式の比較) · [クイックスタート](#クイックスタート) · [評価の再現](#評価の再現) · [設定とAPI](docs/moe/parameters.md)
+[English](README.md) · **日本語**　[使い方](#クイックスタート) · [単体LightGBMとの比較](#単体lightgbmとの比較) · [回帰API](docs/moe/residual.md) · [移行](docs/moe/migration.md)
 
-**LightGBM-MoE は、状態によって入力と出力の関係が変わる回帰問題のための [LightGBM](https://github.com/microsoft/LightGBM) 拡張です。** 複数の回帰モデル（専門家）を学習し、各モデルの予測を混ぜる比率を入力ごとに変える仕組みを Mixture of Experts（MoE）と呼びます。専門家も、比率を決めるゲートも、C++ で実装した勾配ブースティング木です。
+**LightGBM-MoE は、同じ入力でも状況によって答えが変わるデータのための回帰ライブラリです。** 例えば、圧縮機の運転状態によって圧力の変化を説明する式や、予測誤差の大きさが変わる場合に使えます。
 
-試す目安は、**予測時の入力に、今の状態を見分ける手掛かりがあるかどうか**です。合成実験では、正解も切替時刻もそのままで手掛かりだけを隠すと、最も誤差が小さい方式が MoE からマルコフ切替回帰に変わりました。
+`fit_moe` は共有モデルから始め、別の回帰や分散を持つ専門家を増やすか、検証データで判断します。専門家の数や初期の割り当ては指定せずに使えます。単一の回帰が残ることもあります。
 
-手元のデータで専門家を2つ使う例です。`weights` の各行には、その予測で各専門家に与えた重みが入ります。[クイックスタート](#クイックスタート)にはインストール手順と合成データで動く例があります。
-
-```python
-import lightgbm_moe as lgb
-
-params = {"boosting": "mixture", "objective": "regression", "mixture_num_experts": 2}
-model = lgb.train(params, lgb.Dataset(X_train, label=y_train))
-pred = model.predict(X_test)
-weights = model.predict_regime_proba(X_test)  # (n_samples, 2)
-```
-
-## 圧縮機の負荷が変わる瞬間
-
-鉄道車両の空気圧縮機で、次の9〜10秒間の圧力変化を予測します。[MetroPT-3](docs/moe/switching-protocol.ja.md) の評価期間では、圧力は無負荷時に平均 **0.020 bar 低下**し、負荷時に平均 **0.115 bar 上昇**しました。負荷を記録した弁の信号は評価専用です。
-
-![圧力と電流を入力した6月最初の負荷サイクル。上段は圧力変化の実測と予測、下段は負荷側の専門家の重み。](bench_results/switching_v1/routing.png)
-
-図は6月の評価期間で最初に記録された負荷サイクルです。圧力履歴とモーター電流を入力に使いました。緑の帯が実際の負荷区間です。負荷側の専門家の重みは開始時の49%から次の観測で92%に上がり、負荷が切れた直後も73%残りました。[同じ区間で4方式の予測を見比べる](bench_results/switching_v1/cycle.png)
-
-## 4方式の比較
-
-全方式に同じ特徴量を与え、過去の2区間で設定を選んで再学習し、その先の期間で1ステップ先を予測しました。状態ラベルは学習にも設定選びにも使っていません。表は全テスト行をまとめた **RMSE** で、太字は各行の最小値です。異なる単位の行は平均しません。
-
-| 予測対象 | マルコフ切替回帰 | LightGBM | 2本平均 | LightGBM-MoE |
-|---|---:|---:|---:|---:|
-| 圧縮機・圧力履歴（bar） | 0.03796 | 0.03435 | 0.03363 | **0.03275** |
-| 同じ圧力履歴＋電流 | 0.03608 | 0.03470 | 0.03314 | **0.03312** |
-| オフィスのCO₂変化（ppm） | 40.36 | 40.88 | 39.65 | **36.58** |
-| 米国の実質GNP成長率 | **1.140** | 1.156 | 1.158 | 1.161 |
-| 合成・手掛かりあり | 1.487 | 1.394 | 1.346 | **0.772** |
-| 合成・手掛かりを隠す | **1.486** | 2.251 | 2.296 | 2.311 |
-| 合成・切替なし | **0.496** | 0.522 | 0.520 | 0.527 |
-
-![MoEのRMSE変化率。圧力履歴では3方式すべてを下回り、合成データで状態の手掛かりを隠すとマルコフ切替回帰を55.51%上回る。](bench_results/switching_v1/comparison.png)
-
-図の点は `100 × (MoE の RMSE ÷ 比較相手の RMSE − 1)` です。**左ほど MoE が有利**で、横線は同じ観測を対にして2,000回再抽出した中央95%の範囲です。青灰色はゼロをまたぎます。実測は連続区間、合成はシード単位で再抽出し、再学習のばらつきは含みません。上下で横軸の目盛りが異なります。
-
-### 全体の誤差と切替直後の誤差
-
-圧力履歴だけで、MoE の RMSE は単体より **4.64%**、2本平均より **2.62%** 低くなりました。ただし、負荷が変わった最初の観測から次の値を予測する場合は、2本平均が最良でした。切替を事前に当てる評価ではありません。
-
-| 負荷が切り替わった146行 | マルコフ切替回帰 | LightGBM | 2本平均 | LightGBM-MoE |
-|---|---:|---:|---:|---:|
-| 圧力履歴（bar） | 0.09962 | 0.07330 | **0.07163** | 0.07322 |
-| 同じ圧力履歴＋電流 | 0.08366 | 0.05346 | 0.05281 | **0.05190** |
-
-電流を加えると MoE の切替直後の RMSE は **29.1%低下**しました。一方、全8,970行では少し悪化し、電流を使う2本平均との差も −0.06%（−0.79%〜+0.81%）でした。切替直後の予測ミスによる損失が大きい用途では、この区間の誤差を分けて確認してください。
-
-### どんなときに試すか
-
-- **入力から状態が分かる場合**　合成実験では説明変数の傾きが +3 と −3 の間で反転します。境界が入力から分かると、MoE は2本平均より RMSE が42.7%低くなりました。これは既定の初期化が探す構造に合う条件です。
-- **状態が隠れて長く続く場合**　境界の手掛かりを独立な系列に差し替えると、過去の予測誤差から状態を更新するマルコフ切替回帰が最良でした。実質GNPでも同方式が最小ですが、評価は60四半期、切替は8回で差は不確かです。
-- **状態そのものを知りたい場合**　オフィスのCO₂変化では MoE が最良でも、ゲートと在室記録の一致度はバランス精度で50.0%でした。専門家の番号は学習ごとに変わります。意味付けには独立した記録での検証が必要です。
-
-**一般の回帰では単体から始めてください。** 別の[公開データ6件](docs/moe/benchmark-results.ja.md)では、単体比で ±1% 以内を同等とすると MoE は1勝・2同等・3敗で、RMSE の変化率の中央値は +1.35% でした。[6件の比較図](bench_results/regression_v4/comparison.svg)
-
-<details>
-<summary>4方式の学習条件と評価の詳細</summary>
-
-- **マルコフ切替回帰**は2状態のガウス線形回帰です。遷移後の確率で予測し、実測値が得られてから状態確率を更新します。傾き・分散の共有と正則化を変えた8候補です。
-- **LightGBM** はこのフォークの通常の GBDT です。**2本平均**は、異なるシードで毎回80%の行を抽出して学習した2モデルの予測を等しく混ぜます。
-- **LightGBM-MoE** は専門家2つと入力依存のゲートを使います。木の3方式はそれぞれ8設定と6段階の葉数上限を比べました。予算はゲートを含む合計で最大4,096葉です。方式ごとに計算時間は異なります。
-
-[事前の評価計画とデータ出典](docs/moe/switching-protocol.ja.md) · [切替直後の4方式比較と制約](docs/moe/switching-results.ja.md) · [集計CSV](bench_results/switching_v1/summary.csv) · [分割別CSV](bench_results/switching_v1/folds.csv)
-
-</details>
+**どんなときに効いたか。** 公開データで、直前の正解を次の予測に使える4課題では、調整済みの単体LightGBMより3課題でRMSEが小さく、課題ごとのRMSE比の幾何平均は0.896倍でした。表形式15課題では1.002倍とほぼ互角でした。
 
 ## クイックスタート
 
@@ -86,83 +21,75 @@ git submodule update --init --recursive
 python -m pip install ./python-package
 ```
 
-開発用にはリポジトリ直下で `python -m pip install -e ./python-package` を使えます。MoE は単一出力の回帰に対応しています。分類とカスタム目的関数には未対応で、葉の定期的な再推定は実験機能です。
+入力は有限な数値の行列、目的変数は1次元です。訓練・検証・較正にはそれぞれ別の行を用意します。3つとも学習に使うので、評価用の行は別に取っておきます。
 
-次の例は、入力の組み合わせで傾きが反転するデータを生成します。学習・早期終了・評価の行を分け、**各行で専門家の予測をゲートの重みで足し合わせると、最終予測になる**ことを確認します。
+ここでは傾きの符号とノイズの大きさが途中で何度も変わるデータを作ります。モデルに状態 `state` は渡しません。
 
 ```python
-import numpy as np
 import lightgbm_moe as lgb
+import numpy as np
 
 rng = np.random.default_rng(42)
 X = rng.normal(size=(5000, 4))
-slope = np.where(X[:, 0] > 0.5 * X[:, 3], 3.0, -3.0)
-y = slope * X[:, 1] + X[:, 2] + rng.normal(scale=0.5, size=len(X))
+state = np.cumsum(rng.random(len(X)) < 0.04) % 2
+noise = rng.normal(size=len(X)) * np.where(state, 0.3, 1.1)
+y = np.where(state, 3.0, -3.0) * X[:, 1] + X[:, 2] + noise
 
-train = lgb.Dataset(X[:3000], label=y[:3000])
-valid = lgb.Dataset(X[3000:4000], label=y[3000:4000], reference=train)
-model = lgb.train(
-    {
-        "boosting": "mixture",
-        "mixture_num_experts": 2,
-        "objective": "regression",
-        "metric": "rmse",
-        "verbosity": -1,
-    },
-    train,
-    num_boost_round=300,
-    valid_sets=[valid],
-    callbacks=[lgb.early_stopping(30, verbose=False)],
+model = lgb.fit_moe(
+    X[:3000], y[:3000],
+    validation=(X[3000:3500], y[3000:3500]),
+    calibration=(X[3500:4000], y[3500:4000]),
 )
-
-test = X[4000:]
-pred = model.predict(test)
-weights = model.predict_regime_proba(test)  # (1000, 2)
-experts = model.predict_expert_pred(test)   # (1000, 2)
-np.testing.assert_allclose(pred, (weights * experts).sum(axis=1), atol=1e-8)
-print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
+pred = model.predict(X[4000:])
+print(np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 ```
 
-`model.predict_regime(test)` で最も重みの大きい専門家の番号を取得できます。担当件数を均等にする制約はありません。実データでは、同じ専門家を固定比率で混ぜた場合も [`diagnose_moe`](docs/moe/advanced-collapse.md) で比較できます。
+`predict` は各行を独立に予測します。区間も必要なら `model.predict_distribution(X)` で予測分布を取得できます。
 
-### 自分のデータでの選び方
+## 正解が順に届く場合
 
-1. 時系列では最後の期間を評価用に確保します。それ以前の期間で [`select_num_experts`](docs/moe/migration.md#python) を使い、単体と専門家2〜4個を共通の葉数上限で比較します。予測期間に応じて `gap` を指定し、選ばれた `params` と `best_iteration` で再学習します。
-2. まず `mixture_num_experts=2`、`mixture_init="auto"` で試します。検証結果を見てゲートの葉数と損失を調整します。[全12設定と既定値](docs/moe/parameters.md) · [初期化の検証](docs/moe/initialization.ja.md) · [ゲートの検証](docs/moe/predictive-routing.ja.md)
-3. 状態が続くなら、過去の観測を特徴量に加えてみてください。`predict_markov` は `mixture_smoothing_lambda` を正にすると隣り合う2行のゲート重みを混ぜます。比較表のマルコフ切替回帰のような実測後の更新は行いません。
+同じ学習済みモデルから、系列ごとに `filter()` を作ります。`predict_then_observe` は各行を予測してから、その行の正解を次の予測に反映します。
 
-## 評価の再現
-
-この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
-
-```bash
-git submodule update --init --recursive
-python -m pip install ./python-package pandas numba matplotlib
-python examples/benchmark_switching.py --download
-python examples/benchmark_switching.py --jobs 4
-python examples/plot_switching.py switching-output
+```python
+stream = model.filter()
+dist = stream.predict_then_observe(X[4000:], y[4000:])
+low, high = dist.interval(0.90)
+print(np.sqrt(np.mean((dist.mean - y[4000:]) ** 2)))
 ```
 
-合成実験だけなら、データ取得を省いて `python examples/benchmark_switching.py --tasks visible latent constant --jobs 3` で実行できます。
+この例でのRMSEは独立予測で約3.05、逐次予測で約1.54です。状態がしばらく続くため、直前までの正解が次の傾きを推定する手掛かりになります。正解が遅れて届く場合は `stream.predict_distribution(X)` で先に予測し、正解が揃った行から順に `stream.observe(X, y)` で更新します。
+
+## 単体LightGBMとの比較
+
+公式の `lightgbm==4.6.0` で、葉数など8構成と最大1,000本の木を試し、較正データで選んだ単体モデルを全学習行で再学習しました。両者のデータ分割は共通です。逐次予測ではLightGBMも過去の正解と直前の入力を使えるようにしました。
+
+| 評価条件 | 分割数 | MoEの勝・敗（課題単位） | RMSE比 | MAE比 |
+| --- | ---: | ---: | ---: | ---: |
+| 公開データ・グループ分割 | 75 | 8・7 | 1.002 | 1.022 |
+| 公開データ・時間順分割、モデル固定 | 11 | 1・2 | 1.007 | 1.006 |
+| 公開データ・1ステップ予測 | 12 | 3・1 | **0.896** | **0.800** |
+| 合成データ・独立予測 | 130 | 10・3 | 0.971 | 0.973 |
+| 合成データ・1ステップ予測（上段の一部） | 40 | 4・0 | 0.666 | 0.597 |
+
+比率は課題ごとに全テスト行から求めた誤差を「MoE ÷ 単体LightGBM」として、課題間で幾何平均した値です。1未満ならMoEの誤差が小さいことを示します。勝敗はRMSEで判定しました。合成の逐次予測40分割は独立予測と同じ行を使い、全体は228分割です。
+
+- 1ステップ予測では圧縮機の圧力変化でRMSEが19.4%、室内CO₂の変化で16.6%下がりました。鉄鋼工場の電力使用量では0.05%上がりました。
+- 表形式では船舶の推進系の劣化推定で63.8%下がった一方、ヨットの抵抗予測では4.39倍になりました。小規模データでは専門家の探索を省く場合があります。
+- 計算時間は揃えていません。公開データの1ステップ予測12分割で、学習時間の中央値はMoEが10.1秒、調整を含む単体LightGBMが3.2秒でした。
 
 <details>
-<summary>一般回帰6件の再現と旧版の評価</summary>
+<summary>公開データ22課題の全分割を見る（青緑はMoE、橙は単体LightGBMが優位）</summary>
 
-```bash
-python -m pip install xlrd==2.0.2 openpyxl==3.1.5
-python examples/benchmark.py --download
-python examples/benchmark.py --jobs 4
-```
-
-[評価計画](docs/moe/benchmark-protocol.ja.md) · [集計CSV](bench_results/regression_v4/raw/summary.csv) · [v0.7](bench_results/v0_7_acceptance_FINAL.md) · [v0.8](bench_results/v0_8_acceptance_FINAL.md) · [500試行の探索](bench_results/v0_8_search_FINAL.md) · [分割の再構築](docs/v0.8/partition_regrow_design.md)
+![公開データ98分割のRMSE変化率。右端は課題ごとにテスト行をまとめた値](bench_results/single_lgbm/accuracy.png)
 
 </details>
 
-## ドキュメント
+[標準設定・定期再学習との比較と限界](docs/moe/single-lightgbm.ja.md) · [分割別の結果](bench_results/single_lgbm/folds.csv) · [再現手順](examples/README.md)
 
-- **設定と移行**　[パラメータと予測API](docs/moe/parameters.md) · [Optuna](docs/moe/optuna-recipes.md) · [移行ガイド](docs/moe/migration.md)
-- **仕組みと診断**　[アーキテクチャとEM](docs/moe/architecture.md) · [SHAP](docs/moe/shap.md) · [量子化](docs/moe/int8-compat.md)
-- **設計の検証**　[旧24設定の見直し](docs/moe/design-review.ja.md) · [葉数予算と時系列評価](docs/moe/release-review.ja.md)
+## 詳しく知る
+
+- [学習・保存・再開](docs/moe/residual.md) · [旧APIからの移行](docs/moe/migration.md) · [旧加法型・初代EMとの比較](docs/moe/regime-opening.ja.md)
+- [C++版 `boosting="mixture"`](docs/moe/native.ja.md) · [パラメータ](docs/moe/parameters.md) · [EMの仕組み](docs/moe/architecture.md) · [SHAP](docs/moe/shap.md)
 
 ## ライセンス
 

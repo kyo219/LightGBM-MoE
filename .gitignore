@@ -490,3 +490,4 @@ dmypy.json
 # Local regression benchmark runs
 /benchmark-output/
 /switching-output/
+/single-output/

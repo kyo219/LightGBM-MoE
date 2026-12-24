@@ -1,7 +1,41 @@
 Examples
 ========
 
-For LightGBM-MoE, start with the [regression benchmark](../README.md#reproduce-the-comparison). The [protocol](../docs/moe/benchmark-protocol.ja.md) describes the tasks, data splits and scoring. The examples below also cover upstream LightGBM.
+Start with [`fit_moe`](../README.md#quick-start). Install this checkout first. The following studies used Python 3.14.
+
+## One LightGBM model vs automatic MoE
+
+The [comparison plan](../bench_results/single_lgbm/plan.ja.md) separates grouped rows, time holdouts and one-step feedback. The [published scores](../bench_results/single_lgbm/summary.csv) cover 228 paired splits. To run the full study from the repository root, use a new output directory.
+
+```bash
+python -m pip install lightgbm==4.6.0 pandas xlrd==2.0.2 openpyxl==3.1.5 matplotlib
+python examples/benchmark_single.py --download
+python examples/benchmark_single.py --workers 4 --output single-output
+python examples/report_single.py single-output --check-data
+python examples/plot_single.py single-output
+```
+
+The first command installs upstream `lightgbm` alongside this fork's `lightgbm_moe`. The download step verifies source checksums. The runner fits models and writes `folds.csv`. The report checks the full list of splits and reconstructs data fingerprints before writing `tasks.csv` and `summary.csv`. For a quick check without training or downloads, copy the [stored folds](../bench_results/single_lgbm/folds.csv) into `single-output/` and run the last two commands without `--check-data`.
+
+## Regression check against the previous API
+
+To replay the [published evaluation](../docs/moe/regime-opening.ja.md), run from the repository root.
+
+```bash
+python -m pip install pandas
+python examples/benchmark_moe.py
+```
+
+This checks the data fingerprints for 96 synthetic splits and reports the largest absolute changes in RMSE, negative log likelihood and 90% interval coverage against the stored results. To include the 12 MetroPT-3 sensor periods, cache the public data first.
+
+```bash
+python examples/benchmark_switching.py --download
+python examples/benchmark_moe.py --sensor
+```
+
+Earlier research scripts compare retired estimators. To reproduce those studies, use the package and scripts together from the [pre-consolidation checkout](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff). The [migration guide](../docs/moe/migration.md) maps the former public names to the current API.
+
+## Upstream LightGBM examples
 
 Comments in configuration files might be outdated. Actual information about parameters always can be found [here](https://github.com/lightgbm-org/LightGBM/blob/main/docs/Parameters.rst).
 

@@ -1,6 +1,8 @@
 # MoE Parameter Reference
 
-All 12 MoE settings for `boosting='mixture'`. For a curated quick-start config, see [the README](../../README.md). For Optuna search templates, see [optuna-recipes.md](optuna-recipes.md).
+For numeric prediction, use [`fit_moe`](residual.md). It selects the experts automatically. The settings below apply to the native probabilistic mixture.
+
+All 12 MoE settings for `boosting='mixture'`. For a curated quick-start config, see [the native example](native.md). For Optuna search templates, see [optuna-recipes.md](optuna-recipes.md).
 
 ## Core settings
 

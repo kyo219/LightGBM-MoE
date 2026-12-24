@@ -29,6 +29,41 @@
 *.ico binary
 *.png binary
 
+# Collapse generated experiment logs in pull requests. Keep the protocols visible.
+bench_results/adaptive/*.csv linguist-generated=true
+bench_results/discovery/*.csv linguist-generated=true
+bench_results/em_audit/*.csv linguist-generated=true
+bench_results/local_growth/*.csv linguist-generated=true
+bench_results/replacement/**/*.csv linguist-generated=true
+bench_results/refinement/folds.csv linguist-generated=true
+bench_results/trust/*.csv linguist-generated=true
+bench_results/joint_routing/*.csv linguist-generated=true
+bench_results/expert_value/*.csv linguist-generated=true
+bench_results/lookahead/*.csv linguist-generated=true
+bench_results/continuation/*.csv linguist-generated=true
+bench_results/blend_selection/*.csv linguist-generated=true
+bench_results/boundary_noise/*.csv linguist-generated=true
+bench_results/automatic/*.csv linguist-generated=true
+bench_results/evolution/*.csv linguist-generated=true
+bench_results/evolution/confirmation/*.csv linguist-generated=true
+bench_results/sparse/*.csv linguist-generated=true
+bench_results/tree_first/*.csv linguist-generated=true
+bench_results/agreement/*.csv linguist-generated=true
+bench_results/monitor/*.csv linguist-generated=true
+bench_results/adaptive_stream/*.csv linguist-generated=true
+bench_results/switching_scale/*.csv linguist-generated=true
+bench_results/regimes/*.csv linguist-generated=true
+bench_results/regime_growth/*.csv linguist-generated=true
+bench_results/regime_guard/*.csv linguist-generated=true
+bench_results/native_challenge/*.csv linguist-generated=true
+bench_results/without_em/*.csv linguist-generated=true
+bench_results/online_regimes/*.csv linguist-generated=true
+bench_results/online_revision/*.csv linguist-generated=true
+bench_results/state_birth/*.csv linguist-generated=true
+bench_results/nonlinear_states/*.csv linguist-generated=true
+bench_results/regime_revision/*.csv linguist-generated=true
+bench_results/regime_opening/*.csv linguist-generated=true
+
 # SCM syntax highlighting & preventing 3-way merges
 # (added automatically by 'pixi init')
 pixi.lock merge=binary linguist-language=YAML linguist-generated=true -diff

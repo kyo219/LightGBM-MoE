@@ -2,78 +2,13 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Four-way comparison](#four-way-comparison) · [Quick start](#quick-start) · [Reproduce the results](#reproduce-the-results) · [API](docs/moe/parameters.md)
+**English** · [日本語](README.ja.md)　[Quick start](#quick-start) · [Comparison with LightGBM](#comparison-with-lightgbm) · [Regression API](docs/moe/residual.md) · [Migration](docs/moe/migration.md)
 
-**LightGBM-MoE combines regression models when the relationship between inputs and outputs varies across regimes.** This fork of [Microsoft LightGBM](https://github.com/microsoft/LightGBM) implements a mixture of experts (MoE) for regression. A gate reads each input and chooses how much weight to give each expert’s prediction. Both the experts and the gate use gradient-boosted trees implemented in C++.
+**LightGBM-MoE fits regressions for data where the same inputs can lead to different outcomes.** For example, a compressor's operating state can change both the relationship between sensor readings and pressure, and the size of the forecast errors.
 
-**Can your inputs reveal the current regime at prediction time?** In a controlled experiment, we kept every target and switch time identical. Hiding the cue changed which model had the lowest error, from LightGBM-MoE to Markov switching regression.
+`fit_moe` starts with a shared model. It uses held-out data to decide whether to keep experts with different regressions or noise levels. It can retain a single regression. You do not need to specify the number of experts or their initial assignments.
 
-With your own training and test data, you can fit two experts and inspect their weights for each prediction. The [quick start](#quick-start) includes installation steps and a runnable example with synthetic data.
-
-```python
-import lightgbm_moe as lgb
-
-params = {"boosting": "mixture", "objective": "regression", "mixture_num_experts": 2}
-model = lgb.train(params, lgb.Dataset(X_train, label=y_train))
-pred = model.predict(X_test)
-weights = model.predict_regime_proba(X_test)  # (n_samples, 2)
-```
-
-## A compressor comes under load
-
-We forecast the pressure change over the next 9–10 seconds on a train's air compressor. In the [MetroPT-3 test windows](docs/moe/switching-protocol.ja.md), pressure **fell by 0.020 bar** per reading on average when unloaded and **rose by 0.115 bar** under load. We reserved the valve signal that records load for evaluation.
-
-![The first June load cycle. Observed and predicted pressure changes above, gate weight for the load-associated expert below. Inputs include pressure and motor current.](bench_results/switching_v1/routing.png)
-
-This is the first load cycle in the June test window, using pressure history and motor current. The shaded band marks the recorded load. The weight on the expert associated with load rose from 49% at onset to 92% one reading later. It was still 73% at the first unloaded reading. [See all four forecasts for this cycle](bench_results/switching_v1/cycle.png)
-
-## Four-way comparison
-
-All four methods saw the same explicit features. We selected settings on two earlier validation windows, refit each method and scored one-step forecasts on later observations. State labels were withheld from training and selection. **RMSE** pools all test observations within each row. Bold marks the lowest value. Compare across columns within a row because units vary.
-
-| Task | Markov switching | LightGBM | Two-model mean | LightGBM-MoE |
-|---|---:|---:|---:|---:|
-| Compressor pressure history (bar) | 0.03796 | 0.03435 | 0.03363 | **0.03275** |
-| Same readings + motor current | 0.03608 | 0.03470 | 0.03314 | **0.03312** |
-| Office CO₂ change (ppm) | 40.36 | 40.88 | 39.65 | **36.58** |
-| US real GNP growth | **1.140** | 1.156 | 1.158 | 1.161 |
-| Synthetic, cue visible | 1.487 | 1.394 | 1.346 | **0.772** |
-| Synthetic, cue hidden | **1.486** | 2.251 | 2.296 | 2.311 |
-| Synthetic, no switches | **0.496** | 0.522 | 0.520 | 0.527 |
-
-![MoE RMSE relative to each baseline. MoE beats all three on pressure history. Hiding the synthetic cue puts MoE 55.51% above Markov switching.](bench_results/switching_v1/comparison.png)
-
-**Left of zero favors MoE.** Each dot shows `100 × (MoE RMSE / baseline RMSE − 1)`. Lines cover the middle 95% of 2,000 paired resamples of time blocks for real data and seeds for synthetic data. Blue-gray intervals cross zero. The two rows of panels use different scales. The intervals exclude variation from refitting.
-
-### Overall error and error right after a switch
-
-With pressure history alone, MoE reduced RMSE by **4.64%** against one LightGBM and **2.62%** against the two-model mean. The mean did best on the first reading after load changed. Here we forecast the next pressure change once the switch has occurred. Predicting the switch in advance is a separate task.
-
-| First reading after a switch (146 events) | Markov switching | LightGBM | Two-model mean | LightGBM-MoE |
-|---|---:|---:|---:|---:|
-| Pressure history (bar) | 0.09962 | 0.07330 | **0.07163** | 0.07322 |
-| Same readings + motor current | 0.08366 | 0.05346 | 0.05281 | **0.05190** |
-
-Adding motor current cut MoE's error by **29.1% on these 146 readings**. Its overall RMSE across 8,970 readings rose slightly. With current, the overall difference from the two-model mean was just −0.06% (−0.79% to +0.81%). If mistakes during transitions are costly, score that subset separately.
-
-### When to try a mixture
-
-- **The inputs reveal the regime.** In the synthetic experiment, a regression slope flips between +3 and −3. When inputs reveal the boundary, MoE beats the two-model mean by 42.7% on RMSE. The default initializer specifically looks for this kind of slope change.
-- **The regime persists but is hidden.** Replacing the cue with an independent sequence favored Markov switching regression, which updates state probabilities using past forecast errors. It also had the lowest RMSE on real GNP, though 60 test quarters and eight transitions leave the difference uncertain.
-- **You need interpretable states.** MoE had the lowest error for office CO₂ changes, yet the gate's balanced accuracy against occupancy records was 50.0%. Expert IDs can change across fits. Check their meaning against independent records.
-
-**For general regression, start with one LightGBM.** On [six other public datasets](docs/moe/benchmark-results.ja.md), MoE won once, tied twice and lost three times using a ±1% practical tie range. Its median change in RMSE was +1.35% against a single model. [See all six comparisons](bench_results/regression_v4/comparison.svg)
-
-<details>
-<summary>Training budgets, model definitions and supporting data</summary>
-
-- **Markov switching regression** mixes two Gaussian linear regressions using state probabilities before observing the target, then updates them after each observation. Eight settings vary slope sharing, variance sharing and regularization.
-- **LightGBM** uses this fork's standard GBDT. The **two-model mean** averages predictions from two independently seeded LightGBMs, each sampling 80% of rows per round.
-- **LightGBM-MoE** uses two experts and an input-dependent gate. Each tree method searches eight settings at six leaf budgets up to 4,096 total leaves, including the gate. Runtime varies by method.
-
-[Protocol and data sources (Japanese)](docs/moe/switching-protocol.ja.md) · [Transition results and limitations (Japanese)](docs/moe/switching-results.ja.md) · [Summary CSV](bench_results/switching_v1/summary.csv) · [Per-fold CSV](bench_results/switching_v1/folds.csv)
-
-</details>
+**Where it helped.** On four public tasks with feedback after each forecast, MoE had lower RMSE than a tuned single LightGBM model on three tasks. The geometric mean of the task RMSE ratios was 0.896. On 15 grouped tabular tasks the ratio was 1.002, essentially a tie.
 
 ## Quick start
 
@@ -86,83 +21,75 @@ git submodule update --init --recursive
 python -m pip install ./python-package
 ```
 
-For an editable install, run `python -m pip install -e ./python-package` from the repository root. MoE supports single-output regression. Classification and custom objectives are unsupported. Periodic leaf refitting is experimental.
+Use a finite numeric feature matrix and a one-dimensional target. Training, validation and calibration require disjoint rows. All three blocks contribute to fitting, so keep a separate test set.
 
-This standalone example generates a slope reversal, reserves separate rows for early stopping and testing, and checks that **the gate-weighted sum of the experts equals the model prediction**.
+In this example the slope changes sign and the noise level changes with it. The model never sees `state`.
 
 ```python
-import numpy as np
 import lightgbm_moe as lgb
+import numpy as np
 
 rng = np.random.default_rng(42)
 X = rng.normal(size=(5000, 4))
-slope = np.where(X[:, 0] > 0.5 * X[:, 3], 3.0, -3.0)
-y = slope * X[:, 1] + X[:, 2] + rng.normal(scale=0.5, size=len(X))
+state = np.cumsum(rng.random(len(X)) < 0.04) % 2
+noise = rng.normal(size=len(X)) * np.where(state, 0.3, 1.1)
+y = np.where(state, 3.0, -3.0) * X[:, 1] + X[:, 2] + noise
 
-train = lgb.Dataset(X[:3000], label=y[:3000])
-valid = lgb.Dataset(X[3000:4000], label=y[3000:4000], reference=train)
-model = lgb.train(
-    {
-        "boosting": "mixture",
-        "mixture_num_experts": 2,
-        "objective": "regression",
-        "metric": "rmse",
-        "verbosity": -1,
-    },
-    train,
-    num_boost_round=300,
-    valid_sets=[valid],
-    callbacks=[lgb.early_stopping(30, verbose=False)],
+model = lgb.fit_moe(
+    X[:3000], y[:3000],
+    validation=(X[3000:3500], y[3000:3500]),
+    calibration=(X[3500:4000], y[3500:4000]),
 )
-
-test = X[4000:]
-pred = model.predict(test)
-weights = model.predict_regime_proba(test)  # (1000, 2)
-experts = model.predict_expert_pred(test)   # (1000, 2)
-np.testing.assert_allclose(pred, (weights * experts).sum(axis=1), atol=1e-8)
-print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
+pred = model.predict(X[4000:])
+print(np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 ```
 
-`model.predict_regime(test)` returns the index of the highest-weight expert per row. There are no quotas on expert usage. To check the value of routing, compare against a fixed blend of the same experts with [`diagnose_moe`](docs/moe/advanced-collapse.md).
+`predict` treats each row independently. Use `model.predict_distribution(X)` when you also need prediction intervals.
 
-### On your own data
+## Forecasting a sequence
 
-1. For time series, reserve a final holdout. On earlier rows, [`select_num_experts`](docs/moe/migration.md#python) compares a single model with two to four experts under a common leaf cap. Set `gap` for the forecast horizon and refit using the selected `params` and `best_iteration`.
-2. Start with `mixture_num_experts=2` and `mixture_init="auto"`. Use validation results to decide whether to tune gate size and loss. [All 12 settings](docs/moe/parameters.md) · [Initialization study (Japanese)](docs/moe/initialization.ja.md) · [Gate study (Japanese)](docs/moe/predictive-routing.ja.md)
-3. For persistent states, try lagged inputs. With positive `mixture_smoothing_lambda`, `predict_markov` blends gate weights from adjacent rows. Only the statistical baseline in the table updates state probabilities after observing each outcome.
+Start a new `filter()` for each sequence using the same fitted model. `predict_then_observe` forecasts each row before using its outcome to update the next forecast.
 
-## Reproduce the results
-
-Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
-
-```bash
-git submodule update --init --recursive
-python -m pip install ./python-package pandas numba matplotlib
-python examples/benchmark_switching.py --download
-python examples/benchmark_switching.py --jobs 4
-python examples/plot_switching.py switching-output
+```python
+stream = model.filter()
+dist = stream.predict_then_observe(X[4000:], y[4000:])
+low, high = dist.interval(0.90)
+print(np.sqrt(np.mean((dist.mean - y[4000:]) ** 2)))
 ```
 
-For synthetic controls alone, skip the download and run `python examples/benchmark_switching.py --tasks visible latent constant --jobs 3`.
+For this example, RMSE is about 3.05 for independent rows and 1.54 for one-step forecasts. States persist, so recent outcomes help predict the next slope. For delayed outcomes, forecast with `stream.predict_distribution(X)` and call `stream.observe(X, y)` as consecutive labels arrive.
+
+## Comparison with LightGBM
+
+We tested eight configurations of official `lightgbm==4.6.0` with up to 1,000 trees each. We chose the configuration and tree count on calibration data and refit one booster on all three fitting blocks. Both models received the same splits. For one-step predictions, LightGBM could also use lagged targets and the previous inputs.
+
+| Evaluation | Splits | MoE task wins / losses | RMSE ratio | MAE ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Public data, grouped holdout | 75 | 8 / 7 | 1.002 | 1.022 |
+| Public data, time holdout with fixed models | 11 | 1 / 2 | 1.007 | 1.006 |
+| Public data, one-step forecasts | 12 | 3 / 1 | **0.896** | **0.800** |
+| Synthetic data, independent rows | 130 | 10 / 3 | 0.971 | 0.973 |
+| Synthetic data, one-step subset | 40 | 4 / 0 | 0.666 | 0.597 |
+
+Each ratio is the geometric mean of MoE error divided by single LightGBM error across tasks. Each task pools all its test rows. Below 1 favors MoE. Wins use RMSE. The 40 one-step synthetic splits reuse rows from the preceding group, giving 228 distinct splits in total.
+
+- For one-step forecasts, RMSE fell 19.4% for changes in compressor pressure and 16.6% for changes in office CO₂. It rose 0.05% for steel plant energy use.
+- For grouped data, RMSE fell 63.8% for naval propulsion degradation but rose to 4.39 times the baseline for yacht resistance. Small datasets can skip expert discovery.
+- Compute budgets differed. Across the 12 public one-step splits, median fit time was 10.1 seconds for MoE and 3.2 seconds for LightGBM including tuning.
 
 <details>
-<summary>General regression benchmark and previous evaluations</summary>
+<summary>All 22 public tasks by split (teal favors MoE, orange favors LightGBM)</summary>
 
-```bash
-python -m pip install xlrd==2.0.2 openpyxl==3.1.5
-python examples/benchmark.py --download
-python examples/benchmark.py --jobs 4
-```
-
-[Protocol (Japanese)](docs/moe/benchmark-protocol.ja.md) · [Summary CSV](bench_results/regression_v4/raw/summary.csv) · [v0.7](bench_results/v0_7_acceptance_FINAL.md) · [v0.8](bench_results/v0_8_acceptance_FINAL.md) · [500-trial search](bench_results/v0_8_search_FINAL.md) · [Partition regrowth](docs/v0.8/partition_regrow_design.md)
+![RMSE change on 98 public splits with pooled task scores on the right](bench_results/single_lgbm/accuracy.png)
 
 </details>
 
-## Documentation
+[Results with default settings and periodic refits](bench_results/single_lgbm/summary.csv) · [Scores by task](bench_results/single_lgbm/tasks.csv) · [Protocol and limitations (Japanese)](docs/moe/single-lightgbm.ja.md) · [Reproduce](examples/README.md)
 
-- **Configuration** · [Parameters and prediction API](docs/moe/parameters.md) · [Optuna](docs/moe/optuna-recipes.md) · [Migration guide](docs/moe/migration.md)
-- **Internals** · [Architecture and EM](docs/moe/architecture.md) · [SHAP](docs/moe/shap.md) · [Quantization](docs/moe/int8-compat.md)
-- **Design reviews (Japanese)** · [Review of 24 former settings](docs/moe/design-review.ja.md) · [Leaf budgets and time-based evaluation](docs/moe/release-review.ja.md)
+## Learn more
+
+- [Fitting, saving and resuming](docs/moe/residual.md) · [Migration guide](docs/moe/migration.md) · [Earlier additive and EM baselines (Japanese)](docs/moe/regime-opening.ja.md)
+- [Native `boosting="mixture"`](docs/moe/native.md) · [Parameters](docs/moe/parameters.md) · [Architecture and EM](docs/moe/architecture.md) · [SHAP](docs/moe/shap.md)
 
 ## License
 

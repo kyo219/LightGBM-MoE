@@ -1,5 +1,5 @@
 # coding: utf-8
-"""LightGBM-MoE: A regime-switching / mixture-of-experts extension of LightGBM.
+"""LightGBM-MoE for automatic mixture-of-experts regression.
 
 Based on LightGBM, Light Gradient Boosting Machine.
 Original contributors: https://github.com/lightgbm-org/LightGBM/graphs/contributors.
@@ -27,6 +27,9 @@ try:
 except ImportError:
     pass
 
+from ._regime_growth import fit_moe
+from ._regime_model import MoEFilter, MoERegressor
+from ._switching import PredictiveDistribution
 from .auto_k import select_num_experts
 from .diagnostics import diagnose_moe
 
@@ -52,6 +55,10 @@ __all__ = [
     "Sequence",
     "register_logger",
     "train",
+    "fit_moe",
+    "MoERegressor",
+    "MoEFilter",
+    "PredictiveDistribution",
     "cv",
     "LGBMModel",
     "LGBMRegressor",
