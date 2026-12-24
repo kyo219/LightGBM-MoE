@@ -2,9 +2,13 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Migration guide](docs/moe/migration.md)
+**English** · [日本語](README.ja.md)　[Quick start](#quick-start) · [Comparison with LightGBM](#comparison-with-lightgbm) · [Regression API](docs/moe/residual.md) · [Migration](docs/moe/migration.md)
 
-**LightGBM-MoE learns when different groups need different regressions.** `fit_moe` starts with a shared model and checks whether separate means and noise levels improve predictions on held-out rows. It chooses how many experts to keep. You supply neither the count nor the initial assignments.
+**LightGBM-MoE fits regressions for data where the same inputs can lead to different outcomes.** For example, a compressor's operating state can change both the relationship between sensor readings and pressure, and the size of the forecast errors.
+
+`fit_moe` starts with a shared model. It uses held-out data to decide whether to keep experts with different regressions or noise levels. It can retain a single regression. You do not need to specify the number of experts or their initial assignments.
+
+**Where it helped.** On four public tasks with feedback after each forecast, MoE had lower RMSE than a tuned single LightGBM model on three tasks. The geometric mean of the task RMSE ratios was 0.896. On 15 grouped tabular tasks the ratio was 1.002, essentially a tie.
 
 ## Quick start
 
@@ -17,7 +21,9 @@ git submodule update --init --recursive
 python -m pip install ./python-package
 ```
 
-In this example, the slope changes sign and the noise level changes with it. The model never sees `state`. Validation and calibration both contribute to fitting, so we reserve the last 1,000 rows for testing.
+Use a finite numeric feature matrix and a one-dimensional target. Training, validation and calibration require disjoint rows. All three blocks contribute to fitting, so keep a separate test set.
+
+In this example the slope changes sign and the noise level changes with it. The model never sees `state`.
 
 ```python
 import lightgbm_moe as lgb
@@ -35,35 +41,55 @@ model = lgb.fit_moe(
     calibration=(X[3500:4000], y[3500:4000]),
 )
 pred = model.predict(X[4000:])
-print(pred[:3])
+print(np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 ```
 
-`model.predict` treats each row independently. Use `model.predict_distribution(X)` for a predictive distribution.
+`predict` treats each row independently. Use `model.predict_distribution(X)` when you also need prediction intervals.
 
 ## Forecasting a sequence
 
-Start a new `model.filter()` for each sequence. When outcomes arrive one at a time, `predict_then_observe` forecasts each row before using that row’s outcome to update the next forecast.
+Start a new `filter()` for each sequence using the same fitted model. `predict_then_observe` forecasts each row before using its outcome to update the next forecast.
 
 ```python
 stream = model.filter()
 dist = stream.predict_then_observe(X[4000:], y[4000:])
 low, high = dist.interval(0.90)
-print(dist.mean[:3], low[:3], high[:3])
+print(np.sqrt(np.mean((dist.mean - y[4000:]) ** 2)))
 ```
 
-For delayed outcomes, forecast with `stream.predict_distribution(X)`, then advance with `stream.observe(X, y)` as consecutive labels arrive. See [saving, resuming and model selection](docs/moe/residual.md).
+For this example, RMSE is about 3.05 for independent rows and 1.54 for one-step forecasts. States persist, so recent outcomes help predict the next slope. For delayed outcomes, forecast with `stream.predict_distribution(X)` and call `stream.observe(X, y)` as consecutive labels arrive.
 
-## Evaluation
+## Comparison with LightGBM
 
-In the [prespecified evaluation](docs/moe/regime-opening.ja.md), the model achieved lower RMSE than the earlier additive model on 91 of 96 synthetic splits and 10 of 12 sensor periods. [Replay these splits](examples/README.md) to compare results.
+We tested eight configurations of official `lightgbm==4.6.0` with up to 1,000 trees each. We chose the configuration and tree count on calibration data and refit one booster on all three fitting blocks. Both models received the same splits. For one-step predictions, LightGBM could also use lagged targets and the previous inputs.
 
-For existing C++ models and `boosting="mixture"`, see the [native example and comparison](docs/moe/native.md).
+| Evaluation | Splits | MoE task wins / losses | RMSE ratio | MAE ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Public data, grouped holdout | 75 | 8 / 7 | 1.002 | 1.022 |
+| Public data, time holdout with fixed models | 11 | 1 / 2 | 1.007 | 1.006 |
+| Public data, one-step forecasts | 12 | 3 / 1 | **0.896** | **0.800** |
+| Synthetic data, independent rows | 130 | 10 / 3 | 0.971 | 0.973 |
+| Synthetic data, one-step subset | 40 | 4 / 0 | 0.666 | 0.597 |
 
-## Documentation
+Each ratio is the geometric mean of MoE error divided by single LightGBM error across tasks. Each task pools all its test rows. Below 1 favors MoE. Wins use RMSE. The 40 one-step synthetic splits reuse rows from the preceding group, giving 228 distinct splits in total.
 
-- **Configuration** · [Parameters and prediction API](docs/moe/parameters.md) · [Optuna](docs/moe/optuna-recipes.md) · [Migration guide](docs/moe/migration.md)
-- **Internals** · [Architecture and EM](docs/moe/architecture.md) · [SHAP](docs/moe/shap.md) · [Quantization](docs/moe/int8-compat.md)
-- **Design reviews (Japanese)** · [Review of 24 former settings](docs/moe/design-review.ja.md) · [Leaf budgets and time-based evaluation](docs/moe/release-review.ja.md)
+- For one-step forecasts, RMSE fell 19.4% for changes in compressor pressure and 16.6% for changes in office CO₂. It rose 0.05% for steel plant energy use.
+- For grouped data, RMSE fell 63.8% for naval propulsion degradation but rose to 4.39 times the baseline for yacht resistance. Small datasets can skip expert discovery.
+- Compute budgets differed. Across the 12 public one-step splits, median fit time was 10.1 seconds for MoE and 3.2 seconds for LightGBM including tuning.
+
+<details>
+<summary>All 22 public tasks by split (teal favors MoE, orange favors LightGBM)</summary>
+
+![RMSE change on 98 public splits with pooled task scores on the right](bench_results/single_lgbm/accuracy.png)
+
+</details>
+
+[Results with default settings and periodic refits](bench_results/single_lgbm/summary.csv) · [Scores by task](bench_results/single_lgbm/tasks.csv) · [Protocol and limitations (Japanese)](docs/moe/single-lightgbm.ja.md) · [Reproduce](examples/README.md)
+
+## Learn more
+
+- [Fitting, saving and resuming](docs/moe/residual.md) · [Migration guide](docs/moe/migration.md) · [Earlier additive and EM baselines (Japanese)](docs/moe/regime-opening.ja.md)
+- [Native `boosting="mixture"`](docs/moe/native.md) · [Parameters](docs/moe/parameters.md) · [Architecture and EM](docs/moe/architecture.md) · [SHAP](docs/moe/shap.md)
 
 ## License
 

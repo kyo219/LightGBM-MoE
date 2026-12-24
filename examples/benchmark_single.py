@@ -100,8 +100,8 @@ def rolling(booster, choice, x, y, test, labels, starts):
             else:
                 past = ix[max(offset - WINDOW, 0) : offset]
                 n = WINDOW - len(past)
-                tx = np.concatenate([x[len(x) - n :], test[past]])
-                ty = np.concatenate([y[len(y) - n :], labels[past]])
+                tx = np.concatenate([x[max(0, len(x) - n) :], test[past]])
+                ty = np.concatenate([y[max(0, len(y) - n) :], labels[past]])
                 current = train_single(tx, ty, choice)
             block = ix[offset : offset + STEP]
             result[block] = forecast(current, test[block])
@@ -121,6 +121,8 @@ def evaluate(job, data):
     x, y, parts, starts = data
     train, valid, cal, test = parts
     idx = np.concatenate(parts)
+    if np.any((idx < 0) | (idx >= len(y))):
+        raise ValueError(f"Invalid index in {job}")
     if len(idx) != len(np.unique(idx)) or (
         job[0] != "grouped" and (np.diff(idx) <= 0).any()
     ):

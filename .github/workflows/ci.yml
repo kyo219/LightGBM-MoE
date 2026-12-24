@@ -38,10 +38,11 @@ jobs:
         with:
           python-version: '3.14'
       - name: Build and install the Python package
-        run: python -m pip install ./python-package pytest matplotlib
+        run: python -m pip install ./python-package pytest matplotlib pandas lightgbm==4.6.0
       - name: Test mixture models, initialization and diagnostics
         run: |
           python -m pytest -q -rs \
+            tests/python_package_test/test_single_benchmark.py \
             tests/python_package_test/test_mixture*.py \
             tests/python_package_test/test_uniform_symmetry_breaker.py \
             tests/python_package_test/test_regime_evolution_viz.py
