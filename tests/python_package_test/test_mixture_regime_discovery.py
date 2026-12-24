@@ -84,7 +84,7 @@ def test_partial_window_and_active_experts_survive_restart(sequence, tmp_path):
             break
         stream.save_model(path)
         record = json.loads(path.read_text())
-        assert record["format"] == "adaptive-regime-filter-v3"
+        assert record["format"] == "adaptive-regime-filter-v4"
         assert record["model"]["format"] == "adaptive-regimes-v2"
         assert isinstance(record["discovery"], dict)
         resumed = AdaptiveRegimeFilter.load_model(path)

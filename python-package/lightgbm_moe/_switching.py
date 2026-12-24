@@ -102,7 +102,10 @@ class PredictiveDistribution:
         # Invert the lower tail of sign * Y. The component quantiles bracket it.
         means = sign * self.component_means
         endpoints = means + ndtri(tail) * self.scales
-        lo, hi = endpoints.min(axis=1), endpoints.max(axis=1)
+        # Components admitted later in a batch have zero mass on these rows.
+        active = self.probabilities > 0
+        lo = np.where(active, endpoints, np.inf).min(axis=1)
+        hi = np.where(active, endpoints, -np.inf).max(axis=1)
         if len(self.scales) > 1:
             for _ in range(56):
                 mid = 0.5 * lo + 0.5 * hi

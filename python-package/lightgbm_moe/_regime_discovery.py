@@ -480,8 +480,8 @@ def advance(branch, x, y, previous, state):
     """Publish neither state if any observed block is invalid."""
     if not len(y):
         result, previous = branch.distribution(x, y, previous)
-        return result, previous, state
-    chunks = []
+        return result, previous, state, []
+    chunks, changes = [], []
     start = 0
     while start < len(y):
         used = 0 if state.rows is None else len(state.rows)
@@ -493,7 +493,9 @@ def advance(branch, x, y, previous, state):
         base, previous = branch.distribution(x[part], y[part] - shift, previous)
         chunks.append(shifted(base, shift))
         state = state.observe(x[part], y[part], base)
-        start += size
+        start += len(y[part])
+        if state.rows is None:
+            changes.append(start)
     result = (
         chunks[0]
         if len(chunks) == 1
@@ -504,4 +506,4 @@ def advance(branch, x, y, previous, state):
             np.vstack([b.component_means for b in chunks]),
         )
     )
-    return result, previous, state
+    return result, previous, state, changes
