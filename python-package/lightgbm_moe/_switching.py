@@ -91,7 +91,17 @@ class PredictiveDistribution:
     def logpdf(self, y):
         """Return the natural log predictive density for each target."""
         error = _targets(y, len(self.mean))[:, None] - self.component_means
-        return logsumexp(_log_density(error, self.scales), b=self.probabilities, axis=1)
+        density = _log_density(error, self.scales)
+        # A component with the largest density can have subnormal mass.
+        # Weighted logsumexp can then overflow when it divides by that mass.
+        small = ((self.probabilities > 0) & (self.probabilities < np.finfo(float).tiny)).any(axis=1)
+        if not small.any():
+            return logsumexp(density, b=self.probabilities, axis=1)
+        result = np.empty(len(error))
+        with np.errstate(divide="ignore"):
+            result[small] = logsumexp(density[small] + np.log(self.probabilities[small]), axis=1)
+        result[~small] = logsumexp(density[~small], b=self.probabilities[~small], axis=1)
+        return result
 
     def cdf(self, y):
         """Return the predictive cumulative probability at each target."""

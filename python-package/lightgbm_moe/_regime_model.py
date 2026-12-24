@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from . import _regime_birth as birth
+from . import _regime_calibration as calibration
 from . import _regime_discovery as discovery
 from ._regime_filter import forecast, forward, project
 from ._regime_weights import current_weights, update_weights, validate_state
@@ -14,6 +15,8 @@ from ._switching import PredictiveDistribution, SwitchingRegressor, _log_density
 from .basic import Booster
 from .local_growth import pred
 
+_V3 = "adaptive-regimes-v3"
+_FILTER_V7 = "adaptive-regime-filter-v7"
 _FORMAT = "adaptive-regimes-v2"
 _V1 = "adaptive-regimes-v1"
 _FILTER_FORMAT = "adaptive-regime-filter-v6"
@@ -532,6 +535,14 @@ def _members(branch):
 class AdaptiveRegimeRegressor:
     """Independent predictions and an optional ordered model for each new sequence."""
 
+    # Defaults also apply to earlier pickled regressors.
+    _opening = None
+    _calibration = None
+
+    @property
+    def _extended(self):
+        return self._opening is not None or self._calibration is not None
+
     def __init__(self, static: _Branch | _Portfolio, ordered: _Branch | _Dynamic | _Portfolio, history):
         if static.width != ordered.width or not _independent(static):
             raise ValueError("Inconsistent regime width or static branch")
@@ -544,16 +555,20 @@ class AdaptiveRegimeRegressor:
     @property
     def selection(self):
         """Return members and initial weights. Counts, kinds and sources describe the largest initial member."""
+        first = self._opening or self._ordered
+        members = _members(self._ordered)
+        if self._opening:
+            members = [*_members(first), *(dict(m, weight=0.0) for m in members)]
         return {
             "static": self._static.kind,
-            "ordered": self._ordered.kind,
+            "ordered": first.kind,
             "static_count": self._static.count,
-            "ordered_count": self._ordered.count,
+            "ordered_count": first.count,
             "static_source": self._static.source,
-            "ordered_source": self._ordered.source,
+            "ordered_source": first.source,
             "static_members": _members(self._static),
-            "ordered_members": _members(self._ordered),
-            "lag": self._ordered.lag,
+            "ordered_members": members,
+            "lag": first.lag,
         }
 
     def predict_distribution(self, x):
@@ -570,7 +585,9 @@ class AdaptiveRegimeRegressor:
 
     def _record(self):
         return {
-            "format": _FORMAT,
+            "format": _V3 if self._extended else _FORMAT,
+            **({"calibration": self._calibration} if self._calibration else {}),
+            **({"opening": self._opening.model._record()} if self._opening else {}),
             "static": self._static._record(),
             "ordered": None if self._ordered is self._static else self._ordered._record(),
             "history": self.history,
@@ -582,16 +599,64 @@ class AdaptiveRegimeRegressor:
 
     @classmethod
     def _restore(cls, obj):
-        if obj.get("format") not in (_FORMAT, _V1):
+        if obj.get("format") not in (_V3, _FORMAT, _V1) or len({"opening", "calibration"}.intersection(obj)) != int(
+            obj.get("format") == _V3
+        ):
             raise ValueError("Unsupported adaptive regime format")
         static = _restore_branch(obj["static"])
         ordered = static if obj["ordered"] is None else _restore_branch(obj["ordered"])
-        return cls(static, ordered, obj["history"])
+        result = cls(static, ordered, obj["history"])
+        if "calibration" in obj:
+            result._calibration = calibration._Scale.restore(obj["calibration"])
+        if "opening" in obj:
+            m = _Mixture._restore(obj["opening"])
+            if (
+                len(m.center) != ordered.width
+                or m.gate is not None
+                or m.intervals is not None
+                or any(tree is not None for tree in m.forests)
+            ):
+                raise ValueError("Invalid compact model")
+            result._opening = _Branch("compact", m)
+        return result
 
     @classmethod
     def load_model(cls, filename):
         """Load a trusted adaptive regime model."""
-        return cls._restore(_read(filename, (_FORMAT, _V1)))
+        return cls._restore(_read(filename, (_V3, _FORMAT, _V1)))
+
+
+def _handoff(first, second, stop):
+    """Use separate zero-mass columns on either side of a causal handoff."""
+    if stop == len(second.mean):
+        return first
+    scales = np.r_[first.scales, second.scales]
+    order = scales.argsort(kind="stable")
+    p = np.zeros((len(second.mean), len(scales)))
+    columns = len(first.scales)
+    p[:stop, :columns] = first.probabilities[:stop]
+    p[stop:, columns:] = second.probabilities[stop:]
+    means = np.column_stack([first.component_means, second.component_means])
+    return PredictiveDistribution(
+        np.r_[first.mean[:stop], second.mean[stop:]], p[:, order], scales[order], means[:, order]
+    )
+
+
+def _opening_forecast(branch, state, x, y, result, *, first_change, changed):
+    previous, evidence = state
+    d, posterior = branch.distribution(x, y, previous)
+    # A one-sided likelihood ratio for doubled noise. Cap the contribution
+    # of any one observation so isolated spikes do not end the opening.
+    wider = PredictiveDistribution(d.mean, d.probabilities, d.scales * 2, d.component_means)
+    gains = np.clip(wider.logpdf(y) - d.logpdf(y), -4, 4)
+    stop = first_change
+    for i, gain in enumerate(gains[:stop]):
+        evidence = max(0.0, evidence + gain)
+        if evidence >= 12:
+            stop = i + 1
+            changed = True
+            break
+    return _handoff(d, result, stop), None if changed else (posterior, evidence)
 
 
 class AdaptiveRegimeFilter:
@@ -602,6 +667,8 @@ class AdaptiveRegimeFilter:
         self._previous = None
         self._discovery = discovery._Discovery()
         self._tracker = birth._Tracker()
+        self._opening = (None, 0.0) if model._opening else None
+        self._calibration = calibration._State.start() if model._calibration else None
 
     @property
     def states(self):
@@ -634,18 +701,25 @@ class AdaptiveRegimeFilter:
     def weights(self):
         """Return the next forecast's weights in ordered_members order."""
         branch = self._model._ordered
-        if not isinstance(branch, _Portfolio):
-            return np.ones(1)
-        if self._previous is None:
-            return branch.weights.copy()
-        return current_weights(branch.weights, self._previous[1]).copy()
+        if isinstance(branch, _Portfolio):
+            w = current_weights(branch.weights, None if self._previous is None else self._previous[1]).copy()
+        else:
+            w = np.ones(1)
+        if not self._model._opening:
+            return w
+        return np.r_[0.0, w] if self._opening is None else np.r_[1.0, np.zeros_like(w)]
 
     def predict_distribution(self, x):
         """Forecast without updating. AR intervals use one-step innovation scales at every horizon."""
         branch = self._model._ordered
         x = _features(x, branch.width)
+        if self._opening is not None:
+            return self._model._opening.distribution(x, previous=self._opening[0])[0]
         base = branch.distribution(x, previous=self._previous)[0]
-        return self._tracker.predict(x, discovery.shifted(base, self._discovery.shift(x)))
+        result = self._tracker.predict(x, discovery.shifted(base, self._discovery.shift(x)))
+        if self._calibration:
+            return self._calibration.forecast(self._model._calibration, result, self._model.predict(x))[0]
+        return result
 
     def predict(self, x):
         """Return forecast means without advancing the stream."""
@@ -657,7 +731,21 @@ class AdaptiveRegimeFilter:
         x = _features(x, branch.width)
         y = _targets(y, len(x))
         base, previous, updated, changes = discovery.advance(branch, x, y, self._previous, self._discovery)
-        result, tracker = self._tracker.advance(x, y, base, self._discovery.seen, changes)
+        result, tracker, first_change = self._tracker.advance(x, y, base, self._discovery.seen, changes)
+        if self._opening is not None:
+            result, self._opening = _opening_forecast(
+                self._model._opening,
+                self._opening,
+                x,
+                y,
+                result,
+                first_change=first_change,
+                changed=bool(changes or tracker.laws),
+            )
+        elif self._calibration:
+            result, self._calibration = self._calibration.forecast(
+                self._model._calibration, result, self._model.predict(x), y
+            )
         self._previous, self._discovery, self._tracker = previous, updated, tracker
         return result
 
@@ -668,7 +756,11 @@ class AdaptiveRegimeFilter:
     def save_model(self, filename):
         """Save the model and filter, including up to 191 recent inputs and targets. Treat as observation data."""
         record = {
-            "format": _FILTER_FORMAT
+            **({"opening": self._opening} if self._model._opening else {}),
+            **({"calibration": self._calibration} if self._calibration else {}),
+            "format": _FILTER_V7
+            if self._model._extended
+            else _FILTER_FORMAT
             if self._tracker.revised
             else _FILTER_V5
             if any(law.tree is not None for law in self._tracker.laws)
@@ -683,17 +775,50 @@ class AdaptiveRegimeFilter:
     @classmethod
     def load_model(cls, filename):
         """Resume a trusted filter checkpoint."""
-        obj = _read(filename, (_FILTER_FORMAT, _FILTER_V5, _FILTER_V4, _FILTER_V3, _FILTER_V2, _FILTER_V1))
+        obj = _read(filename, (_FILTER_V7, _FILTER_FORMAT, _FILTER_V5, _FILTER_V4, _FILTER_V3, _FILTER_V2, _FILTER_V1))
         result = cls(AdaptiveRegimeRegressor._restore(obj["model"]))
         result._previous = _restore_state(result._model._ordered, obj["previous"])
-        if obj["format"] in (_FILTER_FORMAT, _FILTER_V5, _FILTER_V4, _FILTER_V3):
+        if obj["format"] in (_FILTER_V7, _FILTER_FORMAT, _FILTER_V5, _FILTER_V4, _FILTER_V3):
             result._discovery = discovery.restore(obj.get("discovery"), result._model._ordered)
-        if obj["format"] in (_FILTER_FORMAT, _FILTER_V5, _FILTER_V4):
+        if obj["format"] in (_FILTER_V7, _FILTER_FORMAT, _FILTER_V5, _FILTER_V4):
             result._tracker = birth.restore(
                 obj.get("tracker"),
                 result._model._ordered.width,
                 result._discovery.seen,
-                trees=obj["format"] == _FILTER_V5,
-                revised=obj["format"] == _FILTER_FORMAT,
+                trees=None if obj["format"] == _FILTER_V7 else obj["format"] == _FILTER_V5,
+                revised=obj["format"] == _FILTER_FORMAT
+                or (
+                    obj["format"] == _FILTER_V7 and isinstance(obj.get("tracker"), dict) and "updates" in obj["tracker"]
+                ),
             )
+        if (
+            (obj["format"] == _FILTER_V7) != result._model._extended
+            or ("opening" in obj) != bool(result._model._opening)
+            or ("calibration" in obj) != bool(result._model._calibration)
+        ):
+            raise ValueError("Inconsistent filter format")
+        if result._model._calibration:
+            result._calibration = calibration._State.restore(obj["calibration"])
+            if result._calibration.gram[0, 0] != 64 + result._discovery.seen:
+                raise ValueError("Inconsistent calibration observation count")
+        if result._model._opening:
+            state = obj["opening"]
+            seen = result._discovery.seen
+            if state is None:
+                if not seen:
+                    raise ValueError("Missing compact filter state")
+                result._opening = None
+            else:
+                if (
+                    not isinstance(state, list)
+                    or len(state) != 2
+                    or type(state[1]) not in (float, int)
+                    or not 0 <= state[1] < 12
+                    or result._tracker.laws
+                    or result._discovery.discoveries
+                    or (not seen and state != [None, 0])
+                ):
+                    raise ValueError("Invalid compact filter state")
+                posterior = _restore_state(result._model._opening, state[0], observed=bool(seen))
+                result._opening = (posterior, state[1])
         return result

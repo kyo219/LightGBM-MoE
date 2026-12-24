@@ -5,7 +5,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy.special import logsumexp
 
-from . import _regime_refit
+from . import _regime_compact, _regime_refit
+from ._regime_calibration import _Scale
 from ._regime_filter import forward, smooth
 from ._regime_model import AdaptiveRegimeRegressor, _Branch, _Dynamic, _Intervals, _Mixture
 from ._regime_selection import select as _select
@@ -591,9 +592,31 @@ def _fit_guarded(x, y, *, validation, calibration, audit=False):
     _regime_refit.extend_persistent(train, response, options, static, ordered)
     result = _combine(static, ordered, c[cut:], target[cut:], options.history, audit=audit)
     features, labels = np.vstack([train, c]), np.r_[response, target]
+
+    def finish(m, candidates):
+        # Compare before any candidate has been refit on the confirmation labels.
+        choice = _regime_compact.select(
+            candidates, m._ordered, features, labels, train=len(train), cut=len(train) + cut
+        )
+        fitted = _regime_refit.finish(m, features, labels, len(c), len(c) - cut)
+        if choice is not None:
+            fitted._opening, details = choice
+            fitted.history.append(
+                {"mode": "ordered", "action": "compact", "count": fitted._opening.count, "accepted": True, **details}
+            )
+        else:
+            predicted = m._ordered.distribution(c[cut:], target[cut:])[0]
+            fitted._calibration = _Scale.estimate(predicted, target[cut:])
+            if fitted._calibration:
+                fitted.history.append({"mode": "ordered", "action": "calibrate", "accepted": True})
+        return fitted
+
     if audit:
-        return tuple(_regime_refit.finish(m, features, labels, len(c), len(c) - cut) for m in result)
-    return _regime_refit.finish(result, features, labels, len(c), len(c) - cut)
+        full, without_ar_em, without_growth = result
+        # Do not reintroduce the removed mixture seeds in the ablation.
+        single = [b for b in ordered if b.source == "single"]
+        return finish(full, ordered), finish(without_ar_em, ordered), finish(without_growth, single)
+    return finish(result, ordered)
 
 
 def fit_adaptive_regimes(x, y, *, validation, calibration):

@@ -374,8 +374,10 @@ class _Tracker:
 
     def advance(self, x, y, base, seen, changes):
         if not len(y):
-            return self.predict(x, base), self
+            return self.predict(x, base), self, 0
         state = self
+        # The first admission can be retired later in the same call.
+        first_change = min(changes, default=len(y))
         lp = base.logpdf(y)
         stdev = base.std
         # A batch can span multiple generations. Preserve the probabilities
@@ -405,6 +407,8 @@ class _Tracker:
                 reset = stop in changes and not state.laws
                 if len(rows) == _WINDOW:
                     state = state._review(rows, seen + stop, changes[stop] if reset else None)
+                    if state.laws:
+                        first_change = min(first_change, stop)
                     for law in state.laws:
                         if law not in weights:
                             weights[law] = np.zeros(len(x))
@@ -414,8 +418,8 @@ class _Tracker:
                     state = replace(state, rows=rows)
                 start = stop
         if not weights:
-            return base, state
-        return _combine(base, x, tuple(weights), np.column_stack(list(weights.values()))), state
+            return base, state, first_change
+        return _combine(base, x, tuple(weights), np.column_stack(list(weights.values()))), state, first_change
 
     def _review(self, rows, seen, revision):
         if len(self.laws) < _MAX:
@@ -484,7 +488,7 @@ def restore(obj, width, seen, *, trees=False, revised=False):
         if not isinstance(item, dict):
             raise ValueError("Invalid online state")
         fields = {"created_at", "scale", "beta", "gate"}
-        if (trees or revised) and "tree" in item:
+        if (trees is not False or revised) and "tree" in item:
             fields.add("tree")
         if set(item) != fields:
             raise ValueError("Invalid online state")
