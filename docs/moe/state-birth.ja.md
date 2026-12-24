@@ -1,5 +1,7 @@
 # 配備後に、平均も分散も異なる状態を発見できるか
 
+この記録は線形回帰を追加できる版の評価です。[独立したLightGBMを持つ状態の追加と評価](nonlinear-states.ja.md)も参照してください。
+
 **学習中に存在しなかった回帰関係が現れる合成80分割で、前版より変化後のRMSEが全件で下がった。4条件平均で32.2%改善した。** 分散だけを変えた80分割では、点予測は変わらず、予測分布の負対数密度が全件で改善した。既存の実測データでRMSEが改善したのは圧力の2分割だけだった。
 
 [前版で残った課題](online-regimes.ja.md) · [評価計画と再現手順](../../bench_results/state_birth/plan.ja.md) · [200分割の記録](../../bench_results/state_birth/test.csv) · [全条件の集計](../../bench_results/state_birth/comparisons.csv) · [実装](../../python-package/lightgbm_moe/_regime_birth.py)

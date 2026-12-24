@@ -59,3 +59,15 @@ PYTHONPATH="$out/reference" python "$study" "$out/cache" --verify --suite histor
 python "$study" "$out/cache" --score "$out/results" --suite history
 python "$study" --report "$out/results" --suite all
 ```
+
+[開発例の図](../../examples/plot_nonlinear_states.py)はmatplotlibを追加し、`python examples/plot_nonlinear_states.py "$out/results"` で再現する。描画前に全行のRMSEと負対数予測密度を照合する。
+
+## 採点後の再生確認
+
+主表は `e7b2f20b` の一括予測から作成した。採点後に同じテスト行を小分けにして再生したところ、`mixed/108105` の1分割で加法モデルの行列積の丸め順により、学習行上で同じ領域を選ぶ2つの閾値の選択が変わった。`1d080680` で加法モデルにも同じ固定サイズの行列演算を適用した。学習器の採用基準、データ、評価指標は変更していない。
+
+`curves_test` の最初の乱数では全10条件を1行ずつ、残りは1、9、44、65、173、513行の長さから選んで順に渡す。一括処理との平均、標準偏差、対数予測密度の最大絶対差を[分割別に保存](chunk_check.csv)し、1e−8を超えた場合は検査を失敗させる。
+
+```bash
+python "$study" "$out/cache" --suite curves_test --check-chunks "$out/results"
+```

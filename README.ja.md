@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/state-birth.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [最新の検証](docs/moe/nonlinear-states.ja.md) · [回帰API](docs/moe/residual.md) · [従来の4方式比較](#4方式の比較)
 
 **LightGBM-MoE は、共有の木だけでは予測しにくい領域を見つけ、そこで専門家による補正を加える回帰ライブラリです。** `fit_experts` に訓練・検証・確認用のデータを渡すと、専門家の人数、探索の深さ、担当の切り替え方、共有の木との混合比を自動で決めます。学習時に指定するハイパーパラメータはありません。
 
@@ -72,11 +72,11 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 入力だけなら `model.predict(X_test)` を使います。次の行の予測までに正解が届くなら、`stream = model.filter()` で系列を開始し、`stream.predict_then_observe(X_test, y_test)` で各行を予測してから正解を反映します。複数の方式が残ると、過去の誤差に応じて重みが変わります。採用した方式は `model.selection["ordered_members"]`、次の予測の重みは `stream.weights` で確認できます。
 
-運用中も最短192件の正解から、最大4人の局所補正に加えて、独自の回帰式や分散を持つ状態を最大3個追加できます。追加の設定はありません。現在の補正は `stream.experts`、補正の累計採用数は `stream.discoveries`、新しい状態の係数・標準偏差・事後確率は `stream.states` で確認できます。**フィルターの保存ファイルは直近最大191行の入力と正解を含みます。** フィルターの観測履歴を含めずに共有するときは `model.save_model(path)` を使います。
+運用中も最短192件の正解から、最大4人の局所補正に加えて、独自の平均や分散を持つ状態を最大3個追加できます。新しい平均には線形回帰と独立したLightGBMを試します。追加の設定はありません。現在の補正は `stream.experts`、補正の累計採用数は `stream.discoveries`、新しい状態の種類・標準偏差・事後確率は `stream.states` で確認できます。**フィルターの保存ファイルは直近最大191行の入力と正解を含みます。** フィルターの観測履歴を含めずに共有するときは `model.save_model(path)` を使います。
 
-実装固定後の合成200分割のうち、回帰式が変わる80分割では変化後のRMSEが前版より全件で改善しました。10条件の平均で名目90%区間の被覆率は62.4%から87.2%に上がりました。既存941分割では点予測が2件で改善し、負対数予測密度は11件で悪化しました。
+新しい非線形の関係が現れる合成140分割で、前版に比べて変化後のRMSEと負対数予測密度はともに135勝5同点でした。7条件平均でRMSEは21.5%改善しました。対照60分割と既存1,221分割は全件同点で、実測での改善は未確認です。
 
-[新しい状態を学ぶ仕組みと限界](docs/moe/state-birth.ja.md) · [運用後に新しい関係を発見できるか](docs/moe/online-regimes.ja.md) · [旧加法型との比較](docs/moe/without-em.ja.md) · [初代EMとの比較](docs/moe/native-challenge.ja.md) · [学習と保存のAPI](docs/moe/residual.md#growing-the-number-of-regressions)
+[木を持つ状態の発見と検証](docs/moe/nonlinear-states.ja.md) · [新しい状態を学ぶ仕組みと限界](docs/moe/state-birth.ja.md) · [運用後に新しい関係を発見できるか](docs/moe/online-regimes.ja.md) · [旧加法型との比較](docs/moe/without-em.ja.md) · [初代EMとの比較](docs/moe/native-challenge.ja.md) · [学習と保存のAPI](docs/moe/residual.md#growing-the-number-of-regressions)
 
 ## 2状態の回帰を試す場合
 
@@ -233,7 +233,7 @@ print("RMSE", np.sqrt(np.mean((pred - y[4000:]) ** 2)))
 
 ## 評価の再現
 
-数値回帰の比較は[配備後の状態追加](bench_results/state_birth/plan.ja.md#再現手順)、[配備後の専門家の追加と統合](bench_results/online_revision/plan.ja.md#再現)、[初代EMとの比較](docs/moe/native-challenge.ja.md#再現)、[状態別の自己回帰](docs/moe/regime-guard.ja.md#再現)、[専門家の分裂・統合](docs/moe/regime-growth.ja.md#再現)、[状態別回帰](docs/moe/regimes.ja.md#再現)、[分散の切り替え](docs/moe/switching-scale.ja.md#再現)、[学習後の発見](docs/moe/adaptive-stream.ja.md#再現)、[正解到着後の調整](docs/moe/monitor.ja.md#再現)、[非線形の補正](docs/moe/agreement.ja.md#再現)、[共有木からの探索](docs/moe/tree-first.ja.md#再現)、[弱い傾きの探索](docs/moe/sparse.ja.md#再現)、[反復学習](docs/moe/evolution.ja.md#再現)、[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
+数値回帰の比較は[木を持つ状態の追加](bench_results/nonlinear_states/plan.ja.md#再現手順)、[配備後の状態追加](bench_results/state_birth/plan.ja.md#再現手順)、[配備後の専門家の追加と統合](bench_results/online_revision/plan.ja.md#再現)、[初代EMとの比較](docs/moe/native-challenge.ja.md#再現)、[状態別の自己回帰](docs/moe/regime-guard.ja.md#再現)、[専門家の分裂・統合](docs/moe/regime-growth.ja.md#再現)、[状態別回帰](docs/moe/regimes.ja.md#再現)、[分散の切り替え](docs/moe/switching-scale.ja.md#再現)、[学習後の発見](docs/moe/adaptive-stream.ja.md#再現)、[正解到着後の調整](docs/moe/monitor.ja.md#再現)、[非線形の補正](docs/moe/agreement.ja.md#再現)、[共有木からの探索](docs/moe/tree-first.ja.md#再現)、[弱い傾きの探索](docs/moe/sparse.ja.md#再現)、[反復学習](docs/moe/evolution.ja.md#再現)、[自動選択](docs/moe/automatic.ja.md#再現)、[測定誤差と境界の幅](docs/moe/boundary-noise.ja.md#比較条件と再現)、[混合後の選択](docs/moe/blend-selection.ja.md#比較条件と再現)、[経路を残す条件](docs/moe/continuation.ja.md#比較条件と再現)、[2段目までの先読み](docs/moe/lookahead.ja.md#再現)、[専門家の効果と発見順](docs/moe/expert-value.ja.md#再現)と[境界の再探索](docs/moe/joint-routing.ja.md#再現)の手順で再現できます。以下は従来の4方式比較です。
 
 この版のリポジトリ直下で実行します。`--download` で公開データを取得し、後続のコマンドで `switching-output/` に CSV と3枚の図を生成します。
 
