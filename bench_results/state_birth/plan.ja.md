@@ -51,3 +51,5 @@ PYTHONPATH="$out/before" python examples/benchmark_state_birth.py "$out/cache" -
 python examples/benchmark_state_birth.py "$out/cache" --score "$out/results" --suite old
 python examples/benchmark_state_birth.py --report "$out/results" --suite all
 ```
+
+[図の再現](../../examples/plot_state_birth.py)には開発用の `pilot.csv` を含むディレクトリを指定して `python examples/plot_state_birth.py "$out/results"` を実行する。

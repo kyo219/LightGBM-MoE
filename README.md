@@ -2,7 +2,7 @@
 
 # LightGBM-MoE
 
-**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/online-regimes.ja.md) · [Native mixture comparison](#four-way-comparison)
+**English** · [日本語](README.ja.md)  |  [Quick start](#quick-start) · [Regression API](docs/moe/residual.md) · [Benchmark](docs/moe/state-birth.ja.md) · [Native mixture comparison](#four-way-comparison)
 
 **LightGBM-MoE learns local corrections where shared trees miss a change in slope.** Pass training, validation and calibration data to `fit_experts`. It chooses the number of experts, search depth, transition widths and blend weights automatically. The training API has no tuning parameters.
 
@@ -72,11 +72,11 @@ Use `model = lgb.fit_adaptive_regimes(X, y, validation=(Xv, yv), calibration=(Xc
 
 Call `model.predict(X_test)` for independent rows. When each outcome arrives before the next prediction, start a sequence with `stream = model.filter()`. Call `stream.predict_then_observe(X_test, y_test)` to forecast each row before observing its target. If several methods survive selection, their weights adapt to past errors. Inspect `model.selection["ordered_members"]` and `stream.weights` for the methods and their weights for the next forecast.
 
-If new relationships appear after deployment, the filter can add, merge and remove up to four online corrections. The first admission takes at least 192 observed targets. There are no extra settings. Inspect `stream.experts` for the current rules and `stream.discoveries` for the total number added. **Filter checkpoints can contain up to 191 recent feature rows and residuals.** Use `model.save_model(path)` to share the fitted model without this observation history.
+After at least 192 observed targets, a filter can learn up to four local corrections and up to three new states with their own regressions or noise scales. There are no extra settings. Inspect `stream.experts` for the current corrections, `stream.discoveries` for their cumulative count and `stream.states` for the new states and their posterior probabilities. **Filter checkpoints contain up to 191 recent inputs and targets.** Use `model.save_model(path)` to share a fitted model without this stream history.
 
-On 200 synthetic splits scored after freezing the implementation, sequential RMSE improved on 90 splits and tied on 110 against the earlier switching filter. Against online additive discovery it won 198 and lost two. When only noise increased, nominal 90% intervals covered just 52.3% of outcomes.
+On 200 new synthetic splits, post-change RMSE improved on all 80 splits with new regressions. Across ten scenarios, average coverage of nominal 90% intervals rose from 62.4% to 87.2%. On 941 earlier splits, two point forecasts improved and negative log predictive density worsened on 11 splits.
 
-[Discovery after deployment (Japanese)](docs/moe/online-regimes.ja.md) · [Earlier additive comparison](docs/moe/without-em.ja.md) · [Original EM comparison](docs/moe/native-challenge.ja.md) · [Training and checkpoints](docs/moe/residual.md#growing-the-number-of-regressions)
+[Online states and limitations (Japanese)](docs/moe/state-birth.ja.md) · [Discovery after deployment (Japanese)](docs/moe/online-regimes.ja.md) · [Earlier additive comparison](docs/moe/without-em.ja.md) · [Original EM comparison](docs/moe/native-challenge.ja.md) · [Training and checkpoints](docs/moe/residual.md#growing-the-number-of-regressions)
 
 ## When you want to test two regressions
 
@@ -233,7 +233,7 @@ In a previous comparison on [six other public datasets](docs/moe/benchmark-resul
 
 ## Reproduce the results
 
-See the protocols for [discovering and merging rules](bench_results/online_revision/plan.ja.md#再現), [the original EM comparison](docs/moe/native-challenge.ja.md#再現), [switching autoregressions](docs/moe/regime-guard.ja.md#再現), [growing and pruning experts](docs/moe/regime-growth.ja.md#再現), [state-specific regressions](docs/moe/regimes.ja.md#再現), [switching residual scales](docs/moe/switching-scale.ja.md#再現), [online discovery](docs/moe/adaptive-stream.ja.md#再現), [feedback](docs/moe/monitor.ja.md#再現), [nonlinear corrections](docs/moe/agreement.ja.md#再現), [tree-first discovery](docs/moe/tree-first.ja.md#再現), [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
+See the protocols for [online states](bench_results/state_birth/plan.ja.md#再現手順), [discovering and merging rules](bench_results/online_revision/plan.ja.md#再現), [the original EM comparison](docs/moe/native-challenge.ja.md#再現), [switching autoregressions](docs/moe/regime-guard.ja.md#再現), [growing and pruning experts](docs/moe/regime-growth.ja.md#再現), [state-specific regressions](docs/moe/regimes.ja.md#再現), [switching residual scales](docs/moe/switching-scale.ja.md#再現), [online discovery](docs/moe/adaptive-stream.ja.md#再現), [feedback](docs/moe/monitor.ja.md#再現), [nonlinear corrections](docs/moe/agreement.ja.md#再現), [tree-first discovery](docs/moe/tree-first.ja.md#再現), [single-slope search](docs/moe/sparse.ja.md#再現), [repeated discovery](docs/moe/evolution.ja.md#再現), [automatic selection](docs/moe/automatic.ja.md#再現), [noisy boundaries](docs/moe/boundary-noise.ja.md#比較条件と再現), [selection after blending](docs/moe/blend-selection.ja.md#比較条件と再現), [adaptive continuation](docs/moe/continuation.ja.md#比較条件と再現), [two-step search](docs/moe/lookahead.ja.md#再現), [expert search and order](docs/moe/expert-value.ja.md#再現) and [boundary revision](docs/moe/joint-routing.ja.md#再現) to reproduce the regression studies. The commands below run the native mixture benchmark.
 
 Run from the root of this checkout. The download step fetches the public datasets. The next commands write CSVs and three figures to `switching-output/`.
 
