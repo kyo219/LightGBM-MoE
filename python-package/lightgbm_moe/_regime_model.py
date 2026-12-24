@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import _regime_discovery as discovery
 from ._regime_filter import forecast, forward
 from ._regime_weights import current_weights, update_weights, validate_state
 from ._switching import PredictiveDistribution, SwitchingRegressor, _log_density, _read, _targets
@@ -14,7 +15,8 @@ from .local_growth import pred
 
 _FORMAT = "adaptive-regimes-v2"
 _V1 = "adaptive-regimes-v1"
-_FILTER_FORMAT = "adaptive-regime-filter-v2"
+_FILTER_FORMAT = "adaptive-regime-filter-v3"
+_FILTER_V2 = "adaptive-regime-filter-v2"
 _FILTER_V1 = "adaptive-regime-filter-v1"
 
 
@@ -594,6 +596,17 @@ class AdaptiveRegimeFilter:
     def __init__(self, model: AdaptiveRegimeRegressor):
         self._model = model
         self._previous = None
+        self._discovery = discovery._Discovery()
+
+    @property
+    def discoveries(self):
+        """Number of online additions, including replacements."""
+        return self._discovery.discoveries
+
+    @property
+    def experts(self):
+        """Return metadata for current online corrections, in creation order."""
+        return tuple(expert.info() for expert in self._discovery.experts)
 
     @property
     def weights(self):
@@ -607,7 +620,10 @@ class AdaptiveRegimeFilter:
 
     def predict_distribution(self, x):
         """Forecast without updating. AR intervals use one-step innovation scales at every horizon."""
-        return self._model._ordered.distribution(x, previous=self._previous)[0]
+        branch = self._model._ordered
+        x = _features(x, branch.width)
+        base = branch.distribution(x, previous=self._previous)[0]
+        return discovery.shifted(base, self._discovery.shift(x))
 
     def predict(self, x):
         """Return forecast means without advancing the stream."""
@@ -615,7 +631,11 @@ class AdaptiveRegimeFilter:
 
     def predict_then_observe(self, x, y):
         """Predict each row before conditioning on its target."""
-        result, self._previous = self._model._ordered.distribution(x, np.asarray(y, dtype=float), self._previous)
+        branch = self._model._ordered
+        x = _features(x, branch.width)
+        result, self._previous, self._discovery = discovery.advance(
+            branch, x, _targets(y, len(x)), self._previous, self._discovery
+        )
         return result
 
     def observe(self, x, y):
@@ -623,14 +643,21 @@ class AdaptiveRegimeFilter:
         self.predict_then_observe(x, y)
 
     def save_model(self, filename):
-        """Save the model and stream state, including the last row and outcome for dynamic members."""
-        record = {"format": _FILTER_FORMAT, "model": self._model._record(), "previous": self._previous}
+        """Save the model, recent input rows, residuals, and stream state. Treat as observation data."""
+        record = {
+            "format": _FILTER_FORMAT,
+            "model": self._model._record(),
+            "previous": self._previous,
+            "discovery": self._discovery.record(),
+        }
         Path(filename).write_text(json.dumps(record, allow_nan=False, default=np.ndarray.tolist), encoding="utf-8")
 
     @classmethod
     def load_model(cls, filename):
         """Resume a trusted filter checkpoint."""
-        obj = _read(filename, (_FILTER_FORMAT, _FILTER_V1))
+        obj = _read(filename, (_FILTER_FORMAT, _FILTER_V2, _FILTER_V1))
         result = cls(AdaptiveRegimeRegressor._restore(obj["model"]))
         result._previous = _restore_state(result._model._ordered, obj["previous"])
+        if obj["format"] == _FILTER_FORMAT:
+            result._discovery = discovery.restore(obj.get("discovery"), result._model._ordered)
         return result

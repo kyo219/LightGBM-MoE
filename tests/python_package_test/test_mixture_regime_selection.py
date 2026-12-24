@@ -44,7 +44,7 @@ def test_switching_autoregression_recovers_signed_feedback(tmp_path):
     path = tmp_path / "checkpoint.json"
     stream.save_model(path)
     record = json.loads(path.read_text())
-    assert record["format"] == "adaptive-regime-filter-v2"
+    assert record["format"] == "adaptive-regime-filter-v3"
     restored = lgb.AdaptiveRegimeFilter.load_model(path)
     np.testing.assert_allclose(restored.predict(test[117:118]), dist.mean[117:118])
     altered = target[117:].copy()
