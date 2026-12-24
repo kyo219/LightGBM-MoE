@@ -1,26 +1,22 @@
 """Predict Gaussian mixtures with input-dependent and persistent regimes."""
 
-import json
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.optimize import minimize_scalar
 from scipy.special import logsumexp, ndtr, ndtri
 
+from ._additive import _Additive, _rows
+from ._local import pred
 from .basic import Booster, Dataset
 from .engine import train
-from .local_growth import pred
-from .residual import ExpertRegressor, _rows
 
 if TYPE_CHECKING:
     from ._regimes import _ExpertPair
 
 _FORMAT = "switching-residuals-v1"
-_FILTER_FORMAT = "switching-filter-v1"
 _REGIME_FORMAT = "switching-regimes-v2"
-_REGIME_FILTER = "switching-filter-v2"
 
 
 def _log_density(error, scales):
@@ -361,21 +357,10 @@ def _restore_law(obj, width, *, regimes):
     return _Law(kind, scales, gate, rho, experts, flipped)
 
 
-def _read(filename, expected):
-    record = json.loads(Path(filename).read_text(encoding="utf-8"))
-    if record.get("format") not in expected:
-        raise ValueError("Unsupported switching model format")
-    return record
+class _TwoState:
+    """A shared or two-expert candidate inside a fitted MoE."""
 
-
-class SwitchingRegressor:
-    """A Gaussian mixture with shared or state-specific regression functions.
-
-    Use predict_distribution for independent rows. Create a separate filter
-    per ordered sequence when past outcomes are available.
-    """
-
-    def __init__(self, model: ExpertRegressor, x, y):
+    def __init__(self, model: _Additive, x, y):
         x, y = _rows(x, y, 4, len(model.center))
         error = y - model.predict(x)
         if not np.isfinite(error).all():
@@ -389,17 +374,6 @@ class SwitchingRegressor:
             law = self._static if static == ordered else _fit_law(x, error, ordered)
             self._ordered = _persistent(law, x, error)
 
-    @property
-    def selection(self):
-        """Return the selected gates, regression types and state persistence."""
-        result = {"static": self._static.kind, "ordered": self._ordered.kind, "persistence": self._ordered.persistence}
-        for mode, law in (("static", self._static), ("ordered", self._ordered)):
-            if law.experts is not None:
-                result[mode + "_experts"] = law.experts.kinds
-                result[mode + "_start"] = law.experts.start
-                result[mode + "_reassigned"] = law.experts.reassigned
-        return result
-
     def _forecast(self, law, x, *, target=None, previous=None):
         x = self._model._features(x)
         if target is not None:
@@ -407,17 +381,9 @@ class SwitchingRegressor:
         mean = self._model.predict(x) if law.experts is None else None
         return law.forecast(x, mean, target=target, previous=previous)
 
-    def predict(self, x):
-        """Return the probability-weighted mean for independent rows."""
-        return self.predict_distribution(x).mean
-
     def predict_distribution(self, x):
         """Return independent predictive distributions without conditioning on past labels."""
         return self._forecast(self._static, x)[0]
-
-    def filter(self):
-        """Start a new sequence with no previous observations."""
-        return SwitchingFilter(self)
 
     def _record(self):
         return {
@@ -427,16 +393,12 @@ class SwitchingRegressor:
             "ordered": None if self._ordered is self._static else self._ordered.record(),
         }
 
-    def save_model(self, filename):
-        """Save the pooled model and both selected predictive distributions."""
-        Path(filename).write_text(json.dumps(self._record(), allow_nan=False), encoding="utf-8")
-
     @classmethod
     def _restore(cls, obj):
         if obj.get("format") not in (_FORMAT, _REGIME_FORMAT):
             raise ValueError("Unsupported switching model format")
         result = cls.__new__(cls)
-        result._model = ExpertRegressor._restore(obj["model"])
+        result._model = _Additive._restore(obj["model"])
         width = len(result._model.center)
         regimes = obj["format"] == _REGIME_FORMAT
         result._static = _restore_law(obj["static"], width, regimes=regimes)
@@ -447,54 +409,4 @@ class SwitchingRegressor:
         )
         if regimes != (result._static.experts is not None or result._ordered.experts is not None):
             raise ValueError("Inconsistent switching model format")
-        return result
-
-    @classmethod
-    def load_model(cls, filename):
-        """Load a trusted switching model."""
-        return cls._restore(_read(filename, (_FORMAT, _REGIME_FORMAT)))
-
-
-class SwitchingFilter:
-    """One sequence of observations. Predictions use only earlier labels."""
-
-    def __init__(self, model: SwitchingRegressor):
-        self._switching = model
-        self._previous = None
-
-    def predict_distribution(self, x):
-        """Forecast consecutive rows without observing outcomes or advancing the filter."""
-        return self._switching._forecast(self._switching._ordered, x, previous=self._previous)[0]
-
-    def predict_then_observe(self, x, y):
-        """Predict each row before using its observed outcome to update the state."""
-        target = np.asarray(y, dtype=float)
-        result, self._previous = self._switching._forecast(
-            self._switching._ordered, x, target=target, previous=self._previous
-        )
-        return result
-
-    def observe(self, x, y):
-        """Condition on a contiguous batch of labeled observations in chronological order."""
-        self.predict_then_observe(x, y)
-
-    def save_model(self, filename):
-        """Save the switching model and the current filtered state."""
-        record = self._switching._record()
-        fmt = _REGIME_FILTER if record["format"] == _REGIME_FORMAT else _FILTER_FORMAT
-        obj = {"format": fmt, "switching": record, "previous": self._previous}
-        Path(filename).write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
-
-    @classmethod
-    def load_model(cls, filename):
-        """Resume a trusted filter checkpoint."""
-        obj = _read(filename, (_FILTER_FORMAT, _REGIME_FILTER))
-        expected = _REGIME_FORMAT if obj["format"] == _REGIME_FILTER else _FORMAT
-        if obj["switching"].get("format") != expected:
-            raise ValueError("Inconsistent filter format")
-        result = cls(SwitchingRegressor._restore(obj["switching"]))
-        p = obj["previous"]
-        if p is not None and not 0 <= p <= 1:
-            raise ValueError("Invalid switching filter probability")
-        result._previous = p
         return result

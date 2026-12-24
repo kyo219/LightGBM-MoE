@@ -1,5 +1,5 @@
 # coding: utf-8
-"""LightGBM-MoE for residual expert regression and probabilistic regime switching.
+"""LightGBM-MoE for automatic mixture-of-experts regression.
 
 Based on LightGBM, Light Gradient Boosting Machine.
 Original contributors: https://github.com/lightgbm-org/LightGBM/graphs/contributors.
@@ -13,7 +13,6 @@ from pathlib import Path
 from .basic import Booster, Dataset, EvalResult, Sequence, register_logger
 from .callback import EarlyStopException, early_stopping, log_evaluation, record_evaluation, reset_parameter
 from .engine import CVBooster, cv, train
-from .residual import ExpertRegressor, fit_experts
 
 try:
     from .sklearn import LGBMClassifier, LGBMModel, LGBMRanker, LGBMRegressor
@@ -28,12 +27,9 @@ try:
 except ImportError:
     pass
 
-from ._adaptive import AdaptiveStream
-from ._monitor import ExpertMonitor
-from ._regime_growth import fit_adaptive_regimes
-from ._regime_model import AdaptiveRegimeFilter, AdaptiveRegimeRegressor
-from ._regimes import fit_regimes
-from ._switching import PredictiveDistribution, SwitchingFilter, SwitchingRegressor
+from ._regime_growth import fit_moe
+from ._regime_model import MoEFilter, MoERegressor
+from ._switching import PredictiveDistribution
 from .auto_k import select_num_experts
 from .diagnostics import diagnose_moe
 
@@ -59,17 +55,10 @@ __all__ = [
     "Sequence",
     "register_logger",
     "train",
-    "fit_experts",
-    "fit_regimes",
-    "fit_adaptive_regimes",
-    "AdaptiveRegimeRegressor",
-    "AdaptiveRegimeFilter",
-    "ExpertRegressor",
-    "ExpertMonitor",
-    "AdaptiveStream",
+    "fit_moe",
+    "MoERegressor",
+    "MoEFilter",
     "PredictiveDistribution",
-    "SwitchingRegressor",
-    "SwitchingFilter",
     "cv",
     "LGBMModel",
     "LGBMRegressor",

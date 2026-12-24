@@ -4,10 +4,10 @@ import json
 
 import numpy as np
 import pytest
-from lightgbm_moe import AdaptiveRegimeFilter, AdaptiveRegimeRegressor
+from lightgbm_moe import MoEFilter, MoERegressor
+from lightgbm_moe._additive import _Additive, _Gate
 from lightgbm_moe._regime_birth import _Law, _regress, _Tracker
 from lightgbm_moe._regime_model import _Branch, _Mixture
-from lightgbm_moe.residual import ExpertRegressor, _Gate
 
 
 def model():
@@ -15,7 +15,7 @@ def model():
         np.zeros(4), np.ones(4), np.zeros((5, 1)), (None,), np.array([0.5]), np.ones(1)
     )
     branch = _Branch("single", base)
-    return AdaptiveRegimeRegressor(branch, branch, [])
+    return MoERegressor(branch, branch, [])
 
 
 def sequence():
@@ -63,7 +63,7 @@ def test_recurring_law_gets_its_own_mean_scale_and_posterior(tmp_path):
         for bound, full in zip(part.interval(), dist.interval(), strict=True):
             np.testing.assert_allclose(bound, full[idx], atol=1e-10)
         stream.save_model(path)
-        copy = AdaptiveRegimeFilter.load_model(path)
+        copy = MoEFilter.load_model(path)
         assert copy.states == stream.states
         np.testing.assert_allclose(copy.predict(x[:11]), stream.predict(x[:11]))
         stream = copy
@@ -133,7 +133,7 @@ def test_checkpoint_validation_and_v3_restart(tmp_path):
         obj["tracker"][key] = value
         path.write_text(json.dumps(obj))
         with pytest.raises(ValueError, match="online"):
-            AdaptiveRegimeFilter.load_model(path)
+            MoEFilter.load_model(path)
     for key, value in [
         ("created_at", 1),
         ("scale", 0),
@@ -144,12 +144,12 @@ def test_checkpoint_validation_and_v3_restart(tmp_path):
         obj["tracker"]["laws"][0][key] = value
         path.write_text(json.dumps(obj))
         with pytest.raises(ValueError, match="online"):
-            AdaptiveRegimeFilter.load_model(path)
+            MoEFilter.load_model(path)
     obj = json.loads(raw)
     obj["format"] = "adaptive-regime-filter-v3"
     del obj["tracker"]
     path.write_text(json.dumps(obj))
-    legacy = AdaptiveRegimeFilter.load_model(path)
+    legacy = MoEFilter.load_model(path)
     assert legacy.states == ()
     assert legacy.experts == stream.experts
     assert legacy.discoveries == stream.discoveries
@@ -217,7 +217,7 @@ def test_tree_state_returns_and_resumes_at_arbitrary_boundaries(tmp_path, curved
         version = "v5" if stop >= start else "v4"
         assert obj["format"] == f"adaptive-regime-filter-{version}"
         previous = other
-        other = AdaptiveRegimeFilter.load_model(path)
+        other = MoEFilter.load_model(path)
         assert other.states == previous.states
         np.testing.assert_allclose(other.predict(x[:10]), previous.predict(x[:10]))
         pos = stop
@@ -247,7 +247,7 @@ def test_tree_checkpoint_rejects_corrupt_transform_and_version(tmp_path):
             law["tree"]["model"] = None
         path.write_text(json.dumps(obj))
         with pytest.raises(ValueError, match="online"):
-            AdaptiveRegimeFilter.load_model(path)
+            MoEFilter.load_model(path)
 
 
 def test_affine_projections_keep_the_same_sum_order_for_single_rows():
@@ -257,7 +257,7 @@ def test_affine_projections_keep_the_same_sum_order_for_single_rows():
     beta = rng.normal(size=(9, 1))
     mixture = _Mixture(np.zeros(8), np.ones(8), beta, (None,), np.ones(1), np.ones(1))
     law = _Law(192, 1.0, beta=beta[:, 0])
-    additive = ExpertRegressor(
+    additive = _Additive(
         np.zeros(8),
         np.ones(8),
         rng.normal(size=(2, 9)),
@@ -348,7 +348,7 @@ def test_revision_preserves_past_distributions_and_resumes_full_windows(tmp_path
     stream = full_filter()
     stream.save_model(path)
     assert json.loads(path.read_text())["format"] == "adaptive-regime-filter-v4"
-    stream = AdaptiveRegimeFilter.load_model(path)
+    stream = MoEFilter.load_model(path)
     pos = 0
     for stop in (1, 191, 192, 207, 384, 499, 576):
         part = slice(pos, stop)
@@ -365,7 +365,7 @@ def test_revision_preserves_past_distributions_and_resumes_full_windows(tmp_path
         )
         stream.save_model(path)
         assert json.loads(path.read_text())["format"] == "adaptive-regime-filter-v6"
-        restored = AdaptiveRegimeFilter.load_model(path)
+        restored = MoEFilter.load_model(path)
         assert restored.states == stream.states
         assert restored.state_updates == stream.state_updates
         stream = restored
@@ -389,9 +389,9 @@ def test_invalid_revision_counters_and_window(tmp_path):
         obj["tracker"]["updates"]["replace"] = invalid
         path.write_text(json.dumps(obj))
         with pytest.raises(ValueError, match="online"):
-            AdaptiveRegimeFilter.load_model(path)
+            MoEFilter.load_model(path)
     obj = json.loads(raw)
     obj["tracker"]["rows"] = None
     path.write_text(json.dumps(obj))
     with pytest.raises(ValueError, match="window"):
-        AdaptiveRegimeFilter.load_model(path)
+        MoEFilter.load_model(path)

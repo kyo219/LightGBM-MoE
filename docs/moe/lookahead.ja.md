@@ -1,10 +1,12 @@
 # 最初の専門家を2段目まで試して選ぶ
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 > 過去の比較実験の記録です。現在の[公開API](residual.md)はデータだけを受け取り、本文中の方式指定は実験用コードに移りました。[現在の自動選択と検証](automatic.ja.md)
 
 **二人の専門家が同じ強さで効く合成データでは、両方の領域を見つけた系列が3/40から40/40に増えた。** テストRMSEは22.36%改善した。実測の5条件はすべて±1%以内で、全563分割の合計CPU時間は26.1%増えた。切り替え変数を相関させた場合には1.17%悪化した。
 
-[実装](../../python-package/lightgbm_moe/residual.py) · [評価計画](../../bench_results/lookahead/plan.ja.md) · [32条件の結果](../../bench_results/lookahead/summary.csv) · [563分割の結果](../../bench_results/lookahead/folds.csv) · [前回の発見順の調査](expert-value.ja.md)
+[実装](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/residual.py) · [評価計画](../../bench_results/lookahead/plan.ja.md) · [32条件の結果](../../bench_results/lookahead/summary.csv) · [563分割の結果](../../bench_results/lookahead/folds.csv) · [前回の発見順の調査](expert-value.ja.md)
 
 ## どう選ぶか
 

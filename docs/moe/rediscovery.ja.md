@@ -1,5 +1,7 @@
 # 最初に見逃した領域を、学習途中で発見できるか
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 ここでは試作版の `fit_adaptive` を検証した。新しい回帰モデルには[係数を共同推定する `fit_experts`](replacement.ja.md) を使う。
 
 **少なくとも、強さの違う2つの効果が重なる合成回帰では発見できた。** 初回に作ったゲートをすべて固定し、補正だけ毎回学び直す方式と比べ、残差から担当領域を探し直すとテストRMSEが12.63%下がった。一方で、実測での改善は限られ、電力需要で大きく外した期間もある。既存MoEと別の実験用APIとして提供する。
@@ -93,7 +95,7 @@ weights = [expert.weight(X_test) for expert in loaded.experts]
 
 ## 再現
 
-[評価計画](../../bench_results/local_growth/e2e-plan.ja.md) · [候補の比較](../../examples/benchmark_local_e2e.py) · [再探索の比較](../../examples/benchmark_rediscovery.py) · [集計と作図](../../examples/report_rediscovery.py) · [テスト](../../tests/python_package_test/test_mixture_local_growth.py)
+[評価計画](../../bench_results/local_growth/e2e-plan.ja.md) · [候補の比較](../../examples/benchmark_local_e2e.py) · [再探索の比較](../../examples/benchmark_rediscovery.py) · [集計と作図](../../examples/report_rediscovery.py) · [テスト](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/tests/python_package_test/test_mixture_local_growth.py)
 
 リポジトリ直下から次を実行する。公開データを使わない場合は取得用の2行と `--extra-targets` の行を省き、残る2つのベンチマークに `--synthetic-only` を付ける。各CSVの `null` は切替なしを表す。
 

@@ -6,17 +6,17 @@ from itertools import product
 
 import numpy as np
 import pytest
+from lightgbm_moe._additive import _Additive
+from lightgbm_moe._local import trees
 from lightgbm_moe._regime_model import (
-    AdaptiveRegimeFilter,
-    AdaptiveRegimeRegressor,
+    MoEFilter,
+    MoERegressor,
     _Branch,
     _Dynamic,
     _Mixture,
     _Portfolio,
 )
-from lightgbm_moe._switching import _gate, _Law
-from lightgbm_moe.local_growth import trees
-from lightgbm_moe.residual import ExpertRegressor
+from lightgbm_moe._switching import _gate, _Law, _TwoState
 
 
 def _mixture():
@@ -34,9 +34,7 @@ def _model():
     static = _mixture()
     transition = np.array([[0.8, 0.1, 0.1], [0.1, 0.7, 0.2], [0.3, 0.1, 0.6]])
     chain = replace(static, transition=transition)
-    return AdaptiveRegimeRegressor(
-        _Branch("iid", static), _Branch("chain", chain), [{"count": 3}]
-    )
+    return MoERegressor(_Branch("iid", static), _Branch("chain", chain), [{"count": 3}])
 
 
 def test_observe_after_prediction_and_resume(tmp_path):
@@ -65,7 +63,7 @@ def test_observe_after_prediction_and_resume(tmp_path):
         p = p @ mixture.transition
     path = tmp_path / "checkpoint.json"
     stream.save_model(path)
-    resumed = AdaptiveRegimeFilter.load_model(path)
+    resumed = MoEFilter.load_model(path)
     np.testing.assert_array_equal(resumed.predict(x[4:]), expected.mean)
     tail = resumed.predict_then_observe(x[4:], y[4:])
     np.testing.assert_allclose(tail.probabilities, dist.probabilities[4:])
@@ -79,14 +77,14 @@ def test_input_gate_and_forest_roundtrip(tmp_path):
     forest = trees(x, x[:, 0] ** 2, 4)
     mixture = replace(_mixture(), forests=(None, forest, None), gate=gate)
     branch = _Branch("input", mixture)
-    model = AdaptiveRegimeRegressor(branch, branch, [{"score": 0.5}])
+    model = MoERegressor(branch, branch, [{"score": 0.5}])
     raw = np.column_stack([tree.predict(x) for tree in gate]).clip(1e-6, 1 - 1e-6)
     dist = model.predict_distribution(x)
     np.testing.assert_allclose(dist.probabilities, raw / raw.sum(axis=1, keepdims=True))
     np.testing.assert_allclose(dist.component_means[:, 1], forest.predict(x))
     path = tmp_path / "model.json"
-    model.save_model(path)
-    copy = AdaptiveRegimeRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    copy = MoERegressor.load_model(path)
     assert copy.selection == model.selection
     assert copy.selection["static_count"] == 3
     assert copy.history == model.history
@@ -96,17 +94,13 @@ def test_input_gate_and_forest_roundtrip(tmp_path):
 
 
 def _switching():
-    base = ExpertRegressor(
-        np.zeros(1), np.ones(1), np.array([[2.0, 1.0]]), [], {}, [], {}
-    )
-    return base.fit_switching(np.zeros((4, 1)), np.zeros(4))
+    base = _Additive(np.zeros(1), np.ones(1), np.array([[2.0, 1.0]]), [], {}, [], {})
+    return _TwoState(base, np.zeros((4, 1)), np.zeros(4))
 
 
 def test_residual_lag_uses_unadjusted_errors(tmp_path):
     base = _switching()
-    model = AdaptiveRegimeRegressor(
-        _Branch("base", base), _Branch("ar", base, -0.5), []
-    )
+    model = MoERegressor(_Branch("base", base), _Branch("ar", base, -0.5), [])
     assert model.selection["ordered_count"] == 1
     x = np.arange(4.0)[:, None]
     np.testing.assert_array_equal(model.predict(x), [1, 3, 5, 7])
@@ -116,7 +110,7 @@ def test_residual_lag_uses_unadjusted_errors(tmp_path):
     np.testing.assert_array_equal(stream.predict(x[2:]), [8, 5.5])
     path = tmp_path / "ar.json"
     stream.save_model(path)
-    copy = AdaptiveRegimeFilter.load_model(path)
+    copy = MoEFilter.load_model(path)
     np.testing.assert_array_equal(
         copy.predict_then_observe(x[2:], [2, 9]).mean, [8, 8.5]
     )
@@ -125,14 +119,14 @@ def test_residual_lag_uses_unadjusted_errors(tmp_path):
 def test_switching_filter_preserves_scalar_posterior(tmp_path):
     base = _switching()
     base._ordered = _Law("mixture", np.array([1.0, 8.0]), 0.25, 0.8)
-    model = AdaptiveRegimeRegressor(
+    model = MoERegressor(
         _Branch("base", base), _Branch("sticky", base, ordered=True), []
     )
     stream = model.filter()
     stream.observe([[1]], [100])
     path = tmp_path / "sticky.json"
     stream.save_model(path)
-    copy = AdaptiveRegimeFilter.load_model(path)
+    copy = MoEFilter.load_model(path)
     assert copy.predict_distribution([[1]]).probabilities[0, 1] == pytest.approx(0.85)
     assert model.predict_distribution([[1]]).probabilities.shape == (1, 1)
 
@@ -175,7 +169,7 @@ def test_invalid_checkpoint(tmp_path, field, bad):
     target[field] = bad
     path.write_text(json.dumps(obj))
     with pytest.raises(ValueError, match="Invalid regime"):
-        AdaptiveRegimeFilter.load_model(path)
+        MoEFilter.load_model(path)
 
 
 def _dynamic():
@@ -193,7 +187,7 @@ def _dynamic():
 
 def test_dynamic_multi_step_means_match_path_enumeration(tmp_path):
     branch = _dynamic()
-    model = AdaptiveRegimeRegressor(_model()._static, branch, [])
+    model = MoERegressor(_model()._static, branch, [])
     stream = model.filter()
     x = np.array([[1.0], [3.0], [2.0], [0.0]])
     y = np.array([1.0, 2.5, 3.5, -2.0])
@@ -206,7 +200,7 @@ def test_dynamic_multi_step_means_match_path_enumeration(tmp_path):
     stream.observe(x[:1], y[:1])
     path = tmp_path / "dynamic.json"
     stream.save_model(path)
-    copy = AdaptiveRegimeFilter.load_model(path)
+    copy = MoEFilter.load_model(path)
     dist = copy.predict_distribution(x[1:])
     np.testing.assert_array_equal(dist.mean, stream.predict(x[1:]))
     joint = np.zeros_like(dist.probabilities)
@@ -242,7 +236,7 @@ def test_dynamic_forest_uses_predicted_lag_without_feedback():
     branch = _Dynamic("forest", model, 1.5)
     assert branch.kind == "ar_linear"
     x = np.arange(5.0)[:, None]
-    stream = AdaptiveRegimeRegressor(_model()._static, branch, []).filter()
+    stream = MoERegressor(_model()._static, branch, []).filter()
     replay = stream.predict(x)
     for row, target in zip(x, replay, strict=True):
         current = stream.predict_then_observe([row], [target])
@@ -256,7 +250,7 @@ def _portfolio_model():
     ordered = _Portfolio(
         (_dynamic(), _model()._ordered, other), np.array([0.5, 0.3, 0.2]), True, 1.0
     )
-    return AdaptiveRegimeRegressor(static, ordered, [])
+    return MoERegressor(static, ordered, [])
 
 
 def test_portfolio_prequential_weights_components_and_resume(tmp_path):
@@ -274,8 +268,8 @@ def test_portfolio_prequential_weights_components_and_resume(tmp_path):
     np.testing.assert_allclose(static.mean, 0.25 * _model().predict(x) + 0.75 * y)
     np.testing.assert_allclose(model.predict(x[::-1]), static.mean[::-1])
     path = tmp_path / "portfolio.json"
-    model.save_model(path)
-    restored = AdaptiveRegimeRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    restored = MoERegressor.load_model(path)
     assert restored.selection == model.selection
     np.testing.assert_array_equal(restored.predict(x), static.mean)
 
@@ -287,7 +281,7 @@ def test_portfolio_prequential_weights_components_and_resume(tmp_path):
     for i in range(len(x)):
         if i == 4:
             stream.save_model(path)
-            copy = AdaptiveRegimeFilter.load_model(path)
+            copy = MoEFilter.load_model(path)
             np.testing.assert_array_equal(copy.weights, stream.weights)
             np.testing.assert_array_equal(copy.predict(x), stream.predict(x))
             stream = copy
@@ -319,17 +313,17 @@ def test_portfolio_invalid_state_or_observation_is_atomic(tmp_path):
         obj["previous"][0][0][index] = bad
         path.write_text(json.dumps(obj))
         with pytest.raises(ValueError):
-            AdaptiveRegimeFilter.load_model(path)
+            MoEFilter.load_model(path)
     obj = json.loads(original)
     obj["previous"][1] = [-1.0]
     path.write_text(json.dumps(obj))
     with pytest.raises(ValueError):
-        AdaptiveRegimeFilter.load_model(path)
+        MoEFilter.load_model(path)
     obj = json.loads(original)
     obj["previous"][0][0] = None
     path.write_text(json.dumps(obj))
     with pytest.raises(ValueError, match="Missing portfolio member state"):
-        AdaptiveRegimeFilter.load_model(path)
+        MoEFilter.load_model(path)
     with pytest.raises(ValueError):
         replace(model._ordered, weights=np.array([0, 0, 1.0]))
     with pytest.raises(ValueError):

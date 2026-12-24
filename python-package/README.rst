@@ -1,11 +1,11 @@
 LightGBM-MoE for Python
 =======================
 
-For numeric regression, start with the
-`residual expert example <https://github.com/kyo219/LightGBM-MoE#quick-start>`__.
-Import this package as ``lightgbm_moe``. Use ``fit_experts`` to train and
-``ExpertRegressor.load_model`` to reload the JSON file. Use the native
-``boosting="mixture"`` API for regime probabilities and existing mixture models.
+Start with the `regression example <https://github.com/kyo219/LightGBM-MoE#quick-start>`__.
+Import the package as ``lightgbm_moe`` and call ``fit_moe``. Use ``model.predict(X)``
+for independent rows or ``model.filter()`` to follow a sequence. Reload saved
+JSON files with ``MoERegressor.load_model`` or ``MoEFilter.load_model``.
+Existing native mixture models still use ``Booster``.
 
 Upstream LightGBM installation reference
 =======================================

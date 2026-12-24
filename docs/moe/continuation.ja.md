@@ -1,12 +1,14 @@
 # 3人目、4人目で逆転する経路を残せるか
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 > 過去の比較実験の記録です。現在の[公開API](residual.md)はデータだけを受け取り、本文中の方式指定は実験用コードに移りました。[現在の自動選択と検証](automatic.ja.md)
 
 [前回の先読み](lookahead.ja.md)では、二人目までの成績で経路を一つに絞った。これだと三人目を加えて初めて残差の構造が見えるときに、その経路を捨ててしまう。今回の `fit_experts` は **二人目で僅差か順位が入れ替わったとき、もう一方にも先を試す機会を与える**。
 
 未使用の33条件761分割で、逆方向の補正が重なる合成データのテストRMSEが前回から1.75%改善した。実測5条件の予測精度は変わらず、合計学習CPU時間は7.3%増えた。[事前の基準](../../bench_results/continuation/plan.ja.md)を満たしたため、この探索を既定の `lookahead=True` に採用した。前回の設定は `lookahead="two_step"`、一人ずつ決める設定は `lookahead=False`。いずれも推論で使う経路は一つ。
 
-[条件別の集計](../../bench_results/continuation/summary.csv) · [全分割の結果](../../bench_results/continuation/folds.csv) · [学習コード](../../python-package/lightgbm_moe/residual.py)
+[条件別の集計](../../bench_results/continuation/summary.csv) · [全分割の結果](../../bench_results/continuation/folds.csv) · [学習コード](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/residual.py)
 
 ## どこまで探索するか
 

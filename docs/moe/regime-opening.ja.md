@@ -2,6 +2,8 @@
 
 **旧加法型に対して、開発に使った425分割では400勝25敗から410勝15敗になった。実装を固定した後の合成96分割では91勝5敗、実測12期間では10勝2敗。** 新しい予測を導入する直前の版と比べると、全行のRMSE改善は合成で0.067%、実測で0.281%だった。弱い効果がいくつも重なるときや、実測の一部では悪化した。
 
+現在の `fit_moe` で同じ108分割を検証するには、[再現手順](../../examples/README.md)に従って `python examples/benchmark_moe.py --sensor` を実行してください。旧方式も含めて下記の実験を再現する場合は、[API整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使います。
+
 [事前の評価計画](../../bench_results/regime_opening/plan.ja.md) · [評価コード](../../examples/benchmark_regime_opening.py) · [合成96分割](../../bench_results/regime_opening/opening_test.csv) · [実測12期間](../../bench_results/regime_opening/sensor.csv) · [全条件の集計](../../bench_results/regime_opening/comparisons.csv)
 
 ![前版に対する各分割のRMSE変化率。分散だけが変わる条件の多くで改善した一方、弱い係数が複数ある条件で悪化した](../../bench_results/regime_opening/changes.png)

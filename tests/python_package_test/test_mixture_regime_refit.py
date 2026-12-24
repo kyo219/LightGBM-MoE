@@ -6,7 +6,7 @@ import lightgbm_moe as lgb
 import numpy as np
 import pytest
 from lightgbm_moe._regime_model import (
-    AdaptiveRegimeRegressor,
+    MoERegressor,
     _Branch,
     _Intervals,
     _Mixture,
@@ -22,7 +22,7 @@ def test_persistent_series_keeps_native_em_out_of_the_ordered_search():
     x = rng.normal(size=(1800, 3))
     x[:, 0] = np.sin(np.arange(len(x)) / 12)
     y = 3 * x[:, 0] + 0.15 * rng.normal(size=len(x))
-    model = lgb.fit_adaptive_regimes(
+    model = lgb.fit_moe(
         x[:900],
         y[:900],
         validation=(x[900:1100], y[900:1100]),
@@ -72,13 +72,13 @@ def test_conditional_refit_retains_experts_and_updates_cut(tmp_path):
     assert abs(new.intervals.cuts[0] - 0.3) < 0.025
     assert _cuts(mixture, np.zeros_like(x), y) is mixture.intervals
     branch = _Branch("smooth", new)
-    model = AdaptiveRegimeRegressor(branch, branch, [])
+    model = MoERegressor(branch, branch, [])
     pred = model.predict(x[2500:])
     assert np.mean((pred - y[2500:]) ** 2) < 0.25 * np.mean((old.mean - y[2500:]) ** 2)
     path = tmp_path / "smooth.json"
     model.save_model(path)
     np.testing.assert_allclose(
-        lgb.AdaptiveRegimeRegressor.load_model(path).predict(x[2500:]), pred
+        lgb.MoERegressor.load_model(path).predict(x[2500:]), pred
     )
 
 
@@ -104,7 +104,7 @@ def test_native_scalar_mean_and_lagged_tree_resume(tmp_path):
         0.8,
         2.5,
     )
-    model = AdaptiveRegimeRegressor(native, pair, [])
+    model = MoERegressor(native, pair, [])
     np.testing.assert_allclose(model.predict(test[::-1]), expected[::-1])
     all_rows = model.filter().predict_then_observe(test, target)
     altered = target.copy()
@@ -116,7 +116,7 @@ def test_native_scalar_mean_and_lagged_tree_resume(tmp_path):
     stream.observe(test[:30], target[:30])
     path = tmp_path / "live.json"
     stream.save_model(path)
-    restored = lgb.AdaptiveRegimeFilter.load_model(path)
+    restored = lgb.MoEFilter.load_model(path)
     np.testing.assert_allclose(restored._model.predict(test), expected)
     assert restored._model._ordered.loss_floor == 2.5
     np.testing.assert_allclose(restored.predict(test[30:31]), all_rows.mean[30:31])
@@ -135,7 +135,7 @@ def test_scale_refit_uses_predictions_from_before_confirmation():
     x = rng.normal(size=(1000, 3))
     y = x[:, 0] * 3 + rng.normal(size=len(x))
     branch = _tree("recent", x[:600], y[:600], 0.25)
-    original = AdaptiveRegimeRegressor(branch, branch, [])
+    original = MoERegressor(branch, branch, [])
     y[-200:] += 15
     held_out = np.mean((y[-200:] - original.predict(x[-200:])) ** 2)
     updated = finish(original, x, y, 400, 200)

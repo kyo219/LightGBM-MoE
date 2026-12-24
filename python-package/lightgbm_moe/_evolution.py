@@ -5,7 +5,7 @@ from functools import cache
 
 import numpy as np
 
-from .local_growth import regions
+from ._local import regions
 
 
 @dataclass
@@ -77,7 +77,7 @@ def _moves(x, split, current, seen):
 def _residual_specialist(model, x, y, validation, calibration):
     """Resume discovery on the current prediction and jointly fit all released slopes."""
     # The public fit in residual invokes this stage after initializing the model.
-    from .residual import _design, _Gate, _ridge  # noqa: PLC0415
+    from ._additive import _design, _Gate, _ridge  # noqa: PLC0415
 
     split = len(validation[0])
     minimum = max(32, 3 * len(model.center))

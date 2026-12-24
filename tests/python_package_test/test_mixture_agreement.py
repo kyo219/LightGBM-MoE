@@ -2,12 +2,11 @@
 
 import json
 
-import lightgbm_moe as lgb
 import numpy as np
 import pytest
 from lightgbm_moe import _agreement
+from lightgbm_moe._additive import _Additive, _fit_additive, _Gate, _prepare
 from lightgbm_moe._tree_first import _automatic
-from lightgbm_moe.residual import _Gate, _prepare
 
 
 def _shift(case):
@@ -42,7 +41,7 @@ def test_agreement_expert(case, tmp_path, monkeypatch):
         return learn(features, errors)
 
     monkeypatch.setattr(_agreement, "_learn", capture)
-    model = lgb.fit_experts(*train, **args)
+    model = _fit_additive(*train, **args)
     assert not expected
     test = x[7000:]
     parts = model.contributions(test)
@@ -72,10 +71,10 @@ def test_agreement_expert(case, tmp_path, monkeypatch):
     )
 
     path = tmp_path / "agreement.json"
-    model.save_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
     obj = json.loads(path.read_text())
     assert obj["format"] == "residual-experts-v3"
-    restored = lgb.ExpertRegressor.load_model(path)
+    restored = _Additive._restore(json.loads(path.read_text()))
     assert restored.history == model.history and restored.selection == model.selection
     assert restored.evolution == model.evolution
     for calibrated in (False, True):
@@ -84,29 +83,16 @@ def test_agreement_expert(case, tmp_path, monkeypatch):
             model.contributions(test, calibrated=calibrated),
         )
     assert restored.gate_weights(test[:0]).shape == (0, len(model.gates))
-    stream = restored.monitor()
-    np.testing.assert_array_equal(stream.predict(test), restored.predict(test))
-    # Reverse only the last specialist, then feed back its original predictions.
-    stream.observe(test, parts[:, :-1].sum(axis=1) - parts[:, -1])
-    assert stream.weights[-1] == 0
-    checkpoint = tmp_path / "monitor.json"
-    stream.save_model(checkpoint)
-    resumed = lgb.ExpertMonitor.load_model(checkpoint)
-    np.testing.assert_allclose(resumed.predict(test), stream.predict(test))
-    resumed.observe(test, parts.sum(axis=1))
-    assert resumed.weights[-1] > 0.99
-    assert stream.weights[-1] == 0
-
     obj["format"] = "residual-experts-v2"
     path.write_text(json.dumps(obj))
     with pytest.raises(ValueError, match="v3"):
-        lgb.ExpertRegressor.load_model(path)
+        _Additive._restore(json.loads(path.read_text()))
 
 
 def test_leaf_budget_covers_both_forests(monkeypatch):
     x, y = _shift("persistent")
     monkeypatch.setattr(_agreement, "_leaves", lambda _: 4096)
-    model = lgb.fit_experts(
+    model = _fit_additive(
         x[:4000],
         y[:4000],
         validation=(x[4000:5500], y[4000:5500]),

@@ -6,16 +6,16 @@ import numpy as np
 from scipy.special import logsumexp
 
 from . import _regime_compact, _regime_refit
+from ._additive import _fit_additive, _prepare
+from ._local import pred, trees
 from ._regime_calibration import _Scale
 from ._regime_filter import forward, smooth
-from ._regime_model import AdaptiveRegimeRegressor, _Branch, _Dynamic, _Intervals, _Mixture
+from ._regime_model import MoERegressor, _Branch, _Dynamic, _Intervals, _Mixture
 from ._regime_selection import select as _select
-from ._regimes import _regress, fit_regimes
-from ._switching import _gate, _log_density, _rms
+from ._regimes import _fit_two_state, _regress
+from ._switching import _gate, _log_density, _rms, _TwoState
 from .basic import Dataset
 from .engine import train as fit_trees
-from .local_growth import pred, trees
-from .residual import _prepare, fit_experts
 
 
 @dataclass
@@ -482,7 +482,7 @@ def _lag(base, x, y):
     coefficient = float(np.clip((a @ b) / max(a @ a, 1e-24), -0.995, 0.995))
     if abs(coefficient) < 2 / np.sqrt(len(a)):
         return None
-    innovations = base.fit_switching(x[1:], y[1:] - coefficient * a)
+    innovations = _TwoState(base, x[1:], y[1:] - coefficient * a)
     return _Branch("autoregressive", innovations, lag=coefficient)
 
 
@@ -521,7 +521,7 @@ def _combine(static, ordered, c, target, history, *, audit):
     def model(first, second, log):
         independent = _select(first, c, target, log, "static")
         sequential = _select(second, c, target, log, "ordered")
-        return AdaptiveRegimeRegressor(independent, sequential, log)
+        return MoERegressor(independent, sequential, log)
 
     full = model(static, ordered, history)
     if not audit:
@@ -552,11 +552,11 @@ def _fit_guarded(x, y, *, validation, calibration, audit=False):
     train, response = np.vstack([x, v]), np.r_[y, labels]
     search = len(c) >= 240 and len(train) >= max(240, 4 * x.shape[1]) and np.ptp(response) > 0
     cut = 3 * len(c) // 5 if search else len(c)
-    incumbent = fit_regimes(x, y, validation=(v, labels), calibration=(c[:cut], target[:cut]))
+    incumbent = _fit_two_state(x, y, validation=(v, labels), calibration=(c[:cut], target[:cut]))
     static = [_Branch("previous", incumbent)]
     ordered = [_Branch("previous", incumbent, ordered=True)]
     if not search:
-        fallback = AdaptiveRegimeRegressor(static[0], ordered[0], [])
+        fallback = MoERegressor(static[0], ordered[0], [])
         return (fallback, fallback, fallback) if audit else fallback
     # Bound repeated EM fits while preserving contiguous transitions.
     span = max(6144, 4 * x.shape[1])
@@ -571,15 +571,15 @@ def _fit_guarded(x, y, *, validation, calibration, audit=False):
         ordered.append(linear)
     shared = incumbent._model
     if static[0].count > 1 or ordered[0].count > 1:
-        common = shared.fit_switching(c[:cut], target[:cut])
+        common = _TwoState(shared, c[:cut], target[:cut])
         static.append(_Branch("pooled", common))
         ordered.append(_Branch("pooled", common, ordered=True))
     lag = _lag(shared, c[:cut], target[:cut])
     if lag is not None:
         ordered.append(lag)
     half = cut // 2
-    additive = fit_experts(x, y, validation=(v, labels), calibration=(c[:half], target[:half]))
-    alternative = additive.fit_switching(c[half:cut], target[half:cut])
+    additive = _fit_additive(x, y, validation=(v, labels), calibration=(c[:half], target[:half]))
+    alternative = _TwoState(additive, c[half:cut], target[half:cut])
     static.append(_Branch("additive", alternative))
     ordered.append(_Branch("additive", alternative, ordered=True))
     lag = _lag(additive, c[half:cut], target[half:cut])
@@ -619,14 +619,15 @@ def _fit_guarded(x, y, *, validation, calibration, audit=False):
     return finish(result, ordered)
 
 
-def fit_adaptive_regimes(x, y, *, validation, calibration):
-    """Choose separate regressions by growing and pruning mixtures from one state.
+def fit_moe(x, y, *, validation, calibration) -> MoERegressor:
+    """Fit an automatic mixture-of-experts regressor on numeric data.
 
-    Pass disjoint numeric training, validation and calibration blocks in
-    chronological order. Independent and sequential predictions are selected
-    separately. Ordered candidates include Markov regressions with a
-    different autoregressive coefficient for each state. If several
-    predictors are retained, their weights can change with feedback.
-    Keep final test rows separate from all three blocks.
+    Supply disjoint training, validation and calibration blocks with at
+    least 16, 8 and 4 rows respectively. Both keyword arguments are
+    (features, targets) pairs used in fitting. Keep test rows separate.
+    For ordered data, supply consecutive blocks in chronological order.
+
+    Use model.predict(x) for independent rows. When past outcomes are
+    available, start a new model.filter() for each independent sequence.
     """
     return _fit_guarded(x, y, validation=validation, calibration=calibration)

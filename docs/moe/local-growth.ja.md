@@ -1,12 +1,14 @@
 # 木を増やしても残る誤差に、専門家を追加する
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 このページは試作段階の記録。現在の数値回帰の入口は [`fit_experts`](replacement.ja.md)。
 
 学習から採否判定、保存まで通すには [`fit_adaptive` の例と再探索の検証](rediscovery.ja.md)へ。このページでは個々の候補と停止規則を検証した過程を説明する。
 
 **実験用のPython実装**。初期の専門家は0人。全体に共通する関係を通常のLightGBMで学習し、残差の中に繰り返し現れる関係を探す。専門家を追加するたびに全体の残差を更新する。既存の木や専門家は残す。担当領域は重なってもよい。
 
-[実装](../../python-package/lightgbm_moe/local_growth.py) · [テスト](../../tests/python_package_test/test_mixture_local_growth.py) · [実験計画と追試の区別](../../bench_results/local_growth/plan.ja.md) · [条件別の集計](../../bench_results/local_growth/summary.csv)
+[実装](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/local_growth.py) · [テスト](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/tests/python_package_test/test_mixture_local_growth.py) · [実験計画と追試の区別](../../bench_results/local_growth/plan.ja.md) · [条件別の集計](../../bench_results/local_growth/summary.csv)
 
 ![最初に選ばれた境界と局所補正の効果](../../bench_results/local_growth/discovery.png)
 

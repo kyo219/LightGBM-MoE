@@ -1,5 +1,7 @@
 # 状態ごとに別の回帰関数を学べるか
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 **状態を示すラベルを一度も渡さず、片方は正弦波、もう片方は別の入力で決まる段差を復元した。** この合成試験の16系列で、共通平均のRMSEは2.016、状態別の逐次予測は1.138だった。入力だけで予測すると2.016で、どちらの状態が続いているかを知るには過去の正解が必要だった。
 
 ![破線は真の正弦波と段差。点は同じ400行をそれぞれの回帰に渡した予測。下段は正解を見る前の状態Bの確率と真の状態](../../bench_results/regimes/curves.png)
@@ -138,7 +140,7 @@ np.testing.assert_allclose(d.mean, (d.probabilities * d.component_means).sum(axi
 - 新しい時系列ごとに `stream = regimes.filter()` で状態を初期化する。`stream.predict_distribution(X)` は状態を進めず、正解が連続してそろったところまでを `stream.observe(X, y)` で反映する。次の予測までに正解が届かない運用では、上の例の一括再生は使えない。
 - 学習後の観測で更新されるのは状態確率。関数や標準偏差は固定されている。平均予測をそのまま保つには従来の [`model.fit_switching`](switching-scale.ja.md) を使う。
 
-[API・保存と再開](residual.md#state-specific-regressions) · [実装](../../python-package/lightgbm_moe/_regimes.py) · [テスト](../../tests/python_package_test/test_mixture_regimes.py)
+[API・保存と再開](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/docs/moe/residual.md#state-specific-regressions) · [実装](../../python-package/lightgbm_moe/_regimes.py) · [テスト](../../tests/python_package_test/test_mixture_regimes.py)
 
 ## 再現
 

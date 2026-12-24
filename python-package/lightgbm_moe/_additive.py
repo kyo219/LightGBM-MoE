@@ -1,9 +1,7 @@
-"""Residual experts for numeric regression with explicit model selection rows."""
+"""Additive candidate shared by the independent and ordered MoE searches."""
 
-import json
 from dataclasses import dataclass, field
 from functools import cache
-from pathlib import Path
 
 import numpy as np
 from scipy.optimize import minimize, nnls
@@ -11,12 +9,10 @@ from scipy.special import expit
 
 from ._boundary_noise import transition
 from ._evolution import _residual_specialist
+from ._local import _learn_gates, linear, pred, regions
 from ._regime_filter import project
 from .basic import Booster, Dataset
 from .engine import train
-from .local_growth import _learn_gates, linear, pred, regions
-
-__all__ = ["ExpertRegressor", "fit_experts"]
 
 
 def _design(x, center, scale):
@@ -848,7 +844,7 @@ def _shallow(x, y):
 
 
 @dataclass
-class ExpertRegressor:
+class _Additive:
     """Shared trees and jointly fitted residual experts for numeric regression."""
 
     center: np.ndarray
@@ -896,32 +892,6 @@ class ExpertRegressor:
         """Predict the conditional mean. Set calibrated=False to isolate the effect of gate calibration."""
         return self.contributions(x, calibrated=calibrated).sum(axis=1)
 
-    def fit_switching(self, x, y):
-        """Fit residual scales on new labeled rows disjoint from training and both selection sets.
-
-        Supply a single chronological sequence to enable filtering. Reserve
-        another independent set of rows for evaluating the distributions.
-        """
-        from ._switching import SwitchingRegressor  # noqa: PLC0415
-
-        return SwitchingRegressor(self, x, y)
-
-    def adaptive_stream(self):
-        """Start online discovery with a bounded window of labeled features and residuals."""
-        from ._adaptive import AdaptiveStream  # noqa: PLC0415
-
-        return AdaptiveStream(self)
-
-    def monitor(self):
-        """Start an independent ExpertMonitor for a stream with feedback."""
-        from ._monitor import ExpertMonitor  # noqa: PLC0415
-
-        return ExpertMonitor(self)
-
-    def save_model(self, filename):
-        """Write the fitted coefficients, gates and LightGBM models to JSON."""
-        Path(filename).write_text(json.dumps(self._record(), allow_nan=False), encoding="utf-8")
-
     def _record(self):
         version = 2 if any(g.curves or g.strength for g in self.gates) else 1
         if any(g.kind == "agreement" for g in self.gates):
@@ -938,11 +908,6 @@ class ExpertRegressor:
             "selection": self.selection,
             "weights": self.weights,
         }
-
-    @classmethod
-    def load_model(cls, filename):
-        """Read a trusted model saved with save_model."""
-        return cls._restore(json.loads(Path(filename).read_text(encoding="utf-8")))
 
     @classmethod
     def _restore(cls, obj):
@@ -1077,29 +1042,13 @@ def _fallback(data):
     if np.ptp(y) == 0:
         constant = np.zeros((1, x.shape[1] + 1))
         constant[0, -1] = y[0]
-        return ExpertRegressor(center, scale, constant, [], {}, [], {"constant": 1.0})
+        return _Additive(center, scale, constant, [], {}, [], {"constant": 1.0})
     if len(valid) < 10 * (len(_TREES) + 2):
         trees = dict(_shallow(x, y))
-        return ExpertRegressor(
+        return _Additive(
             center, scale, np.zeros((1, x.shape[1] + 1)), [], trees, [], dict.fromkeys(trees, 1.0 / len(trees))
         )
     return None
-
-
-def _fit_experts(x, y, *, validation, calibration, local=True, lookahead=True, boundary_noise=False):
-    """Fit the initial ensemble. Private switches reproduce earlier research controls."""
-    if not isinstance(boundary_noise, (bool, np.bool_)):
-        raise ValueError("boundary_noise must be True or False")
-    if not isinstance(lookahead, (bool, np.bool_)) and not (
-        isinstance(lookahead, str) and lookahead in ("two_step", "blend")
-    ):
-        raise ValueError('lookahead must be True, False, "two_step" or "blend"')
-    data = _prepare(x, y, validation, calibration)
-    fallback = _fallback(data)
-    if fallback is not None:
-        return fallback
-    forests = _shared_forests(data.x, data.y, data.valid, data.labels)
-    return _initial(data, forests, local=local, lookahead=lookahead, boundary_noise=boundary_noise)
 
 
 def _initial(data, forests, *, local=True, lookahead=True, boundary_noise=True):
@@ -1127,7 +1076,7 @@ def _initial(data, forests, *, local=True, lookahead=True, boundary_noise=True):
             gates, coefficients = [], coefficients[:1]
         for i, entry in enumerate(history):
             entry["retained"] = i < len(gates)
-        model = ExpertRegressor(center, scale, coefficients, gates, trees, history, weights)
+        model = _Additive(center, scale, coefficients, gates, trees, history, weights)
         if gates:
             _calibrate(
                 model, x, y, valid, labels, z=z, zv=zv, split=split, coefficients=unblended, joint=choices["joint"]
@@ -1153,11 +1102,6 @@ def _initial(data, forests, *, local=True, lookahead=True, boundary_noise=True):
     return model
 
 
-def _dense_fit(x, y, *, validation, calibration):
-    model = _fit_experts(x, y, validation=validation, calibration=calibration, boundary_noise=True)
-    return _evolve(model, x, y, validation, calibration)
-
-
 def _evolve(model, x, y, validation, calibration):
     if "joint" in model.weights:
         _residual_specialist(model, x, y, validation, calibration)
@@ -1167,29 +1111,8 @@ def _evolve(model, x, y, validation, calibration):
     return model
 
 
-def _iterative_fit(x, y, *, validation, calibration):
-    """Reproduce the single-path estimator before tree-first discovery."""
-    from ._sparse import _finish  # noqa: PLC0415
-
-    model = _dense_fit(x, y, validation=validation, calibration=calibration)
-    _finish(model, x, y, validation, calibration)
-    return model
-
-
-def fit_experts(x, y, *, validation, calibration):
-    """Fit a numeric regressor with automatic expert discovery and selection.
-
-    Pass two disjoint (features, targets) pairs in addition to the training
-    rows. Validation guides discovery. Both pairs determine the blend and
-    fit local corrections to its errors. Keep test rows separate.
-    For time series, use consecutive partitions in chronological order.
-
-    The tree-first path discovers individual slope changes in shared
-    LightGBM residuals, then trains new trees on the remaining target.
-    It competes with joint discovery. A final expert can correct nonlinear
-    errors that recur in both sets. Inspect selection for the decision
-    and evolution, history and contributions for the retained model.
-    """
+def _fit_additive(x, y, *, validation, calibration):
+    """Select a joint or tree-first additive candidate and check for transferable corrections."""
     from ._agreement import _correct  # noqa: PLC0415
     from ._tree_first import _automatic  # noqa: PLC0415
 

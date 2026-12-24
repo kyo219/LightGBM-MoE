@@ -1,5 +1,7 @@
 # 残差から増やす専門家と現行MoEの比較
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 このページはコミット `c2b375a4` の評価記録。[最新の実装と前回版との比較](refinement.ja.md)も参照。
 
 数値回帰の入口を [`lightgbm_moe.fit_experts`](residual.md) に切り替えた。現行MoEを初期化として使わず、線形回帰の残差から専門家を増やし、共有のLightGBMと組み合わせる。状態確率や既存の保存ファイルを使う場合は、引き続き `boosting="mixture"` と `Booster` を使う。
@@ -75,7 +77,7 @@
 
 ## 使い方
 
-[インストールと合成例](../../README.ja.md#クイックスタート) · [設計とAPI](residual.md) · [実装](../../python-package/lightgbm_moe/residual.py) · [テスト](../../tests/python_package_test/test_mixture_residual.py)
+[インストールと合成例](../../README.ja.md#クイックスタート) · [設計とAPI](residual.md) · [実装](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/residual.py) · [テスト](../../tests/python_package_test/test_mixture_residual.py)
 
 ```python
 import lightgbm_moe as lgb

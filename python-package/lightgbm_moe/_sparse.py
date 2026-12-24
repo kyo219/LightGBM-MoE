@@ -5,8 +5,8 @@ from itertools import pairwise
 
 import numpy as np
 
+from ._additive import _design, _Gate, _ridge
 from ._evolution import _gain
-from .residual import _design, _Gate, _ridge
 
 
 def _directions(x, z, error, used):

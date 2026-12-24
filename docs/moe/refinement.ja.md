@@ -1,5 +1,7 @@
 # 残差から担当領域を見つける方法を改良した
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 ここではゲートの補正量を調整する前の `f3bfb8b4` を扱う。系列15009の失敗を追った[次の実験](trust.ja.md)では、専門家を選んだ後で行ごとの適用量を学習した。
 
 **学習方法を固定してから試した21条件では、前回版に比べてテストRMSEが1%を超えて下がったのは12条件、残り9条件は±1%以内だった。改善率の中央値は3.29%。** 改善の多くは、傾きの変化や重なる領域を含む合成データに集中した。新しい3資料と圧縮機の2条件では暖房負荷が5.23%改善し、他の4条件は±1%以内。従来のネイティブMoEと48候補から選んだ単体LightGBMには、それぞれ20勝1敗だった。
@@ -64,7 +66,7 @@
 - [Real Estate Valuation](https://archive.ics.uci.edu/dataset/477/real+estate+valuation) は414行から行番号を除外し、同じ緯度経度の物件を同じグループにした。上の3資料はいずれもUCI Machine Learning Repositoryから取得し、5分割で評価した。
 - [MetroPT-3](switching-protocol.ja.md) は前回と同じ圧縮機。深夜帯の各月6001〜9000件目を切り出してから履歴を作り、過去の比較と観測行を重ねない。履歴のみと電流付きは同じ期間の別の特徴設定。
 
-[学習・採点](../../examples/benchmark_refinement.py) · [集計・作図](../../examples/report_refinement.py) · [実装](../../python-package/lightgbm_moe/residual.py) · [テスト](../../tests/python_package_test/test_mixture_residual.py)
+[学習・採点](../../examples/benchmark_refinement.py) · [集計・作図](../../examples/report_refinement.py) · [実装](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/residual.py) · [テスト](../../tests/python_package_test/test_mixture_residual.py)
 
 この版のリポジトリ直下で、Python 3.14の仮想環境を使用する。初回は[従来のデータ取得手順](replacement.ja.md#再現)も実行する。新しい3資料は下のコマンドで取得してハッシュを照合する。
 

@@ -1,5 +1,7 @@
 # 木に残る非線形の誤差を専門家に任せられるか
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 **新しい実測108分割で前回版から10改善、94同点、4悪化。** 共有木や既存の専門家を固定したまま、異なる2期間で誤差の向きが揃う行を補正する。北京のPM2.5推定で合算RMSEが改善した一方、最悪の3か月では17.72%悪化した。製鉄所の電力予測では補正を採用しなかった。
 
 [実装](../../python-package/lightgbm_moe/_agreement.py) · [評価計画](../../bench_results/agreement/plan.ja.md) · [条件別集計](../../bench_results/agreement/summary.csv) · [分割ごとの記録](../../bench_results/agreement/folds.csv)

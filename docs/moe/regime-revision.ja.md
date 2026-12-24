@@ -1,5 +1,7 @@
 # 3枠が埋まった後も専門家を学び直せるか
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 **3枠を使い切った後に未知の回帰関係が現れた合成102分割で、変化後のRMSEと負対数予測密度がどちらも前版を上回った。** 空きがあった分割を含む主評価120件では108勝12同点、6条件平均でRMSEが45.9%下がった。実測132分割は全件同点。改善を確認できたのは、予測直後に正解が返ってくる合成データに限られる。
 
 [事前の評価計画](../../bench_results/regime_revision/plan.ja.md) · [新規200分割](../../bench_results/regime_revision/revision_test.csv) · [主指標](../../bench_results/regime_revision/revision_test_primary.csv) · [条件別集計](../../bench_results/regime_revision/comparisons.csv) · [前版の状態から再開した追試](../../bench_results/regime_revision/restart.csv)

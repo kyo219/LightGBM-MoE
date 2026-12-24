@@ -7,7 +7,8 @@ import json
 import lightgbm_moe as lgb
 import numpy as np
 import pytest
-from lightgbm_moe._regimes import _smooth
+from lightgbm_moe._regime_model import _Branch
+from lightgbm_moe._regimes import _fit_two_state, _smooth
 from lightgbm_moe._switching import _forward
 from scipy.stats import norm
 
@@ -32,11 +33,14 @@ def _series(kind):
 
 def _fit(kind):
     x, y, state, means = _series(kind)
-    model = lgb.fit_regimes(
+    model = _fit_two_state(
         x[:4000],
         y[:4000],
         validation=(x[4000:5000], y[4000:5000]),
         calibration=(x[5000:7000], y[5000:7000]),
+    )
+    model = lgb.MoERegressor(
+        _Branch("pair", model), _Branch("pair", model, ordered=True), []
     )
     return model, x[7000:], y[7000:], state[7000:], means[7000:]
 
@@ -101,12 +105,12 @@ def test_recover_regressions_and_resume_causal_filter(kind, tmp_path):
     np.testing.assert_allclose(
         (out.component_means * out.probabilities).sum(axis=1), out.mean
     )
-    assert 0 < model.selection["ordered_reassigned"] < 1
+    assert 0 < model._ordered.law.experts.reassigned < 1
     if kind == "visible":
         assert model.selection["static"] == "tree"
         np.testing.assert_allclose(model.predict(x), out.mean)
     else:
-        assert model.selection["persistence"] > 0.7
+        assert model._ordered.law.persistence > 0.7
         assert np.mean((out.mean - y) ** 2) < 0.65 * np.mean(
             (model.predict(x) - y) ** 2
         )
@@ -116,11 +120,11 @@ def test_recover_regressions_and_resume_causal_filter(kind, tmp_path):
         np.testing.assert_allclose(out.mean[:38], alt.mean[:38])
         assert not np.allclose(out.mean[38:], alt.mean[38:])
     if kind == "curves":
-        assert model.selection["ordered_experts"] == ["boosted", "boosted"]
-        assert model.selection["ordered_start"] == "temporal"
+        assert model._ordered.law.experts.kinds == ["boosted", "boosted"]
+        assert model._ordered.law.experts.start == "temporal"
     path = tmp_path / "model.json"
     model.save_model(path)
-    loaded = lgb.SwitchingRegressor.load_model(path)
+    loaded = lgb.MoERegressor.load_model(path)
     assert loaded.selection == model.selection
     np.testing.assert_allclose(loaded.predict(x), model.predict(x))
     assert loaded.predict(x[:0]).shape == (0,)
@@ -130,35 +134,36 @@ def test_recover_regressions_and_resume_causal_filter(kind, tmp_path):
         stream.predict_distribution(x[77:78]).mean, out.mean[77:78]
     )
     stream.save_model(path)
-    later = lgb.SwitchingFilter.load_model(path).predict_then_observe(x[77:], y[77:])
+    later = lgb.MoEFilter.load_model(path).predict_then_observe(x[77:], y[77:])
     np.testing.assert_allclose(later.mean, out.mean[77:])
     np.testing.assert_allclose(later.logpdf(y[77:]), out.logpdf(y)[77:])
     bad = json.loads(path.read_text())
-    law = bad["switching"]["ordered"] or bad["switching"]["static"]
+    candidate = bad["model"]["ordered"]["model"]
+    law = candidate["ordered"] or candidate["static"]
     law["experts"]["beta"].pop()
     path.write_text(json.dumps(bad))
     with pytest.raises(ValueError, match="expert parameters"):
-        lgb.SwitchingFilter.load_model(path)
+        lgb.MoEFilter.load_model(path)
 
 
 def test_scale_only_fallback_and_input_contract():
-    assert list(inspect.signature(lgb.fit_regimes).parameters) == [
+    assert list(inspect.signature(_fit_two_state).parameters) == [
         "x",
         "y",
         "validation",
         "calibration",
     ]
     model, x, y, _, _ = _fit("shared")
-    assert "ordered_experts" not in model.selection
+    assert model._ordered.law.experts is None
     dist = model.filter().predict_then_observe(x, y)
     assert len(dist.scales) == 2
     np.testing.assert_allclose(dist.component_means[:, 0], dist.component_means[:, 1])
     train = x[:500], y[:500]
     v = x[500:700], y[500:700]
     c = x[700:800], y[700:800]
-    small = lgb.fit_regimes(*train, validation=v, calibration=c)
-    assert small.selection["static"] == "normal"
+    small = _fit_two_state(*train, validation=v, calibration=c)
+    assert small._static.kind == "normal"
     with pytest.raises(ValueError, match="disjoint"):
-        lgb.fit_regimes(*train, validation=v, calibration=train)
+        _fit_two_state(*train, validation=v, calibration=train)
     with pytest.raises(ValueError, match="8 validation"):
-        lgb.fit_regimes(*train, validation=(v[0][:7], v[1][:7]), calibration=c)
+        _fit_two_state(*train, validation=(v[0][:7], v[1][:7]), calibration=c)

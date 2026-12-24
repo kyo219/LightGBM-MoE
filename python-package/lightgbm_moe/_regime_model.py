@@ -9,11 +9,11 @@ import numpy as np
 from . import _regime_birth as birth
 from . import _regime_calibration as calibration
 from . import _regime_discovery as discovery
+from ._local import pred
 from ._regime_filter import forecast, forward, project
 from ._regime_weights import current_weights, update_weights, validate_state
-from ._switching import PredictiveDistribution, SwitchingRegressor, _log_density, _read, _targets
+from ._switching import PredictiveDistribution, _log_density, _targets, _TwoState
 from .basic import Booster
-from .local_growth import pred
 
 _V3 = "adaptive-regimes-v3"
 _FILTER_V7 = "adaptive-regime-filter-v7"
@@ -25,6 +25,13 @@ _FILTER_V4 = "adaptive-regime-filter-v4"
 _FILTER_V3 = "adaptive-regime-filter-v3"
 _FILTER_V2 = "adaptive-regime-filter-v2"
 _FILTER_V1 = "adaptive-regime-filter-v1"
+
+
+def _read(filename, expected):
+    record = json.loads(Path(filename).read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or record.get("format") not in expected:
+        raise ValueError(f"Unsupported MoE checkpoint format. Expected one of {expected}")
+    return record
 
 
 def _probabilities(values, shape):
@@ -189,7 +196,7 @@ class _Mixture:
 @dataclass(frozen=True)
 class _Branch:
     source: str
-    model: _Mixture | SwitchingRegressor
+    model: _Mixture | _TwoState
     lag: float = 0.0
     ordered: bool = False
 
@@ -219,7 +226,7 @@ class _Branch:
 
     @property
     def kind(self):
-        if isinstance(self.model, SwitchingRegressor):
+        if isinstance(self.model, _TwoState):
             return self.law.kind
         if self.model.transition is not None:
             return "markov"
@@ -260,7 +267,7 @@ class _Branch:
     def _restore(cls, obj):
         if not isinstance(obj["mixture"], bool):
             raise ValueError("Invalid regime branch")
-        model = _Mixture if obj["mixture"] else SwitchingRegressor
+        model = _Mixture if obj["mixture"] else _TwoState
         return cls(obj["source"], model._restore(obj["model"]), obj["lag"], obj["ordered"])
 
 
@@ -497,7 +504,7 @@ def _restore_state(branch, value, *, observed=False):
             isinstance(branch, _Dynamic)
             or branch.kind == "markov"
             or branch.lag
-            or (isinstance(branch.model, SwitchingRegressor) and branch.law.persistence)
+            or (isinstance(branch.model, _TwoState) and branch.law.persistence)
         ):
             raise ValueError("Missing portfolio member state")
         return None
@@ -532,16 +539,8 @@ def _members(branch):
     return [{"source": b.source, "count": b.count, "weight": float(w)} for b, w in zip(branches, weights, strict=True)]
 
 
-class AdaptiveRegimeRegressor:
-    """Independent predictions and an optional ordered model for each new sequence."""
-
-    # Defaults also apply to earlier pickled regressors.
-    _opening = None
-    _calibration = None
-
-    @property
-    def _extended(self):
-        return self._opening is not None or self._calibration is not None
+class MoERegressor:
+    """Fitted mixture for independent predictions and sequences. Create it with fit_moe()."""
 
     def __init__(self, static: _Branch | _Portfolio, ordered: _Branch | _Dynamic | _Portfolio, history):
         if static.width != ordered.width or not _independent(static):
@@ -551,6 +550,12 @@ class AdaptiveRegimeRegressor:
         self._static = static
         self._ordered = ordered
         self.history = history
+        self._opening: _Branch | None = None
+        self._calibration: calibration._Scale | None = None
+
+    @property
+    def _extended(self):
+        return self._opening is not None or self._calibration is not None
 
     @property
     def selection(self):
@@ -571,17 +576,17 @@ class AdaptiveRegimeRegressor:
             "lag": first.lag,
         }
 
-    def predict_distribution(self, x):
+    def predict_distribution(self, x) -> PredictiveDistribution:
         """Predict independent rows without using past observations."""
         return self._static.distribution(x)[0]
 
-    def predict(self, x):
+    def predict(self, x) -> np.ndarray:
         """Return independent predictive means."""
         return self.predict_distribution(x).mean
 
-    def filter(self):
+    def filter(self) -> "MoEFilter":
         """Start a separate sequence with no previous observations."""
-        return AdaptiveRegimeFilter(self)
+        return MoEFilter(self)
 
     def _record(self):
         return {
@@ -622,7 +627,7 @@ class AdaptiveRegimeRegressor:
 
     @classmethod
     def load_model(cls, filename):
-        """Load a trusted adaptive regime model."""
+        """Load a trusted model saved by MoERegressor or its adaptive predecessor."""
         return cls._restore(_read(filename, (_V3, _FORMAT, _V1)))
 
 
@@ -659,10 +664,10 @@ def _opening_forecast(branch, state, x, y, result, *, first_change, changed):
     return _handoff(d, result, stop), None if changed else (posterior, evidence)
 
 
-class AdaptiveRegimeFilter:
+class MoEFilter:
     """One ordered stream. Only observations advance the state."""
 
-    def __init__(self, model: AdaptiveRegimeRegressor):
+    def __init__(self, model: MoERegressor):
         self._model = model
         self._previous = None
         self._discovery = discovery._Discovery()
@@ -709,7 +714,7 @@ class AdaptiveRegimeFilter:
             return w
         return np.r_[0.0, w] if self._opening is None else np.r_[1.0, np.zeros_like(w)]
 
-    def predict_distribution(self, x):
+    def predict_distribution(self, x) -> PredictiveDistribution:
         """Forecast without updating. AR intervals use one-step innovation scales at every horizon."""
         branch = self._model._ordered
         x = _features(x, branch.width)
@@ -721,11 +726,11 @@ class AdaptiveRegimeFilter:
             return self._calibration.forecast(self._model._calibration, result, self._model.predict(x))[0]
         return result
 
-    def predict(self, x):
+    def predict(self, x) -> np.ndarray:
         """Return forecast means without advancing the stream."""
         return self.predict_distribution(x).mean
 
-    def predict_then_observe(self, x, y):
+    def predict_then_observe(self, x, y) -> PredictiveDistribution:
         """Predict each row before conditioning on its target."""
         branch = self._model._ordered
         x = _features(x, branch.width)
@@ -776,7 +781,7 @@ class AdaptiveRegimeFilter:
     def load_model(cls, filename):
         """Resume a trusted filter checkpoint."""
         obj = _read(filename, (_FILTER_V7, _FILTER_FORMAT, _FILTER_V5, _FILTER_V4, _FILTER_V3, _FILTER_V2, _FILTER_V1))
-        result = cls(AdaptiveRegimeRegressor._restore(obj["model"]))
+        result = cls(MoERegressor._restore(obj["model"]))
         result._previous = _restore_state(result._model._ordered, obj["previous"])
         if obj["format"] in (_FILTER_V7, _FILTER_FORMAT, _FILTER_V5, _FILTER_V4, _FILTER_V3):
             result._discovery = discovery.restore(obj.get("discovery"), result._model._ordered)

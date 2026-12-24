@@ -2,11 +2,11 @@
 
 import numpy as np
 
+from ._additive import _Gate
+from ._local import pred
 from ._sparse import _transfer
 from .basic import Dataset
 from .engine import train
-from .local_growth import pred
-from .residual import _Gate
 
 
 def _learn(x, error):

@@ -1,7 +1,23 @@
 Examples
 ========
 
-For LightGBM-MoE, start with the [residual regression example](../README.md#quick-start). See the [head-to-head comparison](../docs/moe/refinement.ja.md) for tasks, data splits and scoring. The examples below also cover upstream LightGBM.
+Start with [`fit_moe`](../README.md#quick-start). To replay the [published evaluation](../docs/moe/regime-opening.ja.md), install this checkout as in the quick start, then run from the repository root with Python 3.14.
+
+```bash
+python -m pip install pandas
+python examples/benchmark_moe.py
+```
+
+This checks the data fingerprints for 96 synthetic splits and reports the largest absolute changes in RMSE, negative log likelihood and 90% interval coverage against the stored results. To include the 12 MetroPT-3 sensor periods, cache the public data first.
+
+```bash
+python examples/benchmark_switching.py --download
+python examples/benchmark_moe.py --sensor
+```
+
+Earlier research scripts compare retired estimators. To reproduce those studies, use the package and scripts together from the [pre-consolidation checkout](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff). The [migration guide](../docs/moe/migration.md) maps the former public names to the current API.
+
+## Upstream LightGBM examples
 
 Comments in configuration files might be outdated. Actual information about parameters always can be found [here](https://github.com/lightgbm-org/LightGBM/blob/main/docs/Parameters.rst).
 

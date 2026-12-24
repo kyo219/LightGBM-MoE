@@ -1,8 +1,8 @@
 # Growing local experts from shared trees
 
-This page documents the first prototype. For new regression models, use [jointly fitted residual experts](residual.md).
+This page documents the [first prototype](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff). Use that checkout to run the examples below. For new models, use [`fit_moe`](residual.md).
 
-[`fit_adaptive`](../../python-package/lightgbm_moe/local_growth.py) is an experimental Python regressor in this checkout. Install it with the [source build instructions](../../README.md#quick-start). It accepts finite numeric features in a fixed column order and one unweighted numeric target. It does not change the native `boosting="mixture"` API.
+[`fit_adaptive`](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/local_growth.py) is an experimental Python regressor in the prototype. Install it with the [source build instructions](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/README.md#quick-start). It accepts finite numeric features in a fixed column order and one unweighted numeric target. It does not change the native `boosting="mixture"` API.
 
 ## Train, inspect and reload
 

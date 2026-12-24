@@ -1,10 +1,12 @@
 # ある専門家のミスを別の専門家が埋めたとき
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 **問題の系列でRMSEは1.471から0.506に下がった。** 新しい24条件では6条件で1%超改善し、残り18条件は±1%以内だった。改善の中心は、他の条件が加わった後に古い境界を決め直したこと。個別には最大31.09%の悪化が残った。
 
 [前回の系列20048](trust.ja.md)では、境界付近の訓練行が抜けると、強い専門家が余計な補正をした。原因はその手前にあった。弱い専門家が担当を広げすぎていたため、強い専門家を使うと誤差が小さくなる確認行があった。そこで、担当領域を決め直す処理と、補正による改善の数え方を変更した。
 
-[学習コード](../../python-package/lightgbm_moe/residual.py) · [評価計画](../../bench_results/joint_routing/plan.ja.md) · [集計](../../bench_results/joint_routing/summary.csv) · [分割別の数値](../../bench_results/joint_routing/folds.csv) · [回帰テスト](../../tests/python_package_test/test_mixture_residual.py)
+[学習コード](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/residual.py) · [評価計画](../../bench_results/joint_routing/plan.ja.md) · [集計](../../bench_results/joint_routing/summary.csv) · [分割別の数値](../../bench_results/joint_routing/folds.csv) · [回帰テスト](../../tests/python_package_test/test_mixture_residual.py)
 
 ## 先に決めた境界が古くなった理由
 

@@ -5,11 +5,21 @@ import json
 import lightgbm_moe as lgb
 import numpy as np
 import pytest
+from lightgbm_moe._additive import _Additive, _fit_additive
+from lightgbm_moe._regime_model import _Branch
+from lightgbm_moe._switching import _TwoState
 from scipy.special import ndtr
 
 
+def _model(base, x, y):
+    candidate = _TwoState(base, x, y)
+    return lgb.MoERegressor(
+        _Branch("shared", candidate), _Branch("shared", candidate, ordered=True), []
+    )
+
+
 def _constant(width=4):
-    return lgb.ExpertRegressor(
+    return _Additive(
         np.zeros(width), np.ones(width), np.zeros((1, width + 1)), [], {}, [], {}
     )
 
@@ -52,7 +62,7 @@ def test_equal_means_reveal_scale_regimes_and_roundtrip(tmp_path, kind):
     if kind == "tree":
         high &= x[:, 1] > 0
     y = rng.normal(size=len(x)) * np.where(high, 50, 1)
-    model = _constant().fit_switching(x[:3500], y[:3500])
+    model = _model(_constant(), x[:3500], y[:3500])
     assert model.selection["static"] == kind
     test = x[3500:]
     d = model.predict_distribution(test)
@@ -64,20 +74,20 @@ def test_equal_means_reveal_scale_regimes_and_roundtrip(tmp_path, kind):
     np.testing.assert_allclose(model.predict_distribution(test[::-1]).std[::-1], d.std)
     path = tmp_path / "model.json"
     model.save_model(path)
-    copy = lgb.SwitchingRegressor.load_model(path)
+    copy = lgb.MoERegressor.load_model(path)
     assert copy.selection == model.selection
     np.testing.assert_allclose(
         copy.predict_distribution(test).logpdf(y[3500:]), d.logpdf(y[3500:])
     )
     assert copy.predict_distribution(test[:0]).probabilities.shape == (0, 2)
     with pytest.raises(ValueError, match="format"):
-        lgb.ExpertRegressor.load_model(path)
+        _Additive._restore(json.loads(path.read_text()))
 
 
 def test_filter_matches_manual_bayes_update_and_is_causal(tmp_path):
     x, y = _hidden()
-    model = _constant().fit_switching(x[:3000], y[:3000])
-    rho = model.selection["persistence"]
+    model = _model(_constant(), x[:3000], y[:3000])
+    rho = model._ordered.law.persistence
     assert model.selection["ordered"] == "mixture" and 0.7 < rho < 1
     x, y = x[3000:], y[3000:]
     stream = model.filter()
@@ -98,7 +108,7 @@ def test_filter_matches_manual_bayes_update_and_is_causal(tmp_path):
     )
     path = tmp_path / "filter.json"
     replay.save_model(path)
-    resumed = lgb.SwitchingFilter.load_model(path)
+    resumed = lgb.MoEFilter.load_model(path)
     np.testing.assert_allclose(
         resumed.predict_then_observe(x[60:], y[60:]).std, d.std[60:]
     )
@@ -112,24 +122,24 @@ def test_filter_matches_manual_bayes_update_and_is_causal(tmp_path):
     obj["previous"] = 1.1
     path.write_text(json.dumps(obj))
     with pytest.raises(ValueError, match="probability"):
-        lgb.SwitchingFilter.load_model(path)
+        lgb.MoEFilter.load_model(path)
 
 
 def test_fallback_validation_and_atomic_feedback(tmp_path):
     x, y = _hidden()
     base = _constant()
     for size in (4, 191, 1000):
-        model = base.fit_switching(x[:size], np.zeros(size))
+        model = _model(base, x[:size], np.zeros(size))
         d = model.predict_distribution(x[:8])
         assert model.selection["static"] == "normal"
         np.testing.assert_array_equal(d.probabilities, np.ones((8, 1)))
         assert (d.std > 0).all() and np.isfinite(d.logpdf(np.zeros(8))).all()
-    assert base.fit_switching(x[:100], y[:100]).selection["static"] == "normal"
+    assert _model(base, x[:100], y[:100]).selection["static"] == "normal"
     with pytest.raises(ValueError, match="finite"):
-        base.fit_switching(x, y[:, None])
+        _model(base, x, y[:, None])
     with pytest.raises(ValueError, match="finite"):
-        base.fit_switching(x[:, :-1], y)
-    model = base.fit_switching(x, y)
+        _model(base, x[:, :-1], y)
+    model = _model(base, x, y)
     stream = model.filter()
     stream.observe(x[:10], y[:10])
     expected = stream.predict_distribution(x[:2]).std
@@ -142,10 +152,10 @@ def test_fallback_validation_and_atomic_feedback(tmp_path):
     path = tmp_path / "bad.json"
     model.save_model(path)
     obj = json.loads(path.read_text())
-    obj["static"]["scales"] = [1.0, -1.0]
+    obj["static"]["model"]["static"]["scales"] = [1.0, -1.0]
     path.write_text(json.dumps(obj))
     with pytest.raises(ValueError, match="scales"):
-        lgb.SwitchingRegressor.load_model(path)
+        lgb.MoERegressor.load_model(path)
 
 
 def test_real_experts_preserve_point_forecasts(tmp_path):
@@ -154,7 +164,7 @@ def test_real_experts_preserve_point_forecasts(tmp_path):
     y = 3 * np.sign(x[:, 0]) * x[:, 1] + rng.normal(size=len(x)) * np.where(
         x[:, 2] > 0, 1.2, 0.2
     )
-    base = lgb.fit_experts(
+    base = _fit_additive(
         x[:2200],
         y[:2200],
         validation=(x[2200:2800], y[2200:2800]),
@@ -164,9 +174,9 @@ def test_real_experts_preserve_point_forecasts(tmp_path):
     test = x[5400:]
     expected = base.predict(test)
     path = tmp_path / "base.json"
-    base.save_model(path)
+    path.write_text(json.dumps(base._record(), allow_nan=False))
     before = path.read_bytes()
-    model = base.fit_switching(x[3400:5400], y[3400:5400])
+    model = _model(base, x[3400:5400], y[3400:5400])
     d = model.predict_distribution(test)
     assert np.mean(d.std[test[:, 2] > 0]) > 2 * np.mean(d.std[test[:, 2] <= 0])
     np.testing.assert_array_equal(model.predict(test), expected)
@@ -174,7 +184,7 @@ def test_real_experts_preserve_point_forecasts(tmp_path):
     np.testing.assert_array_equal(
         model.filter().predict_then_observe(test, y[5400:]).mean, expected
     )
-    base.save_model(path)
+    path.write_text(json.dumps(base._record(), allow_nan=False))
     assert path.read_bytes() == before
 
 

@@ -2,9 +2,8 @@
 
 import numpy as np
 
-from ._sparse import _discover, _finish, _merge, _transfer
-from .residual import (
-    ExpertRegressor,
+from ._additive import (
+    _Additive,
     _blend,
     _design,
     _evolve,
@@ -13,13 +12,14 @@ from .residual import (
     _ridge,
     _shared_forests,
 )
+from ._sparse import _discover, _finish, _merge, _transfer
 
 
 def _start(data, forests):
     """Start with shared LightGBM models alone."""
     trees, weights = _blend(data.x, data.y, data.valid, data.labels, {}, gated=False, shared=forests)
     coef = np.zeros((1, len(data.center) + 1))
-    return ExpertRegressor(data.center, data.scale, coef, [], trees, [], weights)
+    return _Additive(data.center, data.scale, coef, [], trees, [], weights)
 
 
 def _specialize(data, model):
@@ -52,7 +52,7 @@ def _refit(data, pilot):
         row[ids] = local[offset : offset + len(ids)]
         offset += len(ids)
 
-    model = ExpertRegressor(data.center, data.scale, coef, pilot.gates, {}, pilot.history, {})
+    model = _Additive(data.center, data.scale, coef, pilot.gates, {}, pilot.history, {})
     # The old trees have already absorbed part of this signal. They cannot
     # be reused with a different target, even when their configuration matches.
     remaining = y - model.predict(x)

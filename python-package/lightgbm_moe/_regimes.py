@@ -5,10 +5,10 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy.special import logsumexp
 
-from ._switching import _better, _forward, _gate, _Law, _likelihood, _log_density, _rms
+from ._additive import _fit_additive, _prepare
+from ._local import pred, trees
+from ._switching import _better, _forward, _gate, _Law, _likelihood, _log_density, _rms, _TwoState
 from .basic import Booster
-from .local_growth import pred, trees
-from .residual import _prepare, fit_experts
 
 
 @dataclass(frozen=True)
@@ -248,16 +248,8 @@ def _admit(reference, law, x, y):
     return True
 
 
-def fit_regimes(x, y, *, validation, calibration):
-    """Learn state-specific regressions and noise scales with no tuning arguments.
-
-    Supply disjoint training, validation (at least 8 rows) and calibration
-    (at least 4 rows) pairs in order. Reserve a separate test set. The pooled
-    model uses the halves of validation for its two selection sets. Independent
-    experts fit the training and validation rows together. Calibration selects
-    the shared-mean fallback or separate regressions for each prediction mode.
-    Use filter() for one chronological series with observed past outcomes.
-    """
+def _fit_two_state(x, y, *, validation, calibration):
+    """Fit the two-state candidate with the additive regression as its shared-mean fallback."""
     data = _prepare(x, y, validation, calibration)
     x, y = data.x, data.y
     v, labels = data.validation
@@ -265,9 +257,9 @@ def fit_regimes(x, y, *, validation, calibration):
     if len(v) < 8:
         raise ValueError("Expected at least 8 validation rows")
     mid = len(v) // 2
-    base = fit_experts(x, y, validation=(v[:mid], labels[:mid]), calibration=(v[mid:], labels[mid:]))
+    base = _fit_additive(x, y, validation=(v[:mid], labels[:mid]), calibration=(v[mid:], labels[mid:]))
     if len(c) < 192 or len(x) + len(v) < max(192, 4 * x.shape[1]):
-        return base.fit_switching(c, target)
+        return _TwoState(base, c, target)
 
     train, response = np.vstack([x, v]), np.r_[y, labels]
     center = train.mean(axis=0)
@@ -276,10 +268,10 @@ def fit_regimes(x, y, *, validation, calibration):
     z = np.column_stack([np.ones(len(train)), (train - center) / scale])
     rms = _rms(response - response.mean())
     if rms <= 1e-12:
-        return base.fit_switching(c, target)
+        return _TwoState(base, c, target)
     fit = _Fit(train, response, center, scale, z, rms * 1e-3)
     accepted = _choose(base, c, target, fit.candidates())
-    model = base.fit_switching(c, target)
+    model = _TwoState(base, c, target)
     model._static = accepted.get("static", model._static)
     model._ordered = accepted.get("ordered", model._ordered)
     return model
@@ -301,12 +293,12 @@ def _choose(base, c, target, candidates):
                 winners[mode] = logp, law
     accepted = {}
     if winners:
-        reference = base.fit_switching(c[a], target[a])
+        reference = _TwoState(base, c[a], target[a])
         for mode, (_, law) in winners.items():
             if mode == "static":
                 ref = reference.predict_distribution(c[b])
             else:
-                ref = reference.filter().predict_then_observe(c[b], target[b])
+                ref = reference._forecast(reference._ordered, c[b], target=target[b])[0]
             if _admit(ref, law, c[b], target[b]):
                 accepted[mode] = law
     return accepted

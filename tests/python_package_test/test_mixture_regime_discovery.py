@@ -4,7 +4,7 @@ import json
 
 import numpy as np
 import pytest
-from lightgbm_moe import AdaptiveRegimeFilter, AdaptiveRegimeRegressor
+from lightgbm_moe import MoEFilter, MoERegressor
 from lightgbm_moe._regime_model import _Branch, _Mixture
 
 
@@ -20,7 +20,7 @@ def sequence(rng_fixed_seed):
     shift = 4 * (x[:, 0] > 0.1) * x[:, 1]
     y[256:1600] += shift[256:1600]
     y[1600:] -= shift[1600:]
-    return AdaptiveRegimeRegressor(branch, branch, []), x, y
+    return MoERegressor(branch, branch, []), x, y
 
 
 def test_discovery_corrects_each_phase_without_changing_model(sequence):
@@ -87,7 +87,7 @@ def test_partial_window_and_active_experts_survive_restart(sequence, tmp_path):
         assert record["format"] == "adaptive-regime-filter-v4"
         assert record["model"]["format"] == "adaptive-regimes-v2"
         assert isinstance(record["discovery"], dict)
-        resumed = AdaptiveRegimeFilter.load_model(path)
+        resumed = MoEFilter.load_model(path)
         assert resumed.discoveries == stream.discoveries
         assert resumed.experts == stream.experts
         if stop == 1439:
@@ -123,7 +123,7 @@ def test_two_plateaus_are_checked_before_admission(sequence, tmp_path):
     )
     path = tmp_path / "plateaus.json"
     stream.save_model(path)
-    resumed = AdaptiveRegimeFilter.load_model(path)
+    resumed = MoEFilter.load_model(path)
     np.testing.assert_allclose(resumed.predict(x), stream.predict(x))
     assert resumed.experts == stream.experts
 
@@ -158,9 +158,7 @@ def test_markov_posterior_uses_issued_component_means(sequence, tmp_path):
         np.full(2, 0.5),
         transition,
     )
-    stream = AdaptiveRegimeRegressor(
-        model._static, _Branch("markov", base), []
-    ).filter()
+    stream = MoERegressor(model._static, _Branch("markov", base), []).filter()
     stream.observe(x[:192], np.full(192, 7.0))
     assert stream.discoveries == 1
     pred = stream.predict_distribution(x[192:193])
@@ -178,7 +176,7 @@ def test_markov_posterior_uses_issued_component_means(sequence, tmp_path):
     )
     path = tmp_path / "markov.json"
     stream.save_model(path)
-    resumed = AdaptiveRegimeFilter.load_model(path)
+    resumed = MoEFilter.load_model(path)
     np.testing.assert_allclose(resumed.predict(x[193:197]), stream.predict(x[193:197]))
 
 
@@ -199,12 +197,12 @@ def test_invalid_feedback_and_checkpoint_do_not_advance_filter(sequence, tmp_pat
     window[-1][-1] = -1
     path.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="discovery window"):
-        AdaptiveRegimeFilter.load_model(path)
+        MoEFilter.load_model(path)
     record = json.loads(original)
     record["discovery"]["experts"][0]["rule"] = [3, 0.0, True, 0, 0.0, False]
     path.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="online region"):
-        AdaptiveRegimeFilter.load_model(path)
+        MoEFilter.load_model(path)
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
@@ -218,7 +216,7 @@ def test_old_checkpoints_start_with_no_buffer(sequence, tmp_path, version):
     legacy["format"] = "adaptive-regime-filter-" + version
     legacy.pop("discovery")
     path.write_text(json.dumps(legacy))
-    resumed = AdaptiveRegimeFilter.load_model(path)
+    resumed = MoEFilter.load_model(path)
     assert resumed.discoveries == 0
     resumed.observe(x[:128], np.full(128, 5.0))
     assert resumed.discoveries == 0
@@ -252,5 +250,5 @@ def test_pair_of_plateaus_can_become_one_slope(sequence, tmp_path):
     assert np.mean((after - y[384:]) ** 2) < 0.2 * np.mean((before - y[384:]) ** 2)
     path = tmp_path / "merged.json"
     stream.save_model(path)
-    resumed = AdaptiveRegimeFilter.load_model(path)
+    resumed = MoEFilter.load_model(path)
     np.testing.assert_allclose(resumed.predict(x[384:]), after)

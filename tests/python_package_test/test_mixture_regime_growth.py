@@ -14,7 +14,7 @@ from lightgbm_moe._regime_growth import (
 
 
 def _fit(x, y):
-    return lgb.fit_adaptive_regimes(
+    return lgb.fit_moe(
         x[:3000],
         y[:3000],
         validation=(x[3000:4000], y[3000:4000]),
@@ -59,7 +59,7 @@ def test_multiple_regressions_without_labels(visible, tmp_path):
     assert steps[0]["count"] == 1
     path = tmp_path / "regimes.json"
     model.save_model(path)
-    restored = lgb.AdaptiveRegimeRegressor.load_model(path)
+    restored = lgb.MoERegressor.load_model(path)
     assert restored.history == model.history
     d = restored.filter().predict_then_observe(test, target)
     expected = test[:, [0]] * slopes + test[:, [1]]
@@ -101,7 +101,7 @@ def test_linear_autoregression_tracks_only_past_labels():
 
 
 def test_disjoint_validation_and_small_data_fallback():
-    assert list(inspect.signature(lgb.fit_adaptive_regimes).parameters) == [
+    assert list(inspect.signature(lgb.fit_moe).parameters) == [
         "x",
         "y",
         "validation",
@@ -111,15 +111,15 @@ def test_disjoint_validation_and_small_data_fallback():
     y = np.full(128, 3.25)
     kwargs = {"validation": (x[64:96], y[64:96]), "calibration": (x[96:], y[96:])}
     with pytest.raises(ValueError, match="disjoint"):
-        lgb.fit_adaptive_regimes(x[:65], y[:65], **kwargs)
+        lgb.fit_moe(x[:65], y[:65], **kwargs)
     with pytest.raises(ValueError, match="8 validation"):
-        lgb.fit_adaptive_regimes(
+        lgb.fit_moe(
             x[:64],
             y[:64],
             validation=(x[64:71], y[64:71]),
             calibration=kwargs["calibration"],
         )
-    model = lgb.fit_adaptive_regimes(x[:64], y[:64], **kwargs)
+    model = lgb.fit_moe(x[:64], y[:64], **kwargs)
     assert model.history == []
     np.testing.assert_allclose(model.predict(x), y)
     with pytest.raises(ValueError):

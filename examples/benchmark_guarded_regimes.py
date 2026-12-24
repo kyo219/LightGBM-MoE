@@ -1,7 +1,6 @@
 """Compare guarded regime forecasts with frozen scores from 35f72407."""
 
 import argparse
-import hashlib
 import json
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
@@ -16,6 +15,7 @@ import pandas as pd
 from benchmark_agreement import STATIONS, _station
 from benchmark_regimes import KEY, dataset, native, rmse, segments
 from lightgbm_moe import _regime_growth
+from moe_tasks import SIZES, identity
 from report_expert_value import check, read, validate
 from switching_tasks import expanding, increments, source
 
@@ -23,7 +23,6 @@ SEEDS = range(75000, 75005)
 ARX = {"hidden_arx3": (0.75, -0.6, 0.25), "hidden_arx4": (-0.65, 0.8, -0.3, 0.5)}
 SENSORS = ("night_pressure", "night_current", "humidity")
 DEV = Path(__file__).resolve().parents[1] / "bench_results/regime_growth/folds.csv"
-SIZES = ["train", "validation", "calibration", "test"]
 MODES = ("static", "ordered")
 PREFIXES = ("", "no_ar_em_", "no_growth_")
 POINT = ("additive", "native", "lag")
@@ -109,17 +108,6 @@ def inputs(job):
         x, y, parts, _, starts = dataset(job)
     check(np.all(np.diff(np.concatenate(parts)) > 0), "Overlapping or unordered data")
     return x, y, parts, starts
-
-
-def identity(job, x, y, parts, starts):
-    row = dict(zip(KEY, job, strict=True))
-    row.update(zip(SIZES, map(len, parts), strict=True))
-    digest = hashlib.sha256()
-    for ix in parts:
-        for values in (ix, x[ix], y[ix], starts[ix]):
-            digest.update(np.ascontiguousarray(values))
-    row["dataset_sha256"] = digest.hexdigest()
-    return row
 
 
 def score(row, prefix, model, x, y, starts):

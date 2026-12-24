@@ -4,10 +4,10 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._local import pred
 from ._regime_discovery import _slope
 from .basic import Booster, Dataset, LightGBMError
 from .engine import train
-from .local_growth import pred
 
 
 def _augment(x, split):

@@ -1,5 +1,7 @@
 # 平均が同じでも、予測の幅を切り替えられるか
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 **真の平均はどの行も100、標準偏差だけが1と50に切り替わる**データで、推定した2状態の標準偏差は20系列平均で1.19と50.06になった。90%予測区間が実際の正解を含んだ割合は、ばらつきの小さい側で90.31%、大きい側で89.76%。分散を一定とした場合はそれぞれ100%と75.52%だった。
 
 `model.fit_switching(X_scale, y_scale)` で、既存の平均予測を固定したまま誤差の分布を学習できる。分散を学ぶ行は平均の学習・検証・較正に使わずに取っておく。入力だけで予測する場合と、過去の正解も使える場合を分けて方式を自動選択する。
@@ -114,7 +116,7 @@ print(-ordered.logpdf(y_test).mean())
 
 時系列では分散学習の行を時間順に並べ、系列ごとに新しい `switching.filter()` を作る。正解が遅れて届く場合は、観測済みの末尾の次から予測対象までをまとめて `stream.predict_distribution(X)` に渡す。この呼び出しでは状態は進まない。正解が連続してそろったところまでを順に1回だけ `stream.observe(X, y)` で反映する。平均モデルは固定で、`adaptive_stream()` による平均の更新は反映されない。
 
-[保存・再開とAPIの詳細](residual.md#switching-residual-scales) · [テスト](../../tests/python_package_test/test_mixture_switching.py)
+[保存・再開とAPIの詳細](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/docs/moe/residual.md#switching-residual-scales) · [テスト](../../tests/python_package_test/test_mixture_switching.py)
 
 ## 再現
 

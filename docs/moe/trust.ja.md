@@ -1,5 +1,7 @@
 # 専門家の補正をどこまで使うか
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 この記録は `124a10f9` の結果。系列20048の誤った相殺を追い、[次の実験](joint-routing.ja.md)で境界の再探索と複数の専門家を同時に考慮する採点を導入した。
 
 **専門家の適用量を学習すると、通常の追試18条件のうち4条件でRMSEが1%を超えて改善した。** 残りの14条件は±1%以内。境界の追試4条件も合算で改善した。ただし訓練から境界付近を除くと1系列でRMSEが2.24倍になった。実測の圧縮機では従来MoEに1勝1敗だった。
@@ -93,7 +95,7 @@ change = model.contributions(test) - model.contributions(test, calibrated=False)
 
 分割ごとのRMSEをテスト件数で重み付けして二乗平均平方根を取った。上位1%は方式ごと・分割ごとに絶対誤差が最大の行を1%（切り上げ）ずつ集めたRMSE。大きく外した行は方式によって異なる。合成の区間は同じ生成器の系列を対にして5,000回再抽出した変化率の中央95%。圧縮機は同じ機械の別期間で、2条件は同じ予測時点を共有する。生成器や実測資料が違う場合の性能はこの実験では分からない。
 
-[実装](../../python-package/lightgbm_moe/residual.py) · [テスト](../../tests/python_package_test/test_mixture_residual.py) · [測定](../../examples/benchmark_gate_trust.py) · [集計と作図](../../examples/report_gate_trust.py)
+[実装](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/residual.py) · [テスト](../../tests/python_package_test/test_mixture_residual.py) · [測定](../../examples/benchmark_gate_trust.py) · [集計と作図](../../examples/report_gate_trust.py)
 
 CSVの `raw` は調整前、`uniform` は一様補間だけ、`hard` は閾値の学習だけ、`soft` は連続ゲートの学習だけ、`calibrated` は両方。追試の `unguarded` は極端な空白への対策だけを無効にした場合。異なる判定があり得る場合に限りこの対照を再学習し、調整前の寄与が一致することを確認する。`helped` と `hurt` は二乗誤差が1e-10を超えて減った行と増えた行。`saved` と `added` はそれぞれ二乗誤差の減少分と増加分の合計。`raw_lo/hi` と `unguarded_lo/hi` は両方の調整を入れた場合の各対照比、`uniform_lo/hi` は閾値の学習だけを一様補間と比べた変化率。負の値が改善。
 

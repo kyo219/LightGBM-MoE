@@ -3,11 +3,13 @@
 import json
 from types import SimpleNamespace
 
-import lightgbm_moe as lgb
 import numpy as np
 import pytest
-from lightgbm_moe import residual
+from lightgbm_moe import _additive as residual
+from lightgbm_moe._additive import _Additive, _fit_additive
 from lightgbm_moe._tree_first import _choose
+
+from ._moe_controls import _iterative_fit
 
 
 def test_discover_six_slopes_from_trees_and_rebuild_the_shared_predictor(
@@ -22,7 +24,7 @@ def test_discover_six_slopes_from_trees_and_rebuild_the_shared_predictor(
         "validation": (x[5000:6500], y[5000:6500]),
         "calibration": (x[6500:8000], y[6500:8000]),
     }
-    baseline = residual._iterative_fit(x[:5000], y[:5000], **args)
+    baseline = _iterative_fit(x[:5000], y[:5000], **args)
     calls = []
     forest = residual._forest
 
@@ -32,7 +34,7 @@ def test_discover_six_slopes_from_trees_and_rebuild_the_shared_predictor(
         return forest(features, target, name, config)
 
     monkeypatch.setattr(residual, "_forest", capture)
-    model = lgb.fit_experts(x[:5000], y[:5000], **args)
+    model = _fit_additive(x[:5000], y[:5000], **args)
     assert model.selection["path"] == "tree_first"
     assert model.selection["joint_count"] == len(baseline.gates)
     assert model.selection["tree_first_count"] == 6
@@ -66,14 +68,14 @@ def test_discover_six_slopes_from_trees_and_rebuild_the_shared_predictor(
         baseline.predict(test) - y[8000:]
     )
     path = tmp_path / "trees.json"
-    model.save_model(path)
-    loaded = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    loaded = _Additive._restore(json.loads(path.read_text()))
     assert loaded.selection == model.selection
     np.testing.assert_allclose(loaded.contributions(test), model.contributions(test))
     legacy = json.loads(path.read_text())
     del legacy["selection"]
     path.write_text(json.dumps(legacy))
-    assert lgb.ExpertRegressor.load_model(path).selection == {}
+    assert _Additive._restore(json.loads(path.read_text())).selection == {}
 
 
 @pytest.mark.parametrize("case", ["validation", "calibration", "outlier", "small"])
@@ -105,7 +107,7 @@ def test_no_signal_and_small_selection_sets():
         (y, 445, "insufficient_rows"),
         (y, 500, "no_local_slope"),
     ):
-        model = lgb.fit_experts(
+        model = _fit_additive(
             x[:400],
             target[:400],
             validation=(x[400:split], target[400:split]),

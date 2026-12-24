@@ -1,10 +1,12 @@
 # 本番で効かなくなった専門家を弱め、再び効けば戻す
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 **補正の向きが途中で反転した合成試験で、固定モデルよりテストRMSEが19.58%下がった。** 6つの効果のうち1つが消える試験では39.58%下がった。いずれも直前の行まで正解が届く場合の結果。効果が変わらない2条件では各0.11%悪化した。
 
 [前回の失敗例](agreement.ja.md)のように、訓練・検証・較正の正解とテスト入力まで同じで、本番の効果だけが反転する場合、正解が届くまでは反転を判別できない。そこで、正解が届く運用に限って `model.monitor()` で補正を調整できるようにした。学習の引数と通常の `model.predict` はそのまま使える。
 
-[採点前の計画](../../bench_results/monitor/plan.ja.md) · [実装](../../python-package/lightgbm_moe/_monitor.py) · [全210分割](../../bench_results/monitor/folds.csv) · [集計](../../bench_results/monitor/summary.csv)
+[採点前の計画](../../bench_results/monitor/plan.ja.md) · [実装](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/_monitor.py) · [全210分割](../../bench_results/monitor/folds.csv) · [集計](../../bench_results/monitor/summary.csv)
 
 ## どの専門家が止まり、いつ戻ったか
 
@@ -100,4 +102,4 @@ python examples/benchmark_monitor.py --download --plot "$out"
 python examples/benchmark_monitor.py --report-only --plot bench_results/monitor
 ```
 
-[比較実験](../../examples/benchmark_monitor.py) · [テスト](../../tests/python_package_test/test_mixture_monitor.py) · [保存と移行](residual.md#feedback-after-deployment)
+[比較実験](../../examples/benchmark_monitor.py) · [テスト](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/tests/python_package_test/test_mixture_monitor.py) · [保存と移行](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/docs/moe/residual.md#feedback-after-deployment)

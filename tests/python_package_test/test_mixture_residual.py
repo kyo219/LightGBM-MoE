@@ -5,10 +5,15 @@ import json
 import subprocess
 import sys
 
-import lightgbm_moe as lgb
 import numpy as np
 import pytest
-from lightgbm_moe.residual import _fit_experts, _iterative_fit, _stack
+from lightgbm_moe._additive import (
+    _Additive,
+    _fit_additive,
+    _stack,
+)
+
+from ._moe_controls import _fit_experts, _iterative_fit
 
 
 def _data(seed=9503):
@@ -23,7 +28,7 @@ def _data(seed=9503):
 
 
 def _fit(x, y, **kwargs):
-    fit = _fit_experts if kwargs else lgb.fit_experts
+    fit = _fit_experts if kwargs else _fit_additive
     return fit(
         x[:4000],
         y[:4000],
@@ -59,8 +64,8 @@ def test_overlapping_experts_and_serialization(tmp_path):
         (control.predict(test) - y[5000:]) ** 2
     )
     path = tmp_path / "fit.json"
-    model.save_model(path)
-    restored = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    restored = _Additive._restore(json.loads(path.read_text()))
     assert restored.history == model.history
     assert restored.weights == model.weights
     np.testing.assert_allclose(restored.gate_weights(test), gates)
@@ -72,9 +77,10 @@ def test_overlapping_experts_and_serialization(tmp_path):
             """import sys
 from pathlib import Path
 import numpy as np
-import lightgbm_moe as lgb
+import json
+from lightgbm_moe._additive import _Additive
 root = Path(sys.argv[1])
-model = lgb.ExpertRegressor.load_model(root / "fit.json")
+model = _Additive._restore(json.loads((root / "fit.json").read_text()))
 np.save(root / "out.npy", model.contributions(np.load(root / "test.npy")))
 """,
             str(tmp_path),
@@ -94,8 +100,8 @@ def test_learns_joint_switch_without_regime_labels(kind, tmp_path):
     assert m.gates
     assert np.mean((m.predict(x[5000:]) - y[5000:]) ** 2) ** 0.5 < 1
     path = tmp_path / "fit.json"
-    m.save_model(path)
-    restored = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(m._record(), allow_nan=False))
+    restored = _Additive._restore(json.loads(path.read_text()))
     np.testing.assert_allclose(
         restored.contributions(x[5000:]), m.contributions(x[5000:]), atol=1e-10
     )
@@ -103,7 +109,7 @@ def test_learns_joint_switch_without_regime_labels(kind, tmp_path):
 
 def test_shallow_fallback_does_not_fit_blend_with_scarce_rows(tmp_path):
     x, y, _, _ = _data()
-    model = lgb.fit_experts(
+    model = _fit_additive(
         x[:40],
         y[:40],
         validation=(x[40:60], y[40:60]),
@@ -116,9 +122,9 @@ def test_shallow_fallback_does_not_fit_blend_with_scarce_rows(tmp_path):
     assert len(model.trees) == 6
     np.testing.assert_allclose(list(model.weights.values()), 1 / 6)
     path = tmp_path / "small.json"
-    model.save_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
     np.testing.assert_allclose(
-        lgb.ExpertRegressor.load_model(path).predict(x[80:100]),
+        _Additive._restore(json.loads(path.read_text())).predict(x[80:100]),
         model.predict(x[80:100]),
     )
 
@@ -132,14 +138,14 @@ def test_constant_and_invalid_input(tmp_path):
     assert model.predict(x[:0]).shape == (0,)
     assert model.gate_weights(x[:0]).shape == (0, 0)
     with pytest.raises(ValueError, match="disjoint"):
-        lgb.fit_experts(
+        _fit_additive(
             x[:80],
             y[:80],
             validation=(x[79:100], y[79:100]),
             calibration=(x[100:], y[100:]),
         )
     with pytest.raises(ValueError, match="pairs"):
-        lgb.fit_experts(x, y, validation=None, calibration=None)
+        _fit_additive(x, y, validation=None, calibration=None)
     with pytest.raises(ValueError, match="finite"):
         model.predict(x[:, 1:])
     with pytest.raises(ValueError, match="finite"):
@@ -150,7 +156,7 @@ def test_constant_and_invalid_input(tmp_path):
     path = tmp_path / "model.json"
     path.write_text(json.dumps({"format": "other"}), encoding="utf-8")
     with pytest.raises(ValueError, match="format"):
-        lgb.ExpertRegressor.load_model(path)
+        _Additive._restore(json.loads(path.read_text()))
 
 
 def test_stack_handles_near_perfect_prediction_and_redundancy():
@@ -220,15 +226,15 @@ def test_short_rules_recover_both_tails_and_survive_reload(tmp_path):
     for truth in (strong[5000:, None], weak[5000:, None]):
         iou = (truth & gates).sum(axis=0) / (truth | gates).sum(axis=0)
         assert iou.max() > 0.9
-    model.save_model(tmp_path / "regions.json")
-    restored = lgb.ExpertRegressor.load_model(tmp_path / "regions.json")
+    (tmp_path / "regions.json").write_text(json.dumps(model._record(), allow_nan=False))
+    restored = _Additive._restore(json.loads((tmp_path / "regions.json").read_text()))
     np.testing.assert_allclose(restored.gate_weights(x), model.gate_weights(x))
     np.testing.assert_allclose(restored.contributions(x), model.contributions(x))
 
 
 @pytest.mark.parametrize("grow", [True, False])
 def test_shared_capacity_respects_leaf_limit(monkeypatch, grow):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     class Forest:
         def __init__(self, name, limit):
@@ -266,7 +272,7 @@ def test_shared_capacity_respects_leaf_limit(monkeypatch, grow):
 
 
 def test_boundary_weights_follow_evidence_and_do_not_split_ties():
-    from lightgbm_moe.residual import _Gate
+    from lightgbm_moe._additive import _Gate
 
     train = np.array([[-2.0], [0.0], [2.0], [3.0]])
     valid = np.array([[1.0], [1.0], [2.0], [0.0]])
@@ -288,7 +294,7 @@ def test_boundary_weights_follow_evidence_and_do_not_split_ties():
 
 @pytest.mark.parametrize("invert", [False, True])
 def test_region_uses_only_rows_where_the_term_matters(invert):
-    from lightgbm_moe.residual import _Gate
+    from lightgbm_moe._additive import _Gate
 
     gate = _Gate("region", (((0, 0.0, False), (1, 0.0, True)), invert))
     train = np.array([[-1.0, 1], [1, 1], [-0.01, -1], [0.01, -1]])
@@ -307,7 +313,7 @@ def test_region_uses_only_rows_where_the_term_matters(invert):
 
 
 def test_soft_adjustment_requires_agreement_and_stays_monotone():
-    from lightgbm_moe.residual import _bend, _strength
+    from lightgbm_moe._additive import _bend, _strength
 
     d = np.ones(10)
     assert _strength(d, np.r_[d[:5], -d[5:]], 5) == 0
@@ -337,10 +343,10 @@ def test_boundary_miss_and_legacy_prediction(tmp_path):
         model.contributions(test, calibrated=False)[:, 0],
     )
     path = tmp_path / "experts.json"
-    model.save_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["format"] == "residual-experts-v2"
-    loaded = lgb.ExpertRegressor.load_model(path)
+    loaded = _Additive._restore(json.loads(path.read_text()))
     np.testing.assert_allclose(loaded.predict(test), adjusted)
     np.testing.assert_allclose(loaded.predict(test, calibrated=False), raw)
     data["format"] = "residual-experts-v1"
@@ -348,7 +354,7 @@ def test_boundary_miss_and_legacy_prediction(tmp_path):
         gate.pop("curves", None)
         gate.pop("strength", None)
     path.write_text(json.dumps(data), encoding="utf-8")
-    legacy = lgb.ExpertRegressor.load_model(path)
+    legacy = _Additive._restore(json.loads(path.read_text()))
     np.testing.assert_allclose(legacy.predict(test), raw)
     np.testing.assert_allclose(
         legacy.gate_weights(test), model.gate_weights(test, calibrated=False)
@@ -356,7 +362,7 @@ def test_boundary_miss_and_legacy_prediction(tmp_path):
 
 
 def test_wide_gap_requires_evidence_against_the_original_cut():
-    from lightgbm_moe.residual import _boundary
+    from lightgbm_moe._additive import _boundary
 
     train = np.r_[np.arange(-30.0, -4), np.arange(5.0, 31)]
     values = np.array([1.0])
@@ -372,7 +378,7 @@ def test_wide_gap_requires_evidence_against_the_original_cut():
 
 
 def test_ordinary_gap_still_interpolates_without_selection_rows():
-    from lightgbm_moe.residual import _boundary
+    from lightgbm_moe._additive import _boundary
 
     knots, cdf = _boundary(
         np.arange(-30.0, 30), 0.5, np.array([-1.0, 2.0]), np.zeros(2), 1.0
@@ -382,7 +388,7 @@ def test_ordinary_gap_still_interpolates_without_selection_rows():
 
 
 def test_competing_routes_do_not_reward_cancellation():
-    from lightgbm_moe.residual import _credit
+    from lightgbm_moe._additive import _credit
 
     # Omitting both existing corrections (-3 and -5) explains an apparent
     # benefit of +8. Omitting either alone would still credit the new expert.
@@ -399,7 +405,7 @@ def test_competing_routes_do_not_reward_cancellation():
 
 
 def test_soft_step_cannot_claim_a_miss_explained_by_other_experts():
-    from lightgbm_moe.residual import _strength
+    from lightgbm_moe._additive import _strength
 
     delta = np.ones(10)
     error = 5 * delta
@@ -413,7 +419,7 @@ def test_soft_step_cannot_claim_a_miss_explained_by_other_experts():
 
 
 def test_cut_move_requires_both_scores_and_respects_ties():
-    from lightgbm_moe.residual import _best_cut
+    from lightgbm_moe._additive import _best_cut
 
     x = np.array([3.0, 2.0, 2.0, 0.0, 1.0, 4.0])
     benefit = np.array([[2, 2], [-1, -2], [-3, -1], [-1, -1], [-1, -1], [2, 2]])
@@ -425,7 +431,7 @@ def test_cut_move_requires_both_scores_and_respects_ties():
 
 
 def test_revisit_uses_the_other_terms_and_refits_all_coefficients():
-    from lightgbm_moe.residual import _Gate, _revisit, _ridge
+    from lightgbm_moe._additive import _Gate, _revisit, _ridge
 
     x = np.array([(i, j) for i in range(10) for j in range(10)] * 10, dtype=float)
     z = np.column_stack([x - x.mean(0), np.ones(len(x))])
@@ -451,7 +457,7 @@ def test_revisit_uses_the_other_terms_and_refits_all_coefficients():
 def test_revisit_repairs_a_spurious_overlapping_assignment(tmp_path):
     x, y, strong, weak = _data(seed=20048)
     train = np.flatnonzero((np.abs(x[:4000, :4] - 1.8) > 0.03).all(axis=1))
-    model = lgb.fit_experts(
+    model = _fit_additive(
         x[train],
         y[train],
         validation=(x[4000:4500], y[4000:4500]),
@@ -466,8 +472,8 @@ def test_revisit_repairs_a_spurious_overlapping_assignment(tmp_path):
     assert len(both) > 0
     assert (model.gate_weights(both) > 0.5).sum(axis=1).mean() > 1.5
     path = tmp_path / "revised.json"
-    model.save_model(path)
-    loaded = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    loaded = _Additive._restore(json.loads(path.read_text()))
     assert loaded.history == model.history
     for mode in (True, False):
         np.testing.assert_allclose(
@@ -478,7 +484,7 @@ def test_revisit_repairs_a_spurious_overlapping_assignment(tmp_path):
 
 @pytest.mark.parametrize("stop_first", [True, False])
 def test_lookahead_can_replace_a_better_opening(monkeypatch, tmp_path, stop_first):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     # A single union captures either switch but misses their double effect.
     rng = np.random.default_rng(13)
@@ -517,8 +523,8 @@ def test_lookahead_can_replace_a_better_opening(monkeypatch, tmp_path, stop_firs
     test = x[5000:]
     assert np.mean((current.predict(test) - y[5000:]) ** 2) < 0.01
     path = tmp_path / "lookahead.json"
-    current.save_model(path)
-    restored = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(current._record(), allow_nan=False))
+    restored = _Additive._restore(json.loads(path.read_text()))
     assert restored.history == current.history
     np.testing.assert_allclose(
         restored.contributions(test), current.contributions(test)
@@ -533,7 +539,7 @@ def test_lookahead_can_replace_a_better_opening(monkeypatch, tmp_path, stop_firs
 
 
 def test_lookahead_ignores_duplicate_and_complement_and_stops(monkeypatch):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     x, y, _, _ = _data()
     y = (x[:, 0] > 0) * x[:, 1]
@@ -558,7 +564,7 @@ def test_lookahead_ignores_duplicate_and_complement_and_stops(monkeypatch):
 
 
 def test_lookahead_keeps_greedy_when_one_row_drives_the_gain(monkeypatch):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     rng = np.random.default_rng(7)
     x = rng.normal(size=(200, 2))
@@ -595,7 +601,7 @@ def test_lookahead_keeps_greedy_when_one_row_drives_the_gain(monkeypatch):
 
 @pytest.mark.parametrize("depth", [3, 4])
 def test_continuation_recovers_a_late_reversal(monkeypatch, tmp_path, depth):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     rng = np.random.default_rng(473)
     x = rng.normal(size=(6000, 5))
@@ -639,8 +645,8 @@ def test_continuation_recovers_a_late_reversal(monkeypatch, tmp_path, depth):
         (old.predict(test) - y[5000:]) ** 2
     )
     path = tmp_path / "continued.json"
-    model.save_model(path)
-    loaded = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    loaded = _Additive._restore(json.loads(path.read_text()))
     assert loaded.history == model.history
     np.testing.assert_allclose(loaded.contributions(test), model.contributions(test))
     changed = y.copy()
@@ -661,7 +667,7 @@ def test_continuation_recovers_a_late_reversal(monkeypatch, tmp_path, depth):
 def test_continuation_requires_stronger_evidence_on_a_second_attempt(
     monkeypatch, second, final_gain, continued, switched
 ):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     x = np.random.default_rng(7).normal(size=(200, 2))
     z = np.column_stack([x, np.ones(len(x))])
@@ -696,14 +702,8 @@ def test_continuation_requires_stronger_evidence_on_a_second_attempt(
     assert calls.count(2) == (2 if continued else 1)
 
 
-@pytest.mark.parametrize("mode", ["false", "greedy", 2, None])
-def test_invalid_lookahead_mode(mode):
-    with pytest.raises(ValueError, match="lookahead"):
-        _fit(*_data()[:2], lookahead=mode)
-
-
 def test_blend_replaces_a_redundant_expert_and_shares_forests(monkeypatch, tmp_path):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     rng = np.random.default_rng(812)
     x = rng.normal(size=(6000, 5))
@@ -743,8 +743,8 @@ def test_blend_replaces_a_redundant_expert_and_shares_forests(monkeypatch, tmp_p
         (growth.predict(test) - y[5000:]) ** 2
     )
     path = tmp_path / "blend.json"
-    model.save_model(path)
-    restored = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    restored = _Additive._restore(json.loads(path.read_text()))
     assert restored.history == model.history
     np.testing.assert_allclose(restored.contributions(test), model.contributions(test))
 
@@ -759,7 +759,7 @@ def test_blend_replaces_a_redundant_expert_and_shares_forests(monkeypatch, tmp_p
 
 
 def test_blend_requires_a_material_paired_gain_and_confirmation():
-    from lightgbm_moe.residual import _compare_blends
+    from lightgbm_moe._additive import _compare_blends
 
     current = np.ones(100)
 
@@ -779,7 +779,7 @@ def test_blend_requires_a_material_paired_gain_and_confirmation():
 
 
 def test_blend_without_two_openings_preserves_the_existing_fit(monkeypatch):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     x, y, *_ = _data()
 
@@ -845,8 +845,8 @@ def test_noisy_boundary_refits_after_growth_and_preserves_curves(tmp_path):
         (original.predict(test) - y[5000:]) ** 2
     )
     path = tmp_path / "noise.json"
-    fitted.save_model(path)
-    loaded = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(fitted._record(), allow_nan=False))
+    loaded = _Additive._restore(json.loads(path.read_text()))
     assert fitted.history == loaded.history
     for calibrated in (True, False):
         parts = fitted.contributions(test, calibrated=calibrated)
@@ -864,12 +864,10 @@ def test_noisy_boundary_abstains_on_clean_steps():
     trial = _fit(x, y)
     assert baseline.history == trial.history
     np.testing.assert_array_equal(baseline.predict(x[5000:]), trial.predict(x[5000:]))
-    with pytest.raises(ValueError, match="boundary_noise"):
-        _fit(x, y, boundary_noise="on")
 
 
 def test_noisy_candidate_must_still_pass_selection(monkeypatch):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     rng = np.random.default_rng(523)
     x = rng.normal(size=(6000, 3))
@@ -903,8 +901,8 @@ def test_noisy_candidate_must_still_pass_selection(monkeypatch):
     np.testing.assert_array_equal(model.predict(x[5000:]), step.predict(x[5000:]))
 
 
-def test_fit_experts_requires_only_data_and_automatically_estimates_width():
-    signature = inspect.signature(lgb.fit_experts)
+def test_additive_candidate_automatically_estimates_width():
+    signature = inspect.signature(_fit_additive)
     assert list(signature.parameters) == ["x", "y", "validation", "calibration"]
     for key in ("validation", "calibration"):
         assert signature.parameters[key].kind is inspect.Parameter.KEYWORD_ONLY
@@ -914,9 +912,7 @@ def test_fit_experts_requires_only_data_and_automatically_estimates_width():
     assert any(h["retained"] and "boundary_noise" in h for h in model.history)
     for old_option in ("local", "lookahead", "boundary_noise"):
         with pytest.raises(TypeError, match=old_option):
-            lgb.fit_experts(
-                x, y, validation=None, calibration=None, **{old_option: True}
-            )
+            _fit_additive(x, y, validation=None, calibration=None, **{old_option: True})
 
 
 def test_expert_found_after_blending_preserves_base_contributions(tmp_path):
@@ -952,22 +948,22 @@ def test_expert_found_after_blending_preserves_base_contributions(tmp_path):
         (before.predict(test) - y[5000:]) ** 2
     )
     path = tmp_path / "after-trees.json"
-    model.save_model(path)
-    restored = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    restored = _Additive._restore(json.loads(path.read_text()))
     assert restored.history == model.history
     assert model.evolution == restored.evolution
     np.testing.assert_allclose(restored.contributions(test), parts)
     legacy = json.loads(path.read_text())
     del legacy["evolution"]
     path.write_text(json.dumps(legacy))
-    legacy_model = lgb.ExpertRegressor.load_model(path)
+    legacy_model = _Additive._restore(json.loads(path.read_text()))
     assert legacy_model.evolution == []
     np.testing.assert_allclose(legacy_model.contributions(test), parts)
 
 
 @pytest.mark.parametrize("conflict", ["training", "validation", "calibration", None])
 def test_residual_expert_requires_transfer_to_all_three_sets(conflict):
-    from lightgbm_moe.residual import _residual_specialist
+    from lightgbm_moe._additive import _residual_specialist
 
     rng = np.random.default_rng(231)
     x = rng.normal(size=(3000, 3))
@@ -980,9 +976,7 @@ def test_residual_expert_requires_transfer_to_all_three_sets(conflict):
     ]:
         if conflict == group:
             y[rows] *= -1
-    model = lgb.ExpertRegressor(
-        np.zeros(3), np.ones(3), np.zeros((1, 4)), [], {}, [], {}
-    )
+    model = _Additive(np.zeros(3), np.ones(3), np.zeros((1, 4)), [], {}, [], {})
     _residual_specialist(
         model, x[train], y[train], (x[valid], y[valid]), (x[confirm], y[confirm])
     )
@@ -999,7 +993,7 @@ def test_residual_expert_requires_transfer_to_all_three_sets(conflict):
 
 
 def test_unsupported_transition_keeps_the_continuous_gate(monkeypatch):
-    from lightgbm_moe import residual
+    from lightgbm_moe import _additive as residual
 
     x, y, _, _ = _data(35007)
     x[:, :4] += np.random.default_rng([35007, 1]).normal(scale=0.02, size=(len(x), 4))
@@ -1025,7 +1019,7 @@ def test_unsupported_transition_keeps_the_continuous_gate(monkeypatch):
 
 @pytest.mark.parametrize("action", ["drop", "refit", "replace"])
 def test_reconsider_initial_expert(action):
-    from lightgbm_moe.residual import _Gate, _residual_specialist
+    from lightgbm_moe._additive import _Gate, _residual_specialist
 
     x = np.random.default_rng(231).normal(size=(3000, 3))
     y = {
@@ -1033,7 +1027,7 @@ def test_reconsider_initial_expert(action):
         "refit": 4 * (x[:, 0] > 0) * x[:, 1],
         "replace": 4 * (x[:, 2] > 0.5) * x[:, 1],
     }[action]
-    model = lgb.ExpertRegressor(
+    model = _Additive(
         np.zeros(3),
         np.ones(3),
         np.array([[0.0, 0, 0, 0], [0, -5, 0, 0]]),
@@ -1096,8 +1090,8 @@ def test_repeated_discovery_can_exceed_the_initial_four_experts(tmp_path):
         (before.predict(test) - y[8000:]) ** 2
     )
     path = tmp_path / "evolved.json"
-    model.save_model(path)
-    restored = lgb.ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    restored = _Additive._restore(json.loads(path.read_text()))
     assert restored.history == model.history
     assert restored.evolution == model.evolution
     np.testing.assert_allclose(restored.contributions(test), model.contributions(test))

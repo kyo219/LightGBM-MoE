@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from lightgbm_moe._regime_calibration import _Scale, _State
 from lightgbm_moe._regime_compact import _estimate, _solve, _structure
-from lightgbm_moe._regime_model import AdaptiveRegimeRegressor, _Branch, _Mixture
+from lightgbm_moe._regime_model import MoERegressor, _Branch, _Mixture
 from lightgbm_moe._switching import PredictiveDistribution
 
 
@@ -65,7 +65,7 @@ def test_shared_mean_preserves_switching_noise():
 
 def manual(opening):
     branch = _Branch("single", mixture([[0, 0.95, 0]], [0.7]))
-    m = AdaptiveRegimeRegressor(branch, branch, [])
+    m = MoERegressor(branch, branch, [])
     if opening:
         m._opening = _Branch(
             "compact",
@@ -89,7 +89,7 @@ def test_opening_is_causal_and_resumes_across_state_changes(tmp_path, opening):
     m = manual(opening)
     path = tmp_path / "stream.json"
     m.save_model(path)
-    copy = AdaptiveRegimeRegressor.load_model(path)
+    copy = MoERegressor.load_model(path)
     assert copy.selection == m.selection
     full = m.filter()
     d = full.predict_then_observe(x, y)
@@ -111,7 +111,7 @@ def test_opening_is_causal_and_resumes_across_state_changes(tmp_path, opening):
         np.testing.assert_allclose(q.cdf(y[block]), d.cdf(y)[block], atol=1e-10)
         stream.save_model(path)
         assert json.loads(path.read_text())["format"] == "adaptive-regime-filter-v7"
-        stream = lgb.AdaptiveRegimeFilter.load_model(path)
+        stream = lgb.MoEFilter.load_model(path)
         start = stop
     assert stream.states == full.states
     assert stream.experts == full.experts
@@ -143,7 +143,7 @@ def test_invalid_opening_files(tmp_path, opening):
             obj["calibration"][0][0][0] += 1
         file.write_text(json.dumps(obj))
         with pytest.raises(ValueError):
-            lgb.AdaptiveRegimeFilter.load_model(file)
+            lgb.MoEFilter.load_model(file)
 
 
 def test_log_density_keeps_a_component_with_subnormal_weight():
@@ -188,7 +188,7 @@ def test_fit_selects_a_compact_opening_without_changing_static_prediction(tmp_pa
     rng = np.random.default_rng(121700)
     x = rng.normal(size=(7600, 10))
     y = 0.4 + 1.5 * x[:, 0] - 0.8 * x[:, 1] + 0.65 * rng.normal(size=len(x))
-    m = lgb.fit_adaptive_regimes(
+    m = lgb.fit_moe(
         x[:3000],
         y[:3000],
         validation=(x[3000:3800], y[3000:3800]),
@@ -198,7 +198,7 @@ def test_fit_selects_a_compact_opening_without_changing_static_prediction(tmp_pa
     assert m.history[-1]["coefficients"] == [1, 1, 1] + [0] * 8
     file = tmp_path / "fit.json"
     m.save_model(file)
-    restored = lgb.AdaptiveRegimeRegressor.load_model(file)
+    restored = lgb.MoERegressor.load_model(file)
     np.testing.assert_allclose(
         restored.predict(x[-50:]), m._static.distribution(x[-50:])[0].mean
     )

@@ -4,12 +4,12 @@ from dataclasses import replace
 
 import numpy as np
 
+from ._local import pred
 from ._regime_model import _Branch, _Dynamic, _Mixture, _Portfolio
 from ._regimes import _regress
 from ._switching import _log_density, _rms
 from .basic import Booster, Dataset
 from .engine import train
-from .local_growth import pred
 
 
 def _forest(x, y, rounds, **options):

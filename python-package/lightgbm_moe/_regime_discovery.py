@@ -8,10 +8,10 @@ import numpy as np
 from scipy.special import logsumexp, softmax
 
 from ._agreement import _learn
+from ._local import pred
 from ._regime_filter import project
 from ._switching import PredictiveDistribution, _log_density
 from .basic import Booster
-from .local_growth import pred
 
 _BLOCK = 64
 _WINDOW = 3 * _BLOCK

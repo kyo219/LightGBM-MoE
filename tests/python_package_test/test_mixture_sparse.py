@@ -1,17 +1,18 @@
 """Single-slope discovery and consolidation of local regressions."""
 
+import json
+
 import numpy as np
 import pytest
-from lightgbm_moe import ExpertRegressor
-from lightgbm_moe._sparse import _directions, _finish, _merge, _transfer
-from lightgbm_moe.residual import (
-    _dense_fit,
+from lightgbm_moe._additive import (
+    _Additive,
     _design,
-    _fit_experts,
     _Gate,
-    _iterative_fit,
     _residual_specialist,
 )
+from lightgbm_moe._sparse import _directions, _finish, _merge, _transfer
+
+from ._moe_controls import _dense_fit, _fit_experts, _iterative_fit
 
 
 def _six(task, seed):
@@ -89,15 +90,15 @@ def test_consolidate_dense_and_sparse_experts(tmp_path, seed, action):
                 gain[ix].mean()
             )
     path = tmp_path / "sparse.json"
-    model.save_model(path)
-    restored = ExpertRegressor.load_model(path)
+    path.write_text(json.dumps(model._record(), allow_nan=False))
+    restored = _Additive._restore(json.loads(path.read_text()))
     assert restored.history == model.history
     assert restored.evolution == model.evolution
     np.testing.assert_allclose(restored.contributions(x), model.contributions(x))
 
 
 def _two_steps(a, b):
-    return ExpertRegressor(
+    return _Additive(
         np.zeros(2),
         np.ones(2),
         np.array([[0.0, 0.5, 1.0], [0.0, 3.0, 2.0], [0.0, -2.0, 1.0]]),

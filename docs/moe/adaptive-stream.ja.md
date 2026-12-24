@@ -1,10 +1,12 @@
 # 学習後に現れた構造を、正解が届いてから発見できるか
 
+> この検証で使った旧APIの実行には[整理前の版](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff)を使ってください。現在の使い方は[`fit_moe` の例](../../README.ja.md#クイックスタート)を参照してください。
+
 **新しい傾きと非線形の段差を順に加えた合成20系列で、すべて最初の傾きに使う2列を特定した。** 既存の専門家だけを調整する[前回のモニター](monitor.ja.md)に比べ、合算テストRMSEは47.67%下がった。直近256行で残差用のLightGBMを定期的に学び直すと、同じ基準から30.85%下がった。
 
 `model.adaptive_stream()` は正解が届いた順に残差を調べ、専門家を追加・交代・削除する。訓練時と運用時のどちらにも調整用の引数はない。通常の `model.predict` と `model.monitor()` は従来通り使える。**直近の特徴量と残差を保存する**ため、データを保持できる運用で使う。
 
-[採点前の計画](../../bench_results/adaptive_stream/plan.ja.md) · [実装](../../python-package/lightgbm_moe/_adaptive.py) · [条件別集計](../../bench_results/adaptive_stream/summary.csv) · [全216分割](../../bench_results/adaptive_stream/folds.csv) · [各操作の記録](../../bench_results/adaptive_stream/events.csv)
+[採点前の計画](../../bench_results/adaptive_stream/plan.ja.md) · [実装](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/python-package/lightgbm_moe/_adaptive.py) · [条件別集計](../../bench_results/adaptive_stream/summary.csv) · [全216分割](../../bench_results/adaptive_stream/folds.csv) · [各操作の記録](../../bench_results/adaptive_stream/events.csv)
 
 ## 本当に新しい構造を拾ったか
 
@@ -116,4 +118,4 @@ python examples/audit_adaptive_stream.py --plot "$out"
 
 集計だけなら `python examples/benchmark_adaptive_stream.py --report-only bench_results/adaptive_stream` で再生成できる。
 
-[比較実験](../../examples/benchmark_adaptive_stream.py) · [追加分析](../../examples/audit_adaptive_stream.py) · [テスト](../../tests/python_package_test/test_mixture_adaptive.py) · [APIと保存形式](residual.md#discovering-new-experts-from-feedback)
+[比較実験](../../examples/benchmark_adaptive_stream.py) · [追加分析](../../examples/audit_adaptive_stream.py) · [テスト](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/tests/python_package_test/test_mixture_adaptive.py) · [APIと保存形式](https://github.com/kyo219/LightGBM-MoE/blob/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff/docs/moe/residual.md#discovering-new-experts-from-feedback)

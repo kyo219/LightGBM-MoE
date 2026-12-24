@@ -1,6 +1,25 @@
 # MoE migration guide
 
-For new numeric regression models, use [`fit_experts`](residual.md) with separate validation and calibration rows. Keep existing native models on `Booster` when serving them. The notes below cover the native mixture APIs and file formats.
+## Python regression
+
+Use [`fit_moe`](residual.md) with disjoint training, validation and calibration data. Keep a separate test set. The automatic estimator now covers independent rows and sequences with a single fit.
+
+| Earlier API | Current API |
+| --- | --- |
+| `fit_adaptive_regimes(X, y, validation=..., calibration=...)` | `fit_moe(X, y, validation=..., calibration=...)` |
+| `AdaptiveRegimeRegressor` | `MoERegressor` returned by `fit_moe` |
+| `AdaptiveRegimeFilter` | `MoEFilter` returned by `model.filter()` |
+| `PredictiveDistribution` | Unchanged. Use `.mean` for point predictions from `predict_then_observe`. |
+
+The new names replace the old ones without aliases. Load trusted `adaptive-regimes-v1` through `v3` JSON with `MoERegressor.load_model(path)` and `adaptive-regime-filter-v1` through `v7` with `MoEFilter.load_model(path)`. A filter checkpoint can include observed features and labels.
+
+The standalone additive, two-state and local-growth estimators, `ExpertMonitor` and `AdaptiveStream` have been retired. For new fits, replace `fit_experts`, `fit_regimes` or the local-growth prototype with `fit_moe`. Selection and predictions can change. Inspect `model.selection` and `model.history` for training decisions and `stream.experts` and `stream.states` for additions after deployment. These describe the selected model and do not reproduce the former standalone diagnostics.
+
+To serve a standalone checkpoint, keep the [original package](https://github.com/kyo219/LightGBM-MoE/tree/0f075d4d6e9a637250b4ee9ab8c2a25e8c8a39ff) that produced it or retrain from data. Private Python pickle caches are version-specific.
+
+## Native mixture
+
+Existing `boosting="mixture"` models continue to use `Booster`. The remaining notes apply to the [native API](native.md).
 
 Rebuild the Python extension and native library together. The early-stopping callback uses a new native checkpoint API. Saved prediction models still use the mixture text format. Older headers may lack the gate type, which is inferred from the presence of gate trees.
 
