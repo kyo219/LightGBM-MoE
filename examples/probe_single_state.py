@@ -10,7 +10,7 @@ import pandas as pd
 from lightgbm_moe import _growing_train as train
 from lightgbm_moe import growing
 from lightgbm_moe._growing_memory import design
-from replicate_specialization import blocks, field, tasks
+from replicate_specialization import diagnostic_jobs, field, fixed_results
 
 
 def trial(job):
@@ -41,19 +41,9 @@ def trial(job):
 
 
 def summarize(frame, folder):
-    main = (
-        pd.read_csv(folder / "offset.csv")
-        .query("method=='delta_fixed'")
-        .assign(group="initial")
-    )
-    repeat = (
-        pd.read_csv(folder / "replication_v51.csv")
-        .query("method=='fixed'")
-        .assign(group="repeat")
-    )
     keys = ["group", "task", "fold", "start", "sha256", "n"]
     scores = frame.merge(
-        pd.concat([main, repeat]),
+        fixed_results(folder),
         how="outer",
         on=keys,
         validate="one_to_one",
@@ -81,12 +71,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
-    jobs = [
-        ("initial", d)
-        for name in (*tasks.FRESH, *field.tasks.LENGTH)
-        for d in tasks.load(name)
-    ]
-    jobs.extend(("repeat", d) for name in tasks.FRESH for d in blocks(name))
+    jobs = diagnostic_jobs()
     with ProcessPoolExecutor(4) as pool:
         frame = pd.DataFrame(pool.map(trial, jobs))
     summarize(frame, args.folder)

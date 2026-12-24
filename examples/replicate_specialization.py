@@ -40,6 +40,32 @@ def blocks(name):
     return fresh
 
 
+def diagnostic_jobs():
+    """Revisit the initial and non-overlapping periods with identical inputs."""
+    jobs = [
+        ("initial", d)
+        for name in (*tasks.FRESH, *field.tasks.LENGTH)
+        for d in tasks.load(name)
+    ]
+    jobs.extend(("repeat", d) for name in tasks.FRESH for d in blocks(name))
+    return jobs
+
+
+def fixed_results(folder):
+    """Frozen v5.1 forecasts from the two existing studies."""
+    main = (
+        pd.read_csv(folder / "offset.csv")
+        .query("method=='delta_fixed'")
+        .assign(group="initial")
+    )
+    repeat = (
+        pd.read_csv(folder / "replication_v51.csv")
+        .query("method=='fixed'")
+        .assign(group="repeat")
+    )
+    return pd.concat([main, repeat])
+
+
 def trial(data):
     if not hasattr(train, "_offset_column"):
         # Run exactly the same pre-observation protocol and official baselines.
