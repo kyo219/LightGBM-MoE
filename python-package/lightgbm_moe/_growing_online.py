@@ -40,6 +40,11 @@ def _attach(model, gate, keep, child):
     trend = np.zeros((model.width + 1, model.size)) if model.trend is None else model.trend
     noise = model.noise or (None,) * model.size
     retained = tuple(noise[j] for j in keep) + (child.noise or (None,))
+    response = None
+    if model.response is not None:
+        cols, beta = model.response
+        last = child.response[1] if child.response else np.zeros_like(beta[:1])
+        response = (cols, np.vstack([beta[keep], last]))
     return Model(
         tuple(model.trees[j] for j in keep) + child.trees,
         np.r_[model.scales[keep], child.scales],
@@ -47,6 +52,7 @@ def _attach(model, gate, keep, child):
         np.column_stack([trend[:, keep], child.trend]),
         retained if any(retained) else (),
         None if model.innovation is None else np.vstack([model.innovation[keep], [0, 1]]),
+        response,
     )
 
 
@@ -120,6 +126,9 @@ def revise(model, x, y, usage):
     if shared:
         trend = np.zeros((model.width + 1, 1)) if model.trend is None else model.trend[:, [parent]]
         child = replace(child, trees=(model.trees[parent],), scales=np.array([_rms(error[a, parent])]), trend=trend)
+        if model.response is not None:
+            cols, beta = model.response
+            child = replace(child, response=(cols, beta[[parent]]))
         motion = []
     event.update(shared=shared, parent=parent)
     trial = _attach(model, gate, keep, child)

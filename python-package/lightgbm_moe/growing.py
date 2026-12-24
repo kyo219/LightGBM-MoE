@@ -102,6 +102,14 @@ class GrowingMoE:
         law = self._model.innovation
         return None if law is None else law.copy()
 
+    @property
+    def response_parameters(self):
+        """Lag column indices and one row of response coefficients per state, or None."""
+        if self._model.response is None:
+            return None
+        cols, beta = self._model.response
+        return cols, beta.copy()
+
     def predict_experts(self, x):
         """Return the individual tree-ensemble means in expert order."""
         return self._model.means(design(_features(x, self._width), self._lag))
@@ -133,7 +141,12 @@ class GrowingMoE:
     def _record(self):
         gate = self._model.gate
         return {
-            "format": "growing-moe-v4" if self._model.innovation is not None else "growing-moe-v3",
+            "format": "growing-moe-v5"
+            if self._model.response is not None
+            else ("growing-moe-v4" if self._model.innovation is not None else "growing-moe-v3"),
+            "response": None
+            if self._model.response is None
+            else [self._model.response[0], self._model.response[1].tolist()],
             "innovation": None if self._model.innovation is None else self._model.innovation.tolist(),
             "noise": [None if tree is None else tree.record() for tree in self._model.noise],
             "lag": self._lag,
@@ -154,6 +167,7 @@ class GrowingMoE:
             "growing-moe-v2",
             "growing-moe-v3",
             "growing-moe-v4",
+            "growing-moe-v5",
         ):
             raise ValueError("Invalid growing model format")
         try:
@@ -167,8 +181,27 @@ class GrowingMoE:
                 raise ValueError("Invalid lag column")
             inputs = width if lag is None else original(width)
             noise = ()
-            innovation = np.asarray(data["innovation"], dtype=float) if data["format"] == "growing-moe-v4" else None
-            if data["format"] in ("growing-moe-v3", "growing-moe-v4"):
+            innovation = (
+                np.asarray(data["innovation"], dtype=float)
+                if data["format"] == "growing-moe-v4"
+                or (data["format"] == "growing-moe-v5" and data["innovation"] is not None)
+                else None
+            )
+            response = None
+            if data["format"] == "growing-moe-v5":
+                cols, beta = data["response"]
+                beta = np.asarray(beta, dtype=float)
+                if (
+                    not 1 <= len(cols) <= 3
+                    or any(type(j) is not int or not 0 <= j < inputs for j in cols)
+                    or len(set(cols)) != len(cols)
+                    or beta.shape != (len(trees), len(cols))
+                    or not np.isfinite(beta).all()
+                    or (abs(beta) > 1).any()
+                ):
+                    raise ValueError("Invalid response")
+                response = (tuple(cols), beta)
+            if data["format"] in ("growing-moe-v3", "growing-moe-v4", "growing-moe-v5"):
                 noise = tuple(None if r is None else VarianceTree.restore(r, inputs) for r in data["noise"])
             scales = np.asarray(data["scales"], dtype=float)
             cuts = tuple((j, v) for j, v in data["cuts"])
@@ -198,7 +231,9 @@ class GrowingMoE:
             or not all(isinstance(r, dict) for r in history)
         ):
             raise ValueError("Invalid growing model")
-        return cls(Model(trees, scales, Gate(cuts, table, stay, matrix), trend, noise, innovation), history, lag)
+        return cls(
+            Model(trees, scales, Gate(cuts, table, stay, matrix), trend, noise, innovation, response), history, lag
+        )
 
     def save_model(self, filename):
         """Save the learned trees, gate and training trace, without observation history."""

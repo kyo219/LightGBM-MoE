@@ -21,17 +21,22 @@ def has_history(x):
     return bool(len(x) and np.isnan(x[0, -1]))
 
 
+def lag_column(x, y, lag):
+    """Find an observed lag on training rows, excluding nearly constant matches."""
+    target = y[:-lag]
+    if not len(target) or np.unique(target, return_counts=True)[1].max() >= len(target) * 0.9:
+        return None
+    matches = (x[lag:] == target[:, None]).mean(axis=0)
+    col = int(matches.argmax())
+    return col if matches[col] >= 0.95 else None
+
+
 def linked(x, y):
     """Detect an observed lag of the response, allowing occasional sequence breaks."""
     # Budget two 20-row leaves per coordinate of the larger design.
     if len(y) < 40 * expanded(x.shape[1]) or np.ptp(y) == 0:
         return None
-    matches = (x[1:] == y[:-1, None]).mean(axis=0)
-    col = int(matches.argmax())
-    # Reject matches that the most common response could explain by itself.
-    if matches[col] < 0.95 or np.unique(y[:-1], return_counts=True)[1].max() >= len(y) * 0.9:
-        return None
-    return col
+    return lag_column(x, y, 1)
 
 
 def design(x, col, *, y=None, past=None):

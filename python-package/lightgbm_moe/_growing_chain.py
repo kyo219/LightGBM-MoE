@@ -148,6 +148,7 @@ class Model:
     trend: np.ndarray | None = None
     noise: tuple = ()
     innovation: np.ndarray | None = None
+    response: tuple[tuple[int, ...], np.ndarray] | None = None
 
     def __post_init__(self):
         a = self.innovation
@@ -177,6 +178,11 @@ class Model:
         for j, tree in enumerate(self.trees):
             if tree is not None:
                 result[:, j] += tree.predict(x, num_threads=1)
+        if self.response is not None:
+            cols, beta = self.response
+            levels = x[:, cols]
+            result += (levels[:, :1] - result) * beta[:, 0]
+            result -= np.einsum("ij,kj->ik", np.diff(levels, axis=1), beta[:, 1:])
         return result
 
     def sigma(self, x):

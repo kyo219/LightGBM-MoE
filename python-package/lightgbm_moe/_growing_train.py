@@ -8,7 +8,8 @@ from scipy.special import logsumexp
 from ._growing_chain import Gate, Model, affine, cells, directional, expectation, maximize
 from ._growing_innovation import _clone_lag, _innovations, _lag_split
 from ._growing_memory import has_history, original, paired
-from ._growing_scores import _gain, _groups, _neighbors, _split
+from ._growing_response import response
+from ._growing_scores import _gain, _groups, _interaction, _neighbors, _split
 from ._growing_variance import conditional, estimate, grow, partitions, precision
 from ._switching import _log_density, _rms
 from .basic import Booster, Dataset
@@ -144,6 +145,11 @@ def _seeds(x, error, w, *, allow_cut):
         if side is not None:
             yield "persistent", side, None
 
+    if np.all(w == 1):
+        side = _interaction(x, r)
+        if side is not None:
+            yield "interaction", side, None
+
     # A reversal of the conditional variance can leave both the mean and
     # the marginal variance unchanged. Look for persistent *interactions*.
     energy = (r**2 - 1)[:, None] * basis[:, 1:]
@@ -196,7 +202,7 @@ def _edits(model, x, y):
                 continue
             for seed, side, cut in _seeds(x, standardized[:, j], gamma[:, j], allow_cut=len(gate.cuts) < LIMIT - 1):
                 cuts = gate.cuts if cut is None or cut in gate.cuts else gate.cuts + (cut,)
-                stay = max(gate.stay, 0.85) if seed in ("persistent", "volatility") else gate.stay
+                stay = max(gate.stay, 0.85) if seed in ("persistent", "volatility", "interaction") else gate.stay
                 yield _Edit("split", seed, j, model.trees + (model.trees[j],), _split(gamma, j, side), cuts, stay)
     if model.size > 1:
         # A merge transfers the whole posterior to the closest remaining expert.
@@ -715,6 +721,8 @@ def discover(x, y, validation, calibration):
     model, history = _search(x, y, validation, calibration)
     innovation = _innovations(model, validation, calibration, history)
     split = _lag_split(model, innovation, x, y, validation=validation, calibration=calibration, history=history)
+    fitted = _clone_lag(model, *split) if split is not None else replace(model, innovation=innovation)
+    law = response(fitted, x, y, validation, calibration, history=history)
     v, t = validation
     c, target = calibration
     model, movement = _finalize(
@@ -731,4 +739,4 @@ def discover(x, y, validation, calibration):
             "variance_splits": [0 if tree is None else len(tree.rules) for tree in model.noise] or [0] * model.size,
         }
     )
-    return model, history
+    return replace(model, response=law), history
