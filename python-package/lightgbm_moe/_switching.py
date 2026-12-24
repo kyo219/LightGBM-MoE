@@ -35,7 +35,7 @@ def _targets(y, n):
 
 @dataclass(frozen=True)
 class PredictiveDistribution:
-    """Gaussian mixtures, ordered by component standard deviation."""
+    """Gaussian mixtures ordered by scale. Scales can be shared across rows or row-specific."""
 
     mean: np.ndarray
     probabilities: np.ndarray
@@ -46,9 +46,10 @@ class PredictiveDistribution:
         mean, prob, scales = (np.asarray(a, dtype=float) for a in (self.mean, self.probabilities, self.scales))
         if (
             mean.ndim != 1
-            or scales.ndim != 1
-            or not scales.size
-            or prob.shape != (mean.size, scales.size)
+            or prob.ndim != 2
+            or prob.shape[0] != mean.size
+            or not prob.shape[1]
+            or scales.shape not in ((prob.shape[1],), prob.shape)
             or not all(np.isfinite(a).all() for a in (mean, prob, scales))
             or np.any(scales <= 0)
             or np.any(np.diff(scales) < 0)
@@ -112,7 +113,7 @@ class PredictiveDistribution:
         active = self.probabilities > 0
         lo = np.where(active, endpoints, np.inf).min(axis=1)
         hi = np.where(active, endpoints, -np.inf).max(axis=1)
-        if len(self.scales) > 1:
+        if self.probabilities.shape[1] > 1:
             for _ in range(56):
                 mid = 0.5 * lo + 0.5 * hi
                 below = (self.probabilities * ndtr((mid[:, None] - means) / self.scales)).sum(axis=1) < tail

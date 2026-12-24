@@ -1,15 +1,28 @@
-"""Detect changes from labelled prefixes, then mature only the newest child."""
+"""Causal birth, retirement and local re-estimation of one regime at a time."""
+
+from dataclasses import replace
 
 import numpy as np
+from scipy.special import ndtr, ndtri
 
 from ._growing_chain import Gate, Model
 from ._growing_train import LIMIT, WINDOW, _evaluate, _gain, _rebuild
+from ._growing_variance import estimate, grow, partitions
 from ._switching import _log_density, _rms
 
 CHECKPOINTS = (128, 256, 512, 1024)
 
 
-def _grow(x, y, validation, *, rounds=None):
+def _grow(model, gate, keep, x, y, *, validation, rounds=None):
+    """Update the child with soft membership, holding established regressions fixed."""
+    q = gate.probabilities(x)
+    incumbent = _log_density(y[:, None] - model.means(x), model.sigma(x))[:, keep]
+
+    def compete(error, scale):
+        emission = np.column_stack([incumbent, _log_density(error, scale)])
+        gamma, _ = gate.infer(q, emission, smooth=True)
+        return gamma[:, -1:]
+
     return _rebuild(
         Gate((), np.ones((1, 1)), 0.0),
         np.ones((len(y), 1)),
@@ -18,116 +31,150 @@ def _grow(x, y, validation, *, rounds=None):
         validation,
         reference=_rms(y - y.mean()),
         rounds=rounds,
+        compete=compete,
     )
 
 
-def _child(model, parent, scale, trend):
-    return Model((model.trees[parent],), np.array([scale]), Gate((), np.ones((1, 1)), 0.0), trend[:, [parent]])
+def _attach(model, gate, keep, child):
+    trend = np.zeros((model.width + 1, model.size)) if model.trend is None else model.trend
+    noise = model.noise or (None,) * model.size
+    retained = tuple(noise[j] for j in keep) + (child.noise or (None,))
+    return Model(
+        tuple(model.trees[j] for j in keep) + child.trees,
+        np.r_[model.scales[keep], child.scales],
+        gate,
+        np.column_stack([trend[:, keep], child.trend]),
+        retained if any(retained) else (),
+    )
 
 
-def revise(model, x, y):
-    """Try a persistent child on a sustained sequence of surprising forecasts."""
+def _surprise(model, x, error):
+    """Transform forecast CDF values to squared normal scores. A diffuse expert cannot veto a change by itself."""
+    sigma = model.sigma(x)
     gate = model.gate
+    prior, _, _ = gate.infer(gate.probabilities(x), _log_density(error, sigma))
+    pit = (prior * ndtr(error / sigma)).sum(1)
+    return ndtri(np.clip(pit, ndtr(-4), ndtr(4))) ** 2
+
+
+def _admit(gate, keep, support):
+    """Preserve directed odds among incumbents. Allow one exit per observed run."""
+    table = gate.table[:, keep]
+    table = table / table.sum(1, keepdims=True)
+    table = np.column_stack([0.92 * table, np.full(len(table), 0.08)])
+    stay = support / (1 + support)
+    if gate.matrix is None:
+        return Gate(gate.cuts, table, stay)
+    transition = gate.matrix[np.ix_(keep, keep)]
+    transition /= transition.sum(1, keepdims=True)
+    matrix = np.tile((1 - stay) * table, (len(keep) + 1, 1))
+    matrix[:-1, :-1] += stay * transition
+    matrix[-1, -1] += stay
+    return Gate((), table, stay, matrix)
+
+
+def _change(loss):
+    """Date a sustained expansion or contraction on the fitting prefix alone."""
+    # Log likelihood ratios for a doubled or halved normal scale on the
+    # probability integral transform. Ignore a lone extreme observation.
+    shifts = (0.375 * loss - np.log(2), np.log(2) - 1.5 * loss)
+    best, start = 0.0, None
+    for ratio in shifts:
+        i = int(np.argmin(np.r_[0.0, ratio.cumsum()]))
+        if len(loss) - i >= 32 and min(b.sum() for b in np.array_split(ratio[i:], 2)) > 0:
+            evidence = ratio[i:].sum()
+            if evidence > best:
+                best, start = evidence, i
+    return start
+
+
+def revise(model, x, y, usage):
+    """Propose a new regime. At capacity it must justify retiring a little-used state."""
     error = y[:, None] - model.means(x)
-    surprise = np.min(np.abs(error / model.scales), axis=1)
     event = {"action": "review", "accepted": False, "count": model.size}
-    if model.size == LIMIT:
-        return None, event
-    # Only the prefix grows trees, the last two consecutive blocks must
-    # independently support the change in one-step predictive quality.
     hold = min(len(x), WINDOW) // 5
     cut = len(x) - 2 * hold
-    # Estimate the change point from the fitting prefix only. A steady
-    # sequence has negative expected increments. Never date a change by
-    # inspecting either confirmation block.
-    loss = np.minimum(surprise[:cut], 4) ** 2
-    onset = int(np.argmin(np.r_[0.0, np.cumsum(loss - 1.8)]))
-    if cut - onset < 32 or min(np.mean(b) for b in np.array_split(loss[onset:], 2)) < 1.8:
+    loss = _surprise(model, x[:cut], error[:cut])
+    onset = _change(loss)
+    if onset is None:
         return None, event
-    a = slice(onset, cut)
+
+    a, screen = slice(onset, cut), slice(cut, cut + hold)
     scale = _rms(y[a] - y[a].mean())
-    screen = slice(cut, cut + hold)
-    child, _, motion = _grow(x[a], y[a], (x[screen], y[screen]))
+    keep = np.arange(model.size)
+    if model.size == LIMIT:
+        retired = int(np.argmin(usage))
+        keep = np.delete(keep, retired)
+        event.update(retired=retired, usage=usage.tolist())
+    gate = _admit(model.gate, keep, cut - onset)
+    child, _, motion = _grow(model, gate, keep, x[a], y[a], validation=(x[screen], y[screen]))
     if child is None:
         return None, event
     event["support"] = cut - onset
-    trend = np.zeros((model.width + 1, model.size)) if model.trend is None else model.trend
-    # When only volatility changes, copying the familiar mean is safer
-    # than estimating a full new regression from a few noisy responses.
     parent = int(np.argmin((error[a] ** 2).sum(0)))
     gain = error[screen, parent] ** 2 - (y[screen] - child.means(x[screen])[:, 0]) ** 2
     shared = bool(gain.sum() <= np.sqrt(hold) * gain.std())
     if shared:
-        child = _child(model, parent, _rms(error[a, parent]), trend)
+        trend = np.zeros((model.width + 1, 1)) if model.trend is None else model.trend[:, [parent]]
+        child = replace(child, trees=(model.trees[parent],), scales=np.array([_rms(error[a, parent])]), trend=trend)
         motion = []
     event.update(shared=shared, parent=parent)
-    table = np.column_stack([0.92 * gate.table, np.full(len(gate.table), 0.08)])
-    trial = Model(
-        model.trees + child.trees,
-        np.r_[model.scales, child.scales],
-        Gate(gate.cuts, table, 0.97),
-        np.column_stack([trend, child.trend]),
-    )
+    trial = _attach(model, gate, keep, child)
     diff = _evaluate(trial, x[cut:], y[cut:], scale, ordered=True) - _evaluate(
         model, x[cut:], y[cut:], scale, ordered=True
     )
     event.update(
-        action="split",
+        action="replace" if model.size == LIMIT else "split",
         seed="online",
         rounds=len(motion),
+        movement=motion,
         gain=float(diff.sum()),
         accepted=bool(min(_gain(block) for block in np.split(diff, 2)) > 3),
     )
     if not event["accepted"]:
         return None, event
-    # The two checks are complete. Refit the admitted child at its fixed
-    # tree budget using all post-change labels, including the confirmation tail.
     if shared:
-        scales = trial.scales.copy()
-        scales[-1] = _rms(error[onset:, parent])
-        return Model(trial.trees, scales, trial.gate, trial.trend), event
-    refreshed, _, _ = _grow(x[onset:], y[onset:], (x[:0], y[:0]), rounds=len(motion))
-    if refreshed is not None:
-        trial = Model(
-            model.trees + refreshed.trees, trial.scales, trial.gate, np.column_stack([trend, refreshed.trend])
-        )
-    return trial, event
-
-
-def _replace_last(model, child, scale):
-    return Model(
-        model.trees[:-1] + child.trees,
-        np.r_[model.scales[:-1], scale],
-        model.gate,
-        np.column_stack([model.trend[:, :-1], child.trend]),
-    )
+        child = replace(child, scales=np.array([_rms(error[onset:, parent])]))
+    else:
+        refreshed, _, _ = _grow(model, gate, keep, x[onset:], y[onset:], validation=(x[:0], y[:0]), rounds=len(motion))
+        if refreshed is not None:
+            child = replace(refreshed, scales=child.scales)
+    return _attach(model, gate, keep, child), event
 
 
 def mature(model, x, y):
-    """Relearn the most recent state on doubling samples, without updating earlier states."""
-    # Only select rows with the already deployed model. The final quarter
-    # never participates in fitting the proposal or stopping the trees.
+    """Relearn the newest state on doubling samples without revising older ones."""
     n = len(y)
     cut, stop = n // 2, 3 * n // 4
     gate = model.gate
     err = y[:, None] - model.means(x)
-    prior, posterior, _ = gate.infer(gate.probabilities(x), _log_density(err, model.scales))
-    live = posterior[:stop, -1] >= 0.5
-    train = np.flatnonzero(live[:cut])
-    screen = cut + np.flatnonzero(live[cut:])
-    if len(train) < cut * 0.75 or len(screen) < (stop - cut) * 0.75:
+    prior, posterior, before = gate.infer(gate.probabilities(x), _log_density(err, model.sigma(x)))
+    if min(posterior[:cut, -1].mean(), posterior[cut:stop, -1].mean()) < 0.75:
         return None
-    child, _, motion = _grow(x[train], y[train], (x[screen], y[screen]))
+    keep = np.arange(model.size - 1)
+    child, _, motion = _grow(model, gate, keep, x[:cut], y[:cut], validation=(x[cut:stop], y[cut:stop]))
     if child is None:
         return None
-    trial = _replace_last(model, child, child.scales[0])
+    # An initially short-lived regime may now support its own variance
+    # partition. Use only its posterior mass and preserve all other leaves.
+    trial = _attach(model, gate, keep, child)
+    gamma = trial.posterior(x[:cut], y[:cut])[:, -1:]
+    residual = y[:stop, None] - child.means(x[:stop])
+    floor = 0.015 * _rms(y[:cut] - y[:cut].mean())
+    leaves = grow(x[:cut], residual[:cut], gamma, floor)
+    if leaves:
+        anchor = estimate(residual[:cut], gamma, floor, leaves)
+        val = partitions(x[cut:stop], anchor[1])
+        held = trial.posterior(x[cut:stop], y[cut:stop])[:, -1:]
+        scales, noise = estimate(residual[cut:], held, floor, val, prior=anchor)
+        child = replace(child, scales=scales, noise=noise)
+        trial = _attach(model, gate, keep, child)
     new_error = y[:, None] - trial.means(x)
-    q, _, _ = gate.infer(gate.probabilities(x), _log_density(new_error, trial.scales))
+    q, _, after = gate.infer(gate.probabilities(x), _log_density(new_error, trial.sigma(x)))
     gain = (prior * err).sum(1) ** 2 - (q * new_error).sum(1) ** 2
-    if _gain(gain[stop:]) <= 0:
+    if _gain(gain[stop:]) <= 0 and (not leaves or _gain((after - before)[stop:]) <= 0 or _gain(-gain[stop:]) > 0):
         return None
-    active = posterior[:, -1] >= 0.5
-    updated, _, _ = _grow(x[active], y[active], (x[:0], y[:0]), rounds=len(motion))
+    updated, _, _ = _grow(model, gate, keep, x, y, validation=(x[:0], y[:0]), rounds=len(motion))
     if updated is None:
         return None
-    return _replace_last(model, updated, child.scales[0])
+    return _attach(model, gate, keep, replace(updated, scales=child.scales, noise=child.noise))

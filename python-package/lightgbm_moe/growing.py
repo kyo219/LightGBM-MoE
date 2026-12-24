@@ -10,6 +10,7 @@ from ._growing_chain import Gate, Model
 from ._growing_memory import design, linked, original, prepare
 from ._growing_online import CHECKPOINTS, mature, revise
 from ._growing_train import LIMIT, WINDOW, discover
+from ._growing_variance import VarianceTree
 from ._switching import PredictiveDistribution, _log_density, _targets
 from .basic import Booster
 
@@ -22,37 +23,42 @@ def _features(x, width):
 
 
 def _distribution(mean, prob, scales):
-    order = scales.argsort(kind="stable")
-    return PredictiveDistribution((mean * prob).sum(1), prob[:, order], scales[order], mean[:, order])
+    if scales.ndim == 1:
+        order = scales.argsort(kind="stable")
+        return PredictiveDistribution((mean * prob).sum(1), prob[:, order], scales[order], mean[:, order])
+    order = scales.argsort(axis=1, kind="stable")
+    return PredictiveDistribution(
+        (mean * prob).sum(1), *(np.take_along_axis(a, order, axis=1) for a in (prob, scales, mean))
+    )
 
 
 def _join(chunks):
     if len(chunks) == 1:
         return chunks[0]
-    # Each revision can change every scale. Give each version its own
-    # columns; components from inactive versions have zero probability.
-    # Consecutive blocks normally share scales. Limit the output width
-    # to the sum over distinct versions, independent of sequence length.
-    offsets = {}
-    widths = []
-    width = 0
-    for d in chunks:
-        key = d.scales.tobytes()
-        if key not in offsets:
-            offsets[key] = width
-            widths.append(d.scales)
-            width += len(d.scales)
-    scales = np.concatenate(widths)
+    # Slots are local to each row. Adding or replacing a regime never
+    # makes a long stream wider than the maximum number of active states.
+    first = chunks[0].scales
+    if first.ndim == 1 and all(np.array_equal(first, d.scales) for d in chunks):
+        return PredictiveDistribution(
+            np.concatenate([d.mean for d in chunks]),
+            np.vstack([d.probabilities for d in chunks]),
+            first,
+            np.vstack([d.component_means for d in chunks]),
+        )
+    width = max(d.probabilities.shape[1] for d in chunks)
     n = sum(len(d.mean) for d in chunks)
     probabilities = np.zeros((n, width))
     means = np.zeros_like(probabilities)
+    scales = np.empty_like(probabilities)
     row = 0
     for d in chunks:
-        col = offsets[d.scales.tobytes()]
-        block = np.s_[row : row + len(d.mean), col : col + len(d.scales)]
-        probabilities[block], means[block] = d.probabilities, d.component_means
-        row += len(d.mean)
-    return _distribution(means, probabilities, scales)
+        end = row + len(d.mean)
+        size = d.probabilities.shape[1]
+        block = np.s_[row:end, :size]
+        probabilities[block], means[block], scales[block] = d.probabilities, d.component_means, d.scales
+        scales[row:end, size:] = scales[row:end, size - 1 : size]
+        row = end
+    return PredictiveDistribution(np.concatenate([d.mean for d in chunks]), probabilities, scales, means)
 
 
 class GrowingMoE:
@@ -71,13 +77,24 @@ class GrowingMoE:
 
     @property
     def persistence(self):
-        """Probability of retaining the last latent state instead of drawing again."""
+        """Reference copy probability before any directed transition correction."""
         return self._model.gate.stay
 
     @property
+    def transition_matrix(self):
+        """Return a learned directed transition correction, or None for the copy/redraw gate."""
+        matrix = self._model.gate.matrix
+        return None if matrix is None else matrix.copy()
+
+    @property
     def scales(self):
-        """Return component noise scales in expert order."""
+        """Return pooled noise scales in expert order. See predict_scales for conditional values."""
         return self._model.scales.copy()
+
+    def predict_scales(self, x):
+        """Return one conditional noise standard deviation per row and expert."""
+        features = design(_features(x, self._width), self._lag)
+        return np.broadcast_to(self._model.sigma(features), (len(features), self.n_experts)).copy()
 
     def predict_experts(self, x):
         """Return the individual tree-ensemble means in expert order."""
@@ -95,7 +112,9 @@ class GrowingMoE:
 
     def predict_distribution(self, x):
         """Return the independent forecast, with components sorted by scale."""
-        return _distribution(self.predict_experts(x), self.predict_proba(x), self.scales)
+        return _distribution(
+            self.predict_experts(x), self.predict_proba(x), self.predict_scales(x) if self._model.noise else self.scales
+        )
 
     def predict(self, x):
         """Predict independent rows."""
@@ -108,7 +127,8 @@ class GrowingMoE:
     def _record(self):
         gate = self._model.gate
         return {
-            "format": "growing-moe-v2",
+            "format": "growing-moe-v3",
+            "noise": [None if tree is None else tree.record() for tree in self._model.noise],
             "lag": self._lag,
             "trend": None if self._model.trend is None else self._model.trend.tolist(),
             "trees": [None if b is None else b.model_to_string(num_iteration=-1) for b in self._model.trees],
@@ -116,12 +136,17 @@ class GrowingMoE:
             "cuts": gate.cuts,
             "table": gate.table.tolist(),
             "stay": gate.stay,
+            "matrix": None if gate.matrix is None else gate.matrix.tolist(),
             "history": self.history,
         }
 
     @classmethod
     def _restore(cls, data):
-        if not isinstance(data, dict) or data.get("format") not in ("growing-moe-v1", "growing-moe-v2"):
+        if not isinstance(data, dict) or data.get("format") not in (
+            "growing-moe-v1",
+            "growing-moe-v2",
+            "growing-moe-v3",
+        ):
             raise ValueError("Invalid growing model format")
         try:
             trees = tuple(None if s is None else Booster(model_str=s) for s in data["trees"])
@@ -133,15 +158,20 @@ class GrowingMoE:
             if lag is not None and (type(lag) is not int or not 0 <= lag < original(width)):
                 raise ValueError("Invalid lag column")
             inputs = width if lag is None else original(width)
+            noise = ()
+            if data["format"] == "growing-moe-v3":
+                noise = tuple(None if r is None else VarianceTree.restore(r, inputs) for r in data["noise"])
             scales = np.asarray(data["scales"], dtype=float)
             cuts = tuple((j, v) for j, v in data["cuts"])
             table = np.asarray(data["table"], dtype=float)
             stay = float(data["stay"])
+            matrix = None if data.get("matrix") is None else np.asarray(data["matrix"], dtype=float)
             history = data["history"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ValueError("Malformed growing model") from exc
         if (
             not 1 <= len(trees) <= LIMIT
+            or len(noise) not in (0, len(trees))
             or not 0 <= stay < 1
             or width <= 0
             or (trend is not None and (trend.shape != (width + 1, len(trees)) or not np.isfinite(trend).all()))
@@ -159,7 +189,7 @@ class GrowingMoE:
             or not all(isinstance(r, dict) for r in history)
         ):
             raise ValueError("Invalid growing model")
-        return cls(Model(trees, scales, Gate(cuts, table, stay), trend), history, lag)
+        return cls(Model(trees, scales, Gate(cuts, table, stay, matrix), trend, noise), history, lag)
 
     def save_model(self, filename):
         """Save the learned trees, gate and training trace, without observation history."""
@@ -177,6 +207,7 @@ class GrowingFilter:
     def __init__(self, model):
         self.model = model
         self._previous = None
+        self._usage = np.zeros(model.n_experts)
         self._window = WINDOW
         self._past = np.empty((0, model._width + 1))
         self._tail = self._past
@@ -191,7 +222,9 @@ class GrowingFilter:
         m = self.model
         q = m.predict_proba(x)
         features = design(_features(x, m._width), m._lag, past=self._past)
-        return _distribution(m._model.means(features), m._model.gate.predict(q, self._previous), m.scales)
+        return _distribution(
+            m._model.means(features), m._model.gate.predict(q, self._previous), m._model.sigma(features)
+        )
 
     def predict(self, x):
         """Forecast a sequence without observing outcomes."""
@@ -211,10 +244,11 @@ class GrowingFilter:
             m = self.model
             features = design(z, m._lag, y=t, past=self._past)
             means = m._model.means(features)
+            sigma = m._model.sigma(features)
             prior, posterior, _ = m._model.gate.infer(
-                m.predict_proba(z), _log_density(t[:, None] - means, m.scales), previous=self._previous
+                m.predict_proba(z), _log_density(t[:, None] - means, sigma), previous=self._previous
             )
-            chunks.append(_distribution(means, prior, m.scales))
+            chunks.append(_distribution(means, prior, sigma))
             self._previous = posterior[-1].copy()
             self._x = np.concatenate([self._x, z])
             self._y = np.concatenate([self._y, t])
@@ -227,7 +261,17 @@ class GrowingFilter:
                 records = np.vstack([self._tail, block])
                 outcomes = records[:, -1]
                 review = design(records[:, :-1], m._lag, y=outcomes)
-                updated, event = revise(m._model, review, outcomes)
+                # Evaluate the complete block independently of the caller's
+                # chunking. Recent posterior occupancy protects returning states.
+                mass = m._model.posterior(review, outcomes)[-self._window :].mean(0)
+                # Candidate retirement may only use completed *earlier*
+                # blocks. The two current confirmation tails are held out.
+                updated, event = revise(m._model, review, outcomes, self._usage)
+                self._usage = self._usage * np.exp(-self._window / CHECKPOINTS[-1]) + mass
+                if updated is not None:
+                    if "retired" in event:
+                        self._usage = np.delete(self._usage, event["retired"])
+                    self._usage = np.r_[self._usage, 1.0]
                 self._tail = block if updated is None and self._window == WINDOW else self._tail[:0]
                 if updated is not None and self._window == WINDOW:
                     self._recent = block[:0].copy()
@@ -255,8 +299,9 @@ class GrowingFilter:
     def save_model(self, filename):
         """Save the sequence, including the unfinished block of labelled observations."""
         data = {
-            "format": "growing-filter-v2",
+            "format": "growing-filter-v3",
             "window": self._window,
+            "usage": self._usage.tolist(),
             "past": self._past.tolist(),
             "tail": self._tail.tolist(),
             "recent": None if self._recent is None else self._recent.tolist(),
@@ -273,11 +318,20 @@ class GrowingFilter:
     def load_model(cls, filename):
         """Restore a trusted stream checkpoint, including pending observations."""
         data = json.loads(Path(filename).read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("format") not in ("growing-filter-v1", "growing-filter-v2"):
+        if not isinstance(data, dict) or data.get("format") not in (
+            "growing-filter-v1",
+            "growing-filter-v2",
+            "growing-filter-v3",
+        ):
             raise ValueError("Invalid growing filter format")
         try:
             stream = cls(GrowingMoE._restore(data["model"]))
             n = data["observed"]
+            if data["format"] == "growing-filter-v3":
+                usage = np.asarray(data["usage"], dtype=float)
+                if usage.shape != stream._usage.shape or not np.isfinite(usage).all() or (usage < 0).any():
+                    raise ValueError("Invalid state usage")
+                stream._usage = usage
             legacy = data["format"] == "growing-filter-v1"
             stream._window = 384 if legacy else data["window"]
             recent = None if legacy else data["recent"]
