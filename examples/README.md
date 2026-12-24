@@ -19,7 +19,7 @@ The first command installs upstream `lightgbm` alongside this fork's `lightgbm_m
 
 ## Single growing mixture
 
-Use the same installation and data download as above. Run `python examples/benchmark_growing.py` to compare against the stored baselines, `python examples/benchmark_membership.py` to vary membership updates at fixed tree counts, then `python examples/plot_membership.py growing-output`. See the [design and results](../docs/moe/growing.ja.md).
+Use the same installation and data download as above. Run `python examples/benchmark_growing.py` to compare against the stored baselines, `python examples/benchmark_membership.py` to vary membership updates at fixed tree counts, then `python examples/plot_membership.py growing-output`. Run `python examples/benchmark_recovery.py --replication --output growing-output/replication.csv` for the 120 new sequences. See the [design and results](../docs/moe/growing.ja.md) for the matched controls and reproduction commands.
 
 ## Regression check against the previous API
 

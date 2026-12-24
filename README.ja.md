@@ -88,7 +88,7 @@ print(np.sqrt(np.mean((dist.mean - y[4000:]) ** 2)))
 
 ## 1人の専門家から育てる実験版
 
-[`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) は、単一のLightGBMから始め、専門家に木を1本ずつ追加するたびに担当確率を更新します。専門家の分裂・統合・削除を一つのモデル内で行います。上の成績は従来の `fit_moe` のものです。[成長型の精度と初期担当を崩した実験](docs/moe/growing.ja.md#初期担当を崩しても回復するか)を別に掲載しています。
+[`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) は、単一のLightGBMから始め、専門家に木を1本ずつ追加するたびに担当確率を更新します。専門家の分裂・統合・削除を一つのモデル内で行います。上の成績は従来の `fit_moe` のものです。公開22課題の比較と、学習後に新しい法則が現れる120系列の検証を[成長型の評価](docs/moe/growing.ja.md#初めて見る変化に追いつけるか)にまとめました。
 
 ## 詳しく知る
 
