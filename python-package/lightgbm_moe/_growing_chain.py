@@ -85,15 +85,35 @@ class Model:
     trees: tuple
     scales: np.ndarray
     gate: Gate
+    trend: np.ndarray | None = None
 
     @property
     def size(self):
         return len(self.trees)
 
+    @property
+    def width(self):
+        return self.trees[0].num_feature() if self.trend is None else len(self.trend) - 1
+
+    def lengths(self):
+        return [0 if b is None else b.current_iteration() for b in self.trees]
+
     def means(self, x):
         if not len(x):
             return np.empty((0, self.size))
-        return np.column_stack([b.predict(x, num_threads=1) for b in self.trees])
+        # A pruned component can consist of just its affine leaf.
+        result = np.zeros((len(x), self.size))
+        if self.trend is not None:
+            result[:] = affine(x, self.trend)
+        for j, tree in enumerate(self.trees):
+            if tree is not None:
+                result[:, j] += tree.predict(x, num_threads=1)
+        return result
 
     def posterior(self, x, y):
         return expectation(self.gate, cells(self.gate.cuts, x), y[:, None] - self.means(x), self.scales)[0]
+
+
+def affine(x, coefficients):
+    """Keep the same reduction order for one-row updates and batched replay."""
+    return coefficients[0] + np.einsum("ij,jk->ik", np.nan_to_num(x), coefficients[1:])

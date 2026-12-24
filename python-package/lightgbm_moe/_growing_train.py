@@ -5,30 +5,49 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.special import logsumexp
 
-from ._growing_chain import Gate, Model, cells, expectation, maximize
+from ._growing_chain import Gate, Model, affine, cells, expectation, maximize
+from ._growing_memory import has_history, original, paired
 from ._switching import _log_density, _rms
 from .basic import Booster, Dataset
 from .callback import early_stopping
 from .engine import train
 
 LIMIT = 5
-WINDOW = 384
+WINDOW = 64
 _COMMON = {"verbosity": -1, "num_threads": 1, "force_col_wise": True, "lambda_l2": 0.1}
 
 
-def _params(n):
+def _params(n, *, memory=False):
+    # Estimating leaf slopes needs more observations than a constant.
+    minimum = min(20, max(4, n // 100))
+    if memory:
+        return dict(
+            _COMMON,
+            objective="regression",
+            num_leaves=31,
+            learning_rate=0.08,
+            min_data_in_leaf=minimum,
+            extra_trees=True,
+        )
+    linear = minimum >= 16
     return dict(
         _COMMON,
         objective="regression",
-        num_leaves=31,
+        num_leaves=15 if linear else 31,
+        linear_tree=linear,
+        linear_lambda=1.0,
+        bagging_fraction=1.0 if linear else 0.8,
+        bagging_freq=0 if linear else 1,
+        feature_fraction_bynode=1.0 if linear else 0.5,
         learning_rate=0.08,
-        min_data_in_leaf=min(20, max(4, n // 100)),
+        min_data_in_leaf=minimum,
     )
 
 
 def _root(x, y, v, t):
-    params = _params(len(x))
-    a = Dataset(x, label=y)
+    params = _params(len(x), memory=has_history(x))
+    features, labels, weights = paired(x, y)
+    a = Dataset(features, label=labels, weight=weights)
     b = train(
         params,
         a,
@@ -84,6 +103,10 @@ def _neighbors(z):
 
 def _seeds(x, error, w, *, allow_cut):
     """Find directions along which residual means or scales disagree within a parent."""
+    if has_history(x):
+        # The memory columns are unavailable after a cold start. Keep
+        # structural cuts and state discovery on the original inputs.
+        x = x[:, : original(x.shape[1])]
     z = np.clip((x - x.mean(0)) / np.maximum(x.std(0), 1e-10), -3, 3)
     r = np.clip(error / np.sqrt(max(np.average(error**2, weights=w), 1e-24)), -4, 4)
     axes = np.arange(x.shape[1])
@@ -206,11 +229,27 @@ def _scales(errors, weights, floor):
 def _extend(tree, x, y, w, first):
     # All trees in a round use the SAME E-step. LightGBM updates one
     # expert by one weighted Newton tree before the next E-step.
+    memory = has_history(x)
+    if first:
+        x, y, _ = paired(x, y)
+    elif memory:
+        y = np.tile(y, 2)
+    if memory:
+        w = np.tile(0.5 * w, 2)
+
     def objective(pred, _):
         return w * (pred - y), w
 
     if first:
-        params = dict(_COMMON, objective=objective, learning_rate=0.23, num_leaves=9, min_data_in_leaf=8)
+        params = dict(
+            _COMMON,
+            objective=objective,
+            learning_rate=0.23,
+            num_leaves=9,
+            min_data_in_leaf=8,
+            linear_tree=not memory,
+            linear_lambda=1.0,
+        )
         return train(params, Dataset(x, label=y), num_boost_round=1, init_model=tree, keep_training_booster=True)
     tree.update(fobj=objective)
     return tree
@@ -229,7 +268,7 @@ def _freeze(trees, counts):
     return tuple(Booster(model_str=b.model_to_string(num_iteration=n)) for b, n in zip(trees, counts, strict=True))
 
 
-def _proposal(edit, x, y, v, t, *, reference, online=None):
+def _proposal(edit, x, y, v, t, *, reference):
     """Follow one structural edit and retain a single prefix of its tree path."""
     gamma = edit.weights
     index = cells(edit.cuts, x)
@@ -239,46 +278,32 @@ def _proposal(edit, x, y, v, t, *, reference, online=None):
     errors = np.r_[y, t][:, None] - np.column_stack([b.predict(data, num_threads=1) for b in trees])
     a, b = errors[: len(x)], errors[len(x) :]
     floor = reference * 0.015
-    start = len(trees) - 1 if online is not None else 0
     steps = np.array([tree.current_iteration() for tree in trees])
     gate = maximize(edit.cuts, index, gamma, np.zeros_like(gamma))
-    if online is not None:
-        table = online.gate.table
-        gate = Gate(gate.cuts, np.column_stack([0.92 * table, np.full(len(table), 0.08)]), edit.stay)
-    else:
-        gate = Gate(gate.cuts, gate.table, edit.stay)
+    gate = Gate(gate.cuts, gate.table, edit.stay)
     scales = _scales(a, gamma, floor)
     movements = []
     best = -np.inf
     snapshot = None
     for iteration in range(81):
         if iteration:
-            for j in range(start, len(trees)):
+            for j in range(len(trees)):
                 errors[:, j] -= _advance(trees, j, x, y, gamma[:, j], first=iteration == 1, data=data)
                 steps[j] = trees[j].current_iteration()
             scales = _scales(a, gamma, floor)
-        if online is not None:
-            scales[:start] = online.scales
         if iteration:
             updated, copy = expectation(gate, index, a, scales)
             movements.append(float(np.abs(updated - gamma).sum() / len(x) / 2))
-            if updated[:, start:].sum(0).min() < 12:
+            if updated.sum(0).min() < 12:
                 break
-            if online is None:
-                gate = maximize(edit.cuts, index, updated, copy)
+            gate = maximize(edit.cuts, index, updated, copy)
             gamma = updated
         if iteration % 4 == 0:
             # In-sample tree residuals are optimistic. Estimate the predictive
             # scales with the held-out block before scoring the checkpoint.
             predictive = scales.copy()
-            if online is None:
-                for _ in range(3):
-                    held, _ = expectation(gate, vi, b, predictive)
-                    mass = held.sum(0)
-                    predictive = np.sqrt(((held * b**2).sum(0) + 10 * scales**2) / (mass + 10))
-            else:
-                predictive[-1] = _rms(b[:, -1])
-            score = _score(gate, gate.table[vi], b, predictive, reference, ordered=online is not None)
+            predictive = _predictive(gate, vi, b, scales)
+            score = _score(gate, gate.table[vi], b, predictive, reference)
             # Require evidence before giving cloned means distinct trees.
             objective = score.sum() - 0.25 * np.log1p(iteration) * len(trees)
             if objective > best:
@@ -309,6 +334,150 @@ def _proposal(edit, x, y, v, t, *, reference, online=None):
 def _gain(delta):
     # Avoid admitting a split based on a single outlying observation.
     return float(delta.sum() - max(0.0, delta.max(), 1.5 * np.sqrt(len(delta)) * delta.std()))
+
+
+def _predictive(gate, index, errors, scales):
+    predictive = scales
+    for _ in range(3):
+        held, _ = expectation(gate, index, errors, predictive)
+        mass = held.sum(0)
+        predictive = np.sqrt(((held * errors**2).sum(0) + 10 * scales**2) / (mass + 10))
+    return predictive
+
+
+def _trend(z, y, gamma, center, scale):
+    # One weighted Newton step over an affine leaf per state. Ridge is in
+    # standardized units and never penalizes a state's intercept.
+    coef = np.empty((z.shape[1] + 1, gamma.shape[1]))
+    for j, w in enumerate(gamma.T):
+        origin = np.average(z, weights=w, axis=0)
+        features = z - origin
+        rhs = features.T * w
+        gram = rhs @ features
+        gram.flat[:: len(gram) + 1] += 1.0
+        coef[1:, j] = np.linalg.solve(gram, rhs @ (y - np.average(y, weights=w))) / scale
+        coef[0, j] = np.average(y, weights=w) - (center + origin * scale) @ coef[1:, j]
+    return coef
+
+
+def _rebuild(gate, gamma, x, y, validation, *, reference, rounds=None):
+    """Remove inherited trees, then grow from state-specific affine leaves.
+
+    During replay the selected tree count is fixed and validation is empty.
+    Each tree uses the previous round's smoothing weights.
+    """
+    v, t = validation
+    # On short, wide blocks grow from an intercept alone. The trees
+    # still have access to every coordinate.
+    width = x.shape[1] if x.shape[1] <= min(64, len(x) // 2) and np.isfinite(x).all() else 0
+    basis = x[:, :width]
+    center, scale = basis.mean(0), basis.std(0)
+    scale[scale < 1e-10] = 1
+    z = (basis - center) / scale
+    index, vi = cells(gate.cuts, x), cells(gate.cuts, v)
+    floor = 0.015 * reference
+    for _ in range(6):
+        if gamma.sum(0).min() < 2:
+            return None, None, []
+        trend = np.zeros((x.shape[1] + 1, gamma.shape[1]))
+        trend[: width + 1] = _trend(z, y, gamma, center, scale)
+        residual = y[:, None] - affine(x, trend)
+        scales = _scales(residual, gamma, floor)
+        gamma, copy = expectation(gate, index, residual, scales)
+        gate = maximize(gate.cuts, index, gamma, copy)
+    trees = [None] * gamma.shape[1]
+    data = np.vstack([x, v])
+    errors = np.vstack([residual, t[:, None] - affine(v, trend)])
+    a, b = errors[: len(y)], errors[len(y) :]
+    limit = 96 if rounds is None else rounds
+    best, snapshot = -np.inf, None
+    movement = []
+    for n in range(limit + 1):
+        if n:
+            for j in range(len(trees)):
+                trees[j], change = _step(trees[j], x, residual[:, j], gamma[:, j], data)
+                errors[:, j] -= change
+            scales = _scales(a, gamma, floor)
+            updated, copy = expectation(gate, index, a, scales)
+            movement.append(float(abs(updated - gamma).sum() / len(y) / 2))
+            if updated.sum(0).min() < 2:
+                return None, None, []
+            gate = maximize(gate.cuts, index, updated, copy)
+            gamma = updated
+        if rounds is not None:
+            continue
+        if n % 4 == 0:
+            predictive = _predictive(gate, vi, b, scales)
+            score = _score(gate, gate.table[vi], b, predictive, reference)
+            value = score.sum() - np.log1p(n) * len(trees)
+            if value > best:
+                best = value
+                snapshot = (n, gate, predictive, score)
+            if n - snapshot[0] >= 16:
+                break
+    if rounds is None:
+        length, gate, scales, score = snapshot
+    else:
+        length, score = rounds, None
+    frozen = _freeze(trees, [length] * len(trees)) if length else (None,) * len(trees)
+    return Model(frozen, scales, gate, trend), score, movement[:length]
+
+
+def _step(tree, x, y, weights, data):
+    def objective(pred, _):
+        return weights * (pred - y), weights
+
+    if tree is None:
+        params = dict(_COMMON, objective=objective, num_leaves=8, min_data_in_leaf=12, learning_rate=0.12)
+        tree = train(params, Dataset(x, label=y), num_boost_round=1, keep_training_booster=True)
+        start = 0
+    else:
+        start = tree.current_iteration()
+        tree.update(fobj=objective)
+    if tree.current_iteration() == start:
+        return tree, 0.0
+    return tree, tree.predict(data, start_iteration=start, num_iteration=1, num_threads=1)
+
+
+def _refine(current, x, y, validation, history):
+    v, t = validation
+    if current.size < 2 or has_history(x) or x.shape[1] > 64 or len(x) < 4 * x.shape[1]:
+        return current
+    # Avoid extrapolating slopes that the training design cannot identify.
+    z = x - x.mean(axis=0)
+    if np.linalg.matrix_rank(z) < x.shape[1]:
+        return current
+    gamma = current.posterior(x, y)
+    # Require enough observations per coefficient in each new leaf.
+    if gamma.sum(0).min() < 4 * (x.shape[1] + 1):
+        return current
+    ref = _rms(y - y.mean())
+    trial, score, motion = _rebuild(current.gate, gamma, x, y, (v, t), reference=ref)
+    if trial is None:
+        return current
+    delta = score - _evaluate(current, v, t, ref)
+
+    # A narrower component may improve density while destroying the
+    # forecast mean. Require the new means to pay for replacing the old ones.
+    def loss(model):
+        residual = t[:, None] - model.means(v)
+        q = model.gate.probabilities(v)
+        prior, _, _ = model.gate.infer(q, _log_density(residual, model.scales))
+        return np.mean(((residual * q).sum(1)) ** 2 + ((residual * prior).sum(1)) ** 2)
+
+    reduction = float(loss(current) - loss(trial))
+    keep = bool(_gain(delta) > 0 and reduction >= 0)
+    history.append(
+        {
+            "action": "rebuild",
+            "gain": float(delta.sum()),
+            "reduction": reduction,
+            "accepted": keep,
+            "rounds": len(motion),
+            "movement": motion,
+        }
+    )
+    return trial if keep else current
 
 
 def _search(x, y, validation, calibration):
@@ -345,6 +514,23 @@ def _search(x, y, validation, calibration):
             break
     if current is root:
         return current, history
+    if has_history(x) and current.size > 1:
+        # With a lag-aware trunk, density can strongly prefer splitting
+        # volatility alone. Only unshare the mean when past observations
+        # improve its held-out one-step squared error beyond sampling noise.
+        gate = current.gate
+        vi = cells(gate.cuts, v)
+        errors = t[:, None] - current.means(v)
+        prior, _, _ = gate.infer(gate.table[vi], _log_density(errors, current.scales))
+        common = t[:, None] - root.means(v)
+        reduction = common[:, 0] ** 2 - (prior * errors).sum(1) ** 2
+        share = bool(_gain(reduction) <= 0)
+        history.append({"action": "share_mean", "gain": float(reduction.sum()), "accepted": share})
+        if share:
+            scales = _predictive(gate, vi, common, current.scales)
+            current = Model(root.trees * current.size, scales, gate)
+    else:
+        current = _refine(current, x, y, validation, history)
     diff = _evaluate(current, c, target, reference) - _evaluate(root, c, target, reference)
     keep = bool(_gain(diff) > 0)
     history.append({"action": "confirm", "count": current.size, "gain": float(diff.sum()), "accepted": keep})
@@ -353,7 +539,25 @@ def _search(x, y, validation, calibration):
 
 def _finalize(model, x, y, *, train_size, length):
     """Refit the selected structure on the three fitting blocks, with the same tree budget."""
-    root = train(_params(train_size), Dataset(x, label=y), num_boost_round=length)
+    if model.trend is not None:
+        updated, _, movement = _rebuild(
+            model.gate,
+            model.posterior(x, y),
+            x,
+            y,
+            (x[:0], y[:0]),
+            reference=_rms(y - y.mean()),
+            rounds=max(model.lengths()),
+        )
+        if updated is None:
+            return model, []
+        return Model(updated.trees, model.scales, updated.gate, updated.trend), movement
+    features, labels, weights = paired(x, y)
+    root = train(
+        _params(train_size, memory=weights is not None),
+        Dataset(features, label=labels, weight=weights),
+        num_boost_round=length,
+    )
     gate = model.gate
     counts = [tree.current_iteration() - length for tree in model.trees]
     if max(counts) == 0:
@@ -392,7 +596,7 @@ def discover(x, y, validation, calibration):
             "count": model.size,
             "accepted": True,
             "movement": movement,
-            "trees": [b.current_iteration() for b in model.trees],
+            "trees": model.lengths(),
         }
     )
     return model, history
@@ -404,24 +608,65 @@ def revise(model, x, y):
     error = y[:, None] - model.means(x)
     surprise = np.min(np.abs(error / model.scales), axis=1)
     event = {"action": "review", "accepted": False, "count": model.size}
-    if model.size == LIMIT or np.mean(np.minimum(surprise, 4) ** 2) < 1.8:
+    if model.size == LIMIT:
         return None, event
     # Only the prefix grows trees, the last two consecutive blocks must
     # independently support the change in one-step predictive quality.
-    cut = WINDOW * 2 // 3
-    gamma = model.posterior(x[:cut], y[:cut])
-    j = int(gamma.sum(0).argmax())
-    weights = np.column_stack([gamma * 0.08, np.full(cut, 0.92)])
-    edit = _Edit("split", "online", j, model.trees + (model.trees[j],), weights, gate.cuts, 0.97)
-    scale = _rms(y[:cut] - y[:cut].mean())
-    trial, _, event = _proposal(
-        edit, x[:cut], y[:cut], x[cut : cut + 64], y[cut : cut + 64], reference=scale, online=model
-    )
-    event["count"] = model.size
-    if trial is None:
+    hold = min(len(x), WINDOW) // 5
+    cut = len(x) - 2 * hold
+    # Estimate the change point from the fitting prefix only. A steady
+    # sequence has negative expected increments. Never date a change by
+    # inspecting either confirmation block.
+    loss = np.minimum(surprise[:cut], 4) ** 2
+    onset = int(np.argmin(np.r_[0.0, np.cumsum(loss - 1.8)]))
+    if cut - onset < 32 or min(np.mean(b) for b in np.array_split(loss[onset:], 2)) < 1.8:
         return None, event
+    a = slice(onset, cut)
+    scale = _rms(y[a] - y[a].mean())
+    child, _, motion = _rebuild(
+        Gate((), np.ones((1, 1)), 0.0),
+        np.ones((cut - onset, 1)),
+        x[a],
+        y[a],
+        (x[cut : cut + hold], y[cut : cut + hold]),
+        reference=scale,
+    )
+    if child is None:
+        return None, event
+    event["support"] = cut - onset
+    trend = np.zeros((model.width + 1, model.size)) if model.trend is None else model.trend
+    table = np.column_stack([0.92 * gate.table, np.full(len(gate.table), 0.08)])
+    trial = Model(
+        model.trees + child.trees,
+        np.r_[model.scales, child.scales],
+        Gate(gate.cuts, table, 0.97),
+        np.column_stack([trend, child.trend]),
+    )
     diff = _evaluate(trial, x[cut:], y[cut:], scale, ordered=True) - _evaluate(
         model, x[cut:], y[cut:], scale, ordered=True
     )
-    event.update(gain=float(diff.sum()), accepted=bool(min(_gain(block) for block in np.split(diff, 2)) > 3))
-    return trial if event["accepted"] else None, event
+    event.update(
+        action="split",
+        seed="online",
+        rounds=len(motion),
+        gain=float(diff.sum()),
+        accepted=bool(min(_gain(block) for block in np.split(diff, 2)) > 3),
+    )
+    if not event["accepted"]:
+        return None, event
+    # The two checks are complete. Refit the admitted child at its fixed
+    # tree budget using all post-change labels, including the confirmation tail.
+    refreshed, _, _ = _rebuild(
+        child.gate,
+        np.ones((len(y) - onset, 1)),
+        x[onset:],
+        y[onset:],
+        (x[:0], y[:0]),
+        reference=scale,
+        rounds=len(motion),
+    )
+    if refreshed is not None:
+        trial = Model(
+            model.trees + refreshed.trees, trial.scales, trial.gate, np.column_stack([trend, refreshed.trend])
+        )
+    return trial, event

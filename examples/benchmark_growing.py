@@ -9,6 +9,7 @@ import accuracy_tasks as tasks
 import numpy as np
 import pandas as pd
 from lightgbm_moe import Dataset, train
+from lightgbm_moe._growing_memory import design, linked, paired, prepare
 from lightgbm_moe._growing_train import _params
 from lightgbm_moe.growing import fit
 from moe_tasks import KEY, SIZES, identity
@@ -43,6 +44,11 @@ def trial(reference):
     start = perf_counter()
     m = fit(x[a], y[a], validation=(x[v], y[v]), calibration=(x[c], y[c]))
     row["fit_s"] = perf_counter() - start
+    lag = linked(x[a], y[a])
+    row["memory"] = lag is not None
+    row["rebuilt"] = any(
+        e["action"] == "rebuild" and e["accepted"] for e in m.history
+    ) and not any(e["action"] == "confirm" and not e["accepted"] for e in m.history)
     row["experts"] = m.n_experts
     row["stay"] = m.persistence
     row["root_trees"] = m.history[0]["trees"]
@@ -53,12 +59,14 @@ def trial(reference):
     for action in ("split", "merge", "delete"):
         row[action] = sum(e["action"] == action and e["accepted"] for e in m.history)
     # The same early-stopped tree budget, trained once on all rows available before test.
+    z, _, (zv, _), (zc, _) = prepare(x[a], y[a], (x[v], y[v]), (x[c], y[c]), lag)
+    features, labels, weights = paired(np.vstack([z, zv, zc]), y[before])
     root = train(
-        _params(len(a)),
-        Dataset(x[before], label=y[before]),
+        _params(len(a), memory=lag is not None),
+        Dataset(features, label=labels, weight=weights),
         num_boost_round=row["root_trees"],
     )
-    p = root.predict(x[t], num_threads=1)
+    p = root.predict(design(x[t], lag), num_threads=1)
     row["root_rmse"] = np.sqrt(np.mean((p - y[t]) ** 2))
     row["root_mae"] = np.mean(abs(p - y[t]))
     dist = m.predict_distribution(x[t])
@@ -67,15 +75,21 @@ def trial(reference):
     if m.n_experts == 1 and m.history[-1]["trees"] == [row["root_trees"]]:
         np.testing.assert_allclose(p, dist.mean, atol=1e-12, rtol=1e-12)
     if job[1] in tasks.ORDERED:
-        preds, logp = [], []
+        preds, logp, raw = [], [], []
         changes = 0
         for segment in np.split(t, np.flatnonzero(starts[t][1:]) + 1):
+            raw.append(
+                root.predict(design(x[segment], lag, y=y[segment]), num_threads=1)
+            )
             s = m.filter()
             d = s.predict_then_observe(x[segment], y[segment])
             changes += sum(e["accepted"] for e in s.history)
             preds.append(d.mean)
             logp.append(d.logpdf(y[segment]))
         row["births"] = changes
+        err = np.concatenate(raw) - y[t]
+        row["causal_root_rmse"] = np.sqrt(np.mean(err**2))
+        row["causal_root_mae"] = np.mean(abs(err))
         for k, value in metrics(
             np.concatenate(preds), y[t], np.concatenate(logp)
         ).items():
@@ -108,6 +122,15 @@ def report(frame, reference, root):
             or np.any(values[mask, :2] <= 0)
         ):
             raise ValueError(f"Invalid {mode} scores")
+    if "causal_root_rmse" in data:
+        values = data[["causal_root_rmse", "causal_root_mae"]].to_numpy()
+        ordered = data.task.isin(tasks.ORDERED)
+        if (
+            not np.isfinite(values[ordered]).all()
+            or not np.isnan(values[~ordered]).all()
+            or np.any(values[ordered] <= 0)
+        ):
+            raise ValueError("Invalid causal root scores")
     records = []
     for (group, name), block in data.groupby(["group", "task"], sort=False):
         modes = [("independent", "moe", "tuned")]
@@ -128,7 +151,12 @@ def report(frame, reference, root):
                 for label, method in (
                     ("frozen", frozen),
                     ("lightgbm", baseline),
-                    ("root", "root"),
+                    (
+                        "root",
+                        "causal_root"
+                        if mode == "sequential" and "causal_root_rmse" in block
+                        else "root",
+                    ),
                 ):
                     r[label + "_" + metric] = pooled(block, method, metric)
                     if metric == "rmse":

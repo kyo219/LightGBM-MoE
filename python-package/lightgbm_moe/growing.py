@@ -7,6 +7,7 @@ import numpy as np
 
 from ._additive import _prepare
 from ._growing_chain import Gate, Model
+from ._growing_memory import design, linked, original, prepare
 from ._growing_train import LIMIT, WINDOW, discover, revise
 from ._switching import PredictiveDistribution, _log_density, _targets
 from .basic import Booster
@@ -56,10 +57,11 @@ def _join(chunks):
 class GrowingMoE:
     """One fitted conditional mixture. Expert indices are stable within a model version."""
 
-    def __init__(self, model, history):
+    def __init__(self, model, history, lag=None):
         self._model = model
         self.history = tuple(history)
-        self._width = model.trees[0].num_feature()
+        self._lag = lag
+        self._width = model.width if lag is None else original(model.width)
 
     @property
     def n_experts(self):
@@ -78,7 +80,7 @@ class GrowingMoE:
 
     def predict_experts(self, x):
         """Return the individual tree-ensemble means in expert order."""
-        return self._model.means(_features(x, self._width))
+        return self._model.means(design(_features(x, self._width), self._lag))
 
     def predict_proba(self, x):
         """Return independent state probabilities before observing any outcomes."""
@@ -87,7 +89,8 @@ class GrowingMoE:
     def responsibilities(self, x, y):
         """Smoothed probabilities given all outcomes. For retrospective diagnostics only."""
         x = _features(x, self._width)
-        return self._model.posterior(x, _targets(y, len(x)))
+        y = _targets(y, len(x))
+        return self._model.posterior(design(x, self._lag, y=y), y)
 
     def predict_distribution(self, x):
         """Return the independent forecast, with components sorted by scale."""
@@ -104,8 +107,10 @@ class GrowingMoE:
     def _record(self):
         gate = self._model.gate
         return {
-            "format": "growing-moe-v1",
-            "trees": [b.model_to_string(num_iteration=-1) for b in self._model.trees],
+            "format": "growing-moe-v2",
+            "lag": self._lag,
+            "trend": None if self._model.trend is None else self._model.trend.tolist(),
+            "trees": [None if b is None else b.model_to_string(num_iteration=-1) for b in self._model.trees],
             "scales": self.scales.tolist(),
             "cuts": gate.cuts,
             "table": gate.table.tolist(),
@@ -115,11 +120,18 @@ class GrowingMoE:
 
     @classmethod
     def _restore(cls, data):
-        if not isinstance(data, dict) or data.get("format") != "growing-moe-v1":
+        if not isinstance(data, dict) or data.get("format") not in ("growing-moe-v1", "growing-moe-v2"):
             raise ValueError("Invalid growing model format")
         try:
-            trees = tuple(Booster(model_str=s) for s in data["trees"])
-            width = trees[0].num_feature()
+            trees = tuple(None if s is None else Booster(model_str=s) for s in data["trees"])
+            trend = None if data.get("trend") is None else np.asarray(data["trend"], dtype=float)
+            if trend is None and any(b is None for b in trees):
+                raise ValueError("Missing affine leaf")
+            width = trees[0].num_feature() if trend is None else len(trend) - 1
+            lag = data.get("lag")
+            if lag is not None and (type(lag) is not int or not 0 <= lag < original(width)):
+                raise ValueError("Invalid lag column")
+            inputs = width if lag is None else original(width)
             scales = np.asarray(data["scales"], dtype=float)
             cuts = tuple((j, v) for j, v in data["cuts"])
             table = np.asarray(data["table"], dtype=float)
@@ -130,12 +142,14 @@ class GrowingMoE:
         if (
             not 1 <= len(trees) <= LIMIT
             or not 0 <= stay < 1
-            or any(b.num_feature() != width or b.num_model_per_iteration() != 1 for b in trees)
+            or width <= 0
+            or (trend is not None and (trend.shape != (width + 1, len(trees)) or not np.isfinite(trend).all()))
+            or any(b.num_feature() != width or b.num_model_per_iteration() != 1 for b in trees if b is not None)
             or scales.shape != (len(trees),)
             or not np.isfinite(scales).all()
             or np.any(scales <= 0)
             or len(cuts) >= LIMIT
-            or any(type(j) is not int or not 0 <= j < width or not np.isfinite(v) for j, v in cuts)
+            or any(type(j) is not int or not 0 <= j < inputs or not np.isfinite(v) for j, v in cuts)
             or table.shape != (1 << len(cuts), len(trees))
             or not np.isfinite(table).all()
             or np.any(table <= 0)
@@ -144,7 +158,7 @@ class GrowingMoE:
             or not all(isinstance(r, dict) for r in history)
         ):
             raise ValueError("Invalid growing model")
-        return cls(Model(trees, scales, Gate(cuts, table, stay)), history)
+        return cls(Model(trees, scales, Gate(cuts, table, stay), trend), history, lag)
 
     def save_model(self, filename):
         """Save the learned trees, gate and training trace, without observation history."""
@@ -162,6 +176,9 @@ class GrowingFilter:
     def __init__(self, model):
         self.model = model
         self._previous = None
+        self._window = WINDOW
+        self._past = np.empty((0, model._width + 1))
+        self._tail = self._past
         self._x = np.empty((0, model._width))
         self._y = np.empty(0)
         self.observed = 0
@@ -171,7 +188,8 @@ class GrowingFilter:
         """Forecast without advancing the sequence."""
         m = self.model
         q = m.predict_proba(x)
-        return _distribution(m.predict_experts(x), m._model.gate.predict(q, self._previous), m.scales)
+        features = design(_features(x, m._width), m._lag, past=self._past)
+        return _distribution(m._model.means(features), m._model.gate.predict(q, self._previous), m.scales)
 
     def predict(self, x):
         """Forecast a sequence without observing outcomes."""
@@ -186,10 +204,11 @@ class GrowingFilter:
         offset = 0
         chunks = []
         while offset < len(x):
-            stop = min(len(x), offset + WINDOW - len(self._y))
+            stop = min(len(x), offset + self._window - len(self._y))
             z, t = x[offset:stop], y[offset:stop]
             m = self.model
-            means = m.predict_experts(z)
+            features = design(z, m._lag, y=t, past=self._past)
+            means = m._model.means(features)
             prior, posterior, _ = m._model.gate.infer(
                 m.predict_proba(z), _log_density(t[:, None] - means, m.scales), previous=self._previous
             )
@@ -199,12 +218,19 @@ class GrowingFilter:
             self._y = np.concatenate([self._y, t])
             self.observed += len(t)
             offset = stop
-            if len(self._y) == WINDOW:
-                updated, event = revise(m._model, self._x, self._y)
+            if m._lag is not None:
+                self._past = np.vstack([self._past, np.column_stack([z, t])])[-2:].copy()
+            if len(self._y) == self._window:
+                block = np.column_stack([self._x, self._y])
+                records = np.vstack([self._tail, block])
+                outcomes = records[:, -1]
+                review = design(records[:, :-1], m._lag, y=outcomes)
+                updated, event = revise(m._model, review, outcomes)
+                self._tail = block if updated is None and self._window == WINDOW else self._tail[:0]
                 self.history.append(dict(event, observed=self.observed))
                 if updated is not None:
-                    self.model = GrowingMoE(updated, m.history)
-                    self._previous = updated.posterior(self._x, self._y)[-1].copy()
+                    self.model = GrowingMoE(updated, m.history, m._lag)
+                    self._previous = updated.posterior(review, outcomes)[-1].copy()
                 self._x, self._y = np.empty((0, m._width)), np.empty(0)
         return _join(chunks)
 
@@ -215,7 +241,10 @@ class GrowingFilter:
     def save_model(self, filename):
         """Save the sequence, including the unfinished block of labelled observations."""
         data = {
-            "format": "growing-filter-v1",
+            "format": "growing-filter-v2",
+            "window": self._window,
+            "past": self._past.tolist(),
+            "tail": self._tail.tolist(),
             "model": self.model._record(),
             "observed": self.observed,
             "x": self._x.tolist(),
@@ -229,11 +258,19 @@ class GrowingFilter:
     def load_model(cls, filename):
         """Restore a trusted stream checkpoint, including pending observations."""
         data = json.loads(Path(filename).read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("format") != "growing-filter-v1":
+        if not isinstance(data, dict) or data.get("format") not in ("growing-filter-v1", "growing-filter-v2"):
             raise ValueError("Invalid growing filter format")
         try:
             stream = cls(GrowingMoE._restore(data["model"]))
             n = data["observed"]
+            legacy = data["format"] == "growing-filter-v1"
+            stream._window = 384 if legacy else data["window"]
+            tail = [] if legacy else data["tail"]
+            if tail != []:
+                stream._tail = _features(tail, stream.model._width + 1)
+            past = [] if legacy else data["past"]
+            if past != []:
+                stream._past = _features(past, stream.model._width + 1)
             x = data["x"]
             stream._x = _features(x, stream.model._width) if x != [] else stream._x
             stream._y = _targets(data["y"], len(stream._x))
@@ -250,10 +287,16 @@ class GrowingFilter:
             if (
                 type(n) is not int
                 or n < 0
-                or len(stream._y) != n % WINDOW
+                or type(stream._window) is not int
+                or stream._window not in (384, WINDOW)
+                or len(stream._past) != (0 if stream.model._lag is None else min(n, 2))
+                or len(stream._y) != n % stream._window
                 or (p is None) != (n == 0)
                 or not isinstance(stream.history, list)
-                or len(stream.history) != n // WINDOW
+                or len(stream.history) != n // stream._window
+                or not all(isinstance(item, dict) for item in stream.history)
+                or len(stream._tail)
+                != (WINDOW if stream._window == WINDOW and stream.history and not stream.history[-1]["accepted"] else 0)
             ):
                 raise ValueError("Invalid sequence state")
             stream.observed, stream._previous = n, p
@@ -265,5 +308,6 @@ class GrowingFilter:
 def fit(x, y, *, validation, calibration) -> GrowingMoE:
     """Grow a single mixture from one ordinary LightGBM. Supply three disjoint blocks in row order."""
     data = _prepare(x, y, validation, calibration)
-    model, history = discover(data.x, data.y, data.validation, data.calibration)
-    return GrowingMoE(model, history)
+    lag = linked(data.x, data.y)
+    model, history = discover(*prepare(data.x, data.y, data.validation, data.calibration, lag))
+    return GrowingMoE(model, history, lag)
