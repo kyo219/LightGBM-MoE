@@ -58,6 +58,7 @@ bench_results/regime_guard/*.csv linguist-generated=true
 bench_results/native_challenge/*.csv linguist-generated=true
 bench_results/without_em/*.csv linguist-generated=true
 bench_results/online_regimes/*.csv linguist-generated=true
+bench_results/online_revision/*.csv linguist-generated=true
 
 # SCM syntax highlighting & preventing 3-way merges
 # (added automatically by 'pixi init')

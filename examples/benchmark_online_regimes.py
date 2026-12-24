@@ -15,6 +15,7 @@ from benchmark_without_em import KEY, MATCH, paired, rmse
 
 DEVELOPMENT = ("fresh", "drift", "replay")
 SEEDS = range(79000, 79005)
+EVALUATIONS = {"holdout": SEEDS, "replication": range(89100, 89110)}
 SWITCHING = (*native.BINARY, *native.MULTIPLE)
 MIXED = ("mixed_stable", "mixed_slope", "mixed_ramp")
 LEGACY = ("fixed", "adaptive_stream")
@@ -22,12 +23,12 @@ LEGACY = ("fixed", "adaptive_stream")
 
 def batches(suite):
     """One fit per sequence of identical pre-deployment data."""
-    if suite == "holdout":
+    if suite in EVALUATIONS:
         groups = [(case,) for case in SWITCHING] + [drift.CASES, MIXED]
         return [
             [("synthetic", case, i) for case in group]
             for group in groups
-            for i in SEEDS
+            for i in EVALUATIONS[suite]
         ]
     if suite == "drift":
         return [
@@ -59,9 +60,9 @@ def mixed(task, seed):
 
 
 def sample(suite, job):
-    if suite == "holdout" and job[1] in MIXED:
+    if suite in EVALUATIONS and job[1] in MIXED:
         return mixed(*job[1:])
-    if suite == "drift" or (suite == "holdout" and job[1] in drift.CASES):
+    if suite == "drift" or (suite in EVALUATIONS and job[1] in drift.CASES):
         x, y, parts = drift.inputs(job)
         return x, y, parts, np.zeros(len(y), bool)
     return native.sample(job)
@@ -99,7 +100,7 @@ def prepare(args):
         if not cases:
             opts = {"validation": (x[v], y[v]), "calibration": (x[c], y[c])}
             model = lgb.fit_adaptive_regimes(x[a], y[a], **opts)
-            if suite == "holdout":
+            if suite in EVALUATIONS:
                 old = lgb.fit_experts(x[a], y[a], **opts)
             fit_x, fit_y = x, y[: t[0]]
         else:
@@ -107,7 +108,7 @@ def prepare(args):
             np.testing.assert_array_equal(y[: t[0]], fit_y)
         row = native.identity(job, x, y, parts, starts)
         row.update(evaluate(model, x[t], y[t], starts[t], "frozen"))
-        if suite == "holdout":
+        if suite in EVALUATIONS:
             row["fixed"] = rmse(old.predict(x[t]) - y[t])
             pred = old.adaptive_stream().predict_then_observe(x[t], y[t])
             row["adaptive_stream"] = rmse(pred - y[t])
@@ -139,7 +140,7 @@ def score(args):
 
 def validate(suite, data):
     """Reconcile the old wheel, each data digest, and the archived comparisons."""
-    if suite == "holdout":
+    if suite in EVALUATIONS:
         expected = [
             native.identity(job, *sample(suite, job))
             for group in batches(suite)
@@ -173,6 +174,8 @@ def validate(suite, data):
         n = data.discoveries
         if not (n.between(0, data.test) & (n % 1 == 0)).all():
             raise ValueError("Invalid discovery count")
+    if "first" in data:
+        modes.append("first")
     points = [*modes, *LEGACY]
     if not np.isfinite(data[points]).all().all() or (data[points] <= 0).any().any():
         raise ValueError("Invalid RMSE")
@@ -198,10 +201,10 @@ def comparison(suite, scope, data, mode, ref):
         result["reference_rmse"] = native.pooled(data[ref], data.test)
     result["nll"] = macro(mode + "_nll")
     result["coverage90"] = macro(mode + "_coverage90")
-    if ref == "frozen":
-        result["nll_difference"] = result["nll"] - macro("frozen_nll")
+    if ref in ("frozen", "first"):
+        result["nll_difference"] = result["nll"] - macro(ref + "_nll")
         result["coverage90_difference"] = result["coverage90"] - macro(
-            "frozen_coverage90"
+            ref + "_coverage90"
         )
     if mode == "online":
         result["discoveries"] = data.discoveries.sum()
@@ -226,10 +229,10 @@ def report(root, suites):
             )
             references.extend(extra)
         scopes = {"all": data}
-        if suite in ("drift", "holdout"):
+        if suite == "drift" or suite in EVALUATIONS:
             focus = ("slope", "rare", "steps", "both", "flip")
             scopes["new_relations"] = data[data.task.isin(focus)]
-        if suite == "holdout":
+        if suite in EVALUATIONS:
             for k, names in [
                 ("switching", SWITCHING),
                 ("drift", drift.CASES),
@@ -240,6 +243,9 @@ def report(root, suites):
             scopes["synthetic"] = data[data.group == "synthetic"]
             scopes["measured"] = data[data.group != "synthetic"]
         for name, part in [*scopes.items(), *data.groupby("task")]:
+            if "first" in part:
+                rows.append(comparison(suite, name, part, "online", "first"))
+                rows.append(comparison(suite, name, part, "first", "adaptive_stream"))
             rows.append(comparison(suite, name, part, "online", "frozen"))
             for ref in references:
                 for mode in ("online", "frozen"):
@@ -257,8 +263,13 @@ def main():
     parser.add_argument("--workers", type=int, default=5)
     parser.add_argument(
         "--suite",
-        choices=(*DEVELOPMENT, "holdout", "all"),
+        choices=(*DEVELOPMENT, *EVALUATIONS, "all", "revision"),
         help="Default: three development suites",
+    )
+    parser.add_argument(
+        "--first",
+        type=Path,
+        help="Pair --score with the original discovery version on these splits",
     )
     actions = parser.add_mutually_exclusive_group(required=True)
     actions.add_argument(
@@ -274,8 +285,12 @@ def main():
     suites = DEVELOPMENT
     if args.suite == "all":
         suites = (*DEVELOPMENT, "holdout")
+    elif args.suite == "revision":
+        suites = (*DEVELOPMENT, *EVALUATIONS)
     elif args.suite:
         suites = (args.suite,)
+    if args.first and not args.score:
+        parser.error("--first requires --score")
     if args.report:
         report(args.report, suites)
         return
@@ -301,6 +316,20 @@ def main():
                 if i % 5 == 0 or i == len(tasks):
                     print(suite, i, len(tasks), flush=True)
             data = validate(suite, pd.DataFrame(rows))
+            if args.first:
+                original = validate(suite, pd.read_csv(args.first / f"{suite}.csv"))
+                for key in ("frozen", *LEGACY):
+                    check = paired(data[[*MATCH, key]], original[[*MATCH, key]])
+                    np.testing.assert_allclose(
+                        check[key + "_x"], check[key + "_y"], rtol=1e-11, atol=1e-12
+                    )
+                names = {
+                    "online": "first",
+                    "online_nll": "first_nll",
+                    "online_coverage90": "first_coverage90",
+                    "discoveries": "first_discoveries",
+                }
+                data = paired(data, original[[*MATCH, *names]].rename(columns=names))
             if args.score:
                 data.to_csv(
                     args.score / f"{suite}.csv", index=False, float_format="%.17g"

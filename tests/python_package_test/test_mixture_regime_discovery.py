@@ -224,3 +224,26 @@ def test_old_checkpoints_start_with_no_buffer(sequence, tmp_path, version):
     assert resumed.discoveries == 0
     resumed.observe(x[128:192], np.full(64, 5.0))
     assert resumed.discoveries == 1
+
+
+def test_pair_of_plateaus_can_become_one_slope(sequence, tmp_path):
+    model, x, _ = sequence
+    stream = model.filter()
+    # Initially a pair of steps is exactly right. After that a smooth
+    # effect takes over on the same support, with both signs present.
+    active = x[:, 0] > 0
+    y = 3 * active * x[:, 1]
+    y[:192] = 2.5 * active[:192] * np.sign(x[:192, 1])
+    stream.observe(x[:192], y[:192])
+    assert [e["kind"] for e in stream.experts] == ["region", "region"]
+    before = stream.predict(x[384:])
+    stream.observe(x[192:384], y[192:384])
+    assert [e["kind"] for e in stream.experts] == ["slope"]
+    assert stream.discoveries == 2
+    assert stream.experts[0]["feature"] == 1
+    after = stream.predict(x[384:])
+    assert np.mean((after - y[384:]) ** 2) < 0.2 * np.mean((before - y[384:]) ** 2)
+    path = tmp_path / "merged.json"
+    stream.save_model(path)
+    resumed = AdaptiveRegimeFilter.load_model(path)
+    np.testing.assert_allclose(resumed.predict(x[384:]), after)

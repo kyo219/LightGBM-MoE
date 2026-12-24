@@ -1,6 +1,7 @@
 """Bounded, chronological discovery of changes to the fitted regime means."""
 
 from dataclasses import dataclass, replace
+from itertools import combinations
 from typing import NamedTuple
 
 import numpy as np
@@ -64,8 +65,8 @@ class _Correction:
         return record
 
 
-def _slope(x, error, rule=None):
-    """Search for one local affine change, optionally retaining the two feature indices."""
+def _slope(x, error):
+    """Search both sides of each candidate split for one local affine change."""
     n, width = x.shape
     center, scale = x.mean(0), x.std(0)
     scale[scale == 0] = 1
@@ -74,9 +75,7 @@ def _slope(x, error, rule=None):
     # Bound the quadratic part of the search on wide inputs. Rank gates by
     # first and second moments of errors on each side of each split.
     axes = np.arange(width)
-    if rule is not None:
-        axes = [rule.axis]
-    elif width > 24:
+    if width > 24:
         order = x.argsort(axis=0, kind="stable")
         mass = np.arange(1, n)[:, None]
 
@@ -100,11 +99,7 @@ def _slope(x, error, rule=None):
             cross = xy - sx * sy / m
             slope = cross / (xx - sx**2 / m + 0.5)
             gain = cross * slope + sy**2 / m
-            if rule is None:
-                i, j = np.unravel_index(gain.argmax(), gain.shape)
-            else:
-                j = rule.feature
-                i = gain[:, j].argmax()
+            i, j = np.unravel_index(gain.argmax(), gain.shape)
             if gain[i, j] <= best:
                 continue
             best = gain[i, j]
@@ -283,39 +278,44 @@ def _propose(experts, seen, x, residuals, prob, *, scales):
     return tuple(replace(e, weight=float(b)) for e, b in zip(roster, beta, strict=True))
 
 
+def _revisions(experts, x, error, effects):
+    """Challenge individual slots and pairs with a single simpler local law."""
+    for size in (1, 2):
+        for slots in combinations(range(len(experts)), size):
+            removed = effects[:, slots].sum(axis=1)
+            if not removed.any():
+                continue
+            partial = error + removed
+            first = slots[0]
+            created = experts[first].created_at
+            fit = _slope(x, partial)
+            if fit is not None:
+                yield slots, _Correction(created, fit)
+            if size == 1:
+                for candidate in _regions(x, partial, created):
+                    yield slots, candidate
+
+
 def _refine(experts, x, residuals, prob, *, scales):
-    """Revisit an early cut or slope when a later block supports a replacement."""
-    design = _effects(experts, x)
-    weight = np.array([e.weight for e in experts])
-    shift = design @ weight
+    """Replace or consolidate rules when a later block supports the change."""
+    effects = _effects(experts, x) * [e.weight for e in experts]
+    shift = effects.sum(axis=1)
     error = np.sum(residuals * prob, axis=1) - shift
     train, check = slice(None, -_BLOCK), slice(-_BLOCK, None)
-    best, updated = 0, None
-    for j, expert in enumerate(experts):
-        partial = error + design[:, j] * weight[j]
-        candidates = list(_regions(x[train], partial[train], expert.created_at))
-        if isinstance(expert.rule, _Slope):
-            fit = _slope(x[train], partial[train], expert.rule)
-            if fit is not None:
-                candidates.append(_Correction(expert.created_at, fit))
-        for candidate in candidates:
-            effect = candidate.effect(x)
-            delta = effect * candidate.weight - design[:, j] * weight[j]
-            gain = (2 * error - delta) * delta
-            if (
-                gain[check].sum() <= best
-                or gain[check].sum() <= np.log(_BLOCK) * np.mean(error[check] ** 2)
-                or gain[train].sum() <= 0
-            ):
-                continue
-            proposal = (*experts[:j], candidate, *experts[j + 1 :])
-            features = _effects(proposal, x)
-            beta = _em(features, residuals, prob, scales, [e.weight for e in proposal])
-            change = features @ beta - shift
-            if ((2 * error - change) * change)[check].sum() <= 0:
-                continue
-            best = gain[check].sum()
-            updated = tuple(replace(e, weight=float(b)) for e, b in zip(proposal, beta, strict=True))
+    best, updated = np.log(_BLOCK) * np.mean(error[check] ** 2), None
+    for slots, candidate in _revisions(experts, x[train], error[train], effects[train]):
+        delta = candidate.effect(x) * candidate.weight - effects[:, slots].sum(axis=1)
+        gain = (2 * error - delta) * delta
+        if gain[check].sum() <= best or gain[train].sum() <= 0:
+            continue
+        proposal = tuple(candidate if j == slots[0] else e for j, e in enumerate(experts) if j not in slots[1:])
+        features = _effects(proposal, x)
+        beta = _em(features, residuals, prob, scales, [e.weight for e in proposal])
+        change = features @ beta - shift
+        if ((2 * error - change) * change)[check].sum() <= 0:
+            continue
+        best = gain[check].sum()
+        updated = tuple(replace(e, weight=float(b)) for e, b in zip(proposal, beta, strict=True))
     return updated
 
 
