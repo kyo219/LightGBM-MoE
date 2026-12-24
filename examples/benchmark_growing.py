@@ -122,6 +122,24 @@ def report(frame, reference, root):
             or np.any(values[mask, :2] <= 0)
         ):
             raise ValueError(f"Invalid {mode} scores")
+    references = ("frozen", "lightgbm", "root")
+    if "memory" in frame:
+        # v1 did not have a causal root. Preserve its original report when
+        # rebuilding the archive, and compare v2 to v1 by exact split keys.
+        previous = pd.read_csv(REFERENCE.parents[1] / "growing" / "folds.csv")
+        keys = [*KEY, *SIZES, "dataset_sha256"]
+        scores = [
+            f"{mode}_{metric}"
+            for mode in ("independent", "sequential")
+            for metric in ("mae", "rmse")
+        ]
+        lookup = previous[keys + scores].rename(columns={k: "v1_" + k for k in scores})
+        data = data.merge(lookup, on=keys, how="inner", validate="one_to_one")
+        if len(data) != len(reference):
+            raise ValueError("Unmatched growing baseline")
+        references = (*references, "v1")
+        if not {"causal_root_rmse", "causal_root_mae"} <= set(data):
+            raise ValueError("Missing causal root scores")
     if "causal_root_rmse" in data:
         values = data[["causal_root_rmse", "causal_root_mae"]].to_numpy()
         ordered = data.task.isin(tasks.ORDERED)
@@ -148,16 +166,19 @@ def report(frame, reference, root):
             }
             for metric in ("rmse", "mae"):
                 r[metric] = pooled(block, mode, metric)
-                for label, method in (
-                    ("frozen", frozen),
-                    ("lightgbm", baseline),
-                    (
-                        "root",
-                        "causal_root"
-                        if mode == "sequential" and "causal_root_rmse" in block
-                        else "root",
-                    ),
-                ):
+                root_name = (
+                    "causal_root"
+                    if mode == "sequential" and "causal_root_rmse" in block
+                    else "root"
+                )
+                methods = {
+                    "frozen": frozen,
+                    "lightgbm": baseline,
+                    "root": root_name,
+                    "v1": "v1_" + mode,
+                }
+                for label in references:
+                    method = methods[label]
                     r[label + "_" + metric] = pooled(block, method, metric)
                     if metric == "rmse":
                         r["vs_" + label] = r[metric] / r[label + "_" + metric]
@@ -167,7 +188,7 @@ def report(frame, reference, root):
     results.to_csv(root / "tasks.csv", index=False)
     summary = []
     for (group, mode), block in results.groupby(["group", "mode"], sort=False):
-        for label in ("frozen", "lightgbm", "root"):
+        for label in references:
             ratios = block["vs_" + label]
             wins, ties, losses = counts(ratios)
             summary.append(

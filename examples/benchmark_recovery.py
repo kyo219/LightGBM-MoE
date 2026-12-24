@@ -103,13 +103,42 @@ def summary(frame, *, seeds=SEEDS):
     return pd.DataFrame(rows)
 
 
+def report(folder):
+    """Require identical change times within each paired comparison."""
+    records = []
+    for trial_set, seeds, names in [
+        ("development", SEEDS, ("previous", "frozen", "first", "recovery")),
+        (
+            "replication",
+            REPLICATION,
+            ("replication_previous", "replication_frozen", "replication"),
+        ),
+    ]:
+        onset = None
+        for name in names:
+            frame = pd.read_csv(folder / (name + ".csv"))
+            stats = summary(frame, seeds=seeds)
+            times = frame.set_index(["seed", "case"]).sort_index().onset
+            if onset is not None and not times.equals(onset):
+                raise ValueError("Change times differ between methods")
+            onset = times
+            records.append(stats.assign(experiment=trial_set, method=name))
+    return pd.concat(records, ignore_index=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--report", action="store_true")
     parser.add_argument("--replication", action="store_true")
     parser.add_argument("--frozen", action="store_true")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.report:
+        stats = report(args.output)
+        stats.to_csv(args.output / "recovery_summary.csv", index=False)
+        print(stats.round(5).to_string(index=False))
+        raise SystemExit
     seeds = REPLICATION if args.replication else SEEDS
     with ProcessPoolExecutor(args.workers) as pool:
         frame = pd.DataFrame(
