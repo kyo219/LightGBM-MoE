@@ -90,9 +90,11 @@ print(np.sqrt(np.mean((dist.mean - y[4000:]) ** 2)))
 
 [`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) は、単一のLightGBMから始め、各専門家に木を1本ずつ追加するたびに担当確率を更新します。専門家ごとに別の平均と入力依存の分散を学べます。運用中は既知の担当を再利用し、新しい規則が現れたら専門家を追加・交代できます。上の成績は既定の `fit_moe` のものです。成長型の結果は[担当の推移と比較実験](docs/moe/growing.ja.md#検証結果)にまとめました。
 
-成長型v5.1は、2列の組み合わせで回帰の向きが切り替わる状態を探し、直近の変化にどう反応するかを専門家ごとに学べます。訓練区間で直前値が平均値より当たる場合、木は直前値からの変化量を学びます。
+成長型v6では、直前の実測値を含む系列から、入力への反応が変わる状態や、同じ水準に留まった長さから次の切り替えを予測できる状態を探します。系列の予測には `model.filter().predict_then_observe(X, y)` を使います。
 
-[実測9課題と別期間の追試](bench_results/mean_specialization/README.ja.md)では、追試4課題のRMSEで変化量を学習した単一LightGBMに3勝1敗でした。同じ設定の根から専門家を育てた効果は、RMSEで1勝3分、予測分布の負対数尤度で3勝1分です。
+[実測10区間と合成70系列の比較](bench_results/predictive_em/README.ja.md)では、v5.1に対してモーター電流のRMSEが9.0%下がり、家庭電力は同点でした。継続時間を入力に加えた単一LightGBMには電流で負けました。合成データでは38勝32分。[初期担当を崩す実験](bench_results/predictive_em/em.ja.md)では最初の回帰での担当更新が特に効きました。
+
+[以前の実測9課題と別期間の追試](bench_results/mean_specialization/README.ja.md)では、v5.1は追試4課題のRMSEで変化量を学習した単一LightGBMに3勝1敗でした。
 
 ## 詳しく知る
 

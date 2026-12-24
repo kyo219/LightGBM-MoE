@@ -90,7 +90,9 @@ Each ratio is the geometric mean of MoE error divided by single LightGBM error a
 
 [`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) starts with one LightGBM. Each expert can learn its own mean and input-dependent variance. Training updates assignments after each round of one tree per expert. With sequential feedback, the model can reuse, add or replace experts. The scores above describe the default `fit_moe`. See the [regime experiments](docs/moe/growing.ja.md#検証結果).
 
-Growing v5.1 looks for regimes where the effect of two inputs reverses. Each expert can learn its own response to recent changes. When a supplied previous measurement beats the training mean, the trees predict the change from that measurement.
+Growing v6 looks for changes in how the response depends on its inputs. With observed target lags, it can also learn when a recurring transition is likely from the length of the current run. Use `model.filter().predict_then_observe(X, y)` for sequential forecasts.
+
+In [10 held-out field periods and 70 simulations](bench_results/predictive_em/README.ja.md), v6 reduced motor-current RMSE by 9.0% against v5.1 and tied on household power. A single LightGBM given explicit run-length features did better on motor current. The simulations yielded 38 wins and 32 ties against v5.1. In a [separate test with perturbed initial assignments](bench_results/predictive_em/em.ja.md), most of the recovery came from the first six EM steps.
 
 In [nine forecasting tasks and a separate follow-up](bench_results/mean_specialization/README.ja.md), v5.1 beat a single LightGBM trained on changes on three of four follow-up tasks by RMSE. Against its own unsplit root, growing experts improved RMSE on one task and tied on three. Negative log-likelihood improved on three and tied on one.
 
