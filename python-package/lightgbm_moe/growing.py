@@ -8,7 +8,8 @@ import numpy as np
 from ._additive import _prepare
 from ._growing_chain import Gate, Model
 from ._growing_memory import design, linked, original, prepare
-from ._growing_train import LIMIT, WINDOW, discover, revise
+from ._growing_online import CHECKPOINTS, mature, revise
+from ._growing_train import LIMIT, WINDOW, discover
 from ._switching import PredictiveDistribution, _log_density, _targets
 from .basic import Booster
 
@@ -179,6 +180,7 @@ class GrowingFilter:
         self._window = WINDOW
         self._past = np.empty((0, model._width + 1))
         self._tail = self._past
+        self._recent = None
         self._x = np.empty((0, model._width))
         self._y = np.empty(0)
         self.observed = 0
@@ -227,6 +229,18 @@ class GrowingFilter:
                 review = design(records[:, :-1], m._lag, y=outcomes)
                 updated, event = revise(m._model, review, outcomes)
                 self._tail = block if updated is None and self._window == WINDOW else self._tail[:0]
+                if updated is not None and self._window == WINDOW:
+                    self._recent = block[:0].copy()
+                elif self._recent is not None:
+                    self._recent = np.vstack([self._recent, block])
+                    count = len(self._recent)
+                    if count in CHECKPOINTS:
+                        truth = self._recent[:, -1]
+                        expanded = design(self._recent[:, :-1], m._lag, y=truth)
+                        updated = mature(m._model, expanded, truth)
+                        event.update(revisit=count, refitted=updated is not None)
+                    if count == CHECKPOINTS[-1]:
+                        self._recent = None
                 self.history.append(dict(event, observed=self.observed))
                 if updated is not None:
                     self.model = GrowingMoE(updated, m.history, m._lag)
@@ -245,6 +259,7 @@ class GrowingFilter:
             "window": self._window,
             "past": self._past.tolist(),
             "tail": self._tail.tolist(),
+            "recent": None if self._recent is None else self._recent.tolist(),
             "model": self.model._record(),
             "observed": self.observed,
             "x": self._x.tolist(),
@@ -265,6 +280,12 @@ class GrowingFilter:
             n = data["observed"]
             legacy = data["format"] == "growing-filter-v1"
             stream._window = 384 if legacy else data["window"]
+            recent = None if legacy else data["recent"]
+            if recent is not None:
+                stream._recent = _features(recent, stream.model._width + 1) if recent else stream._past.copy()
+                count = len(stream._recent)
+                if count >= CHECKPOINTS[-1] or count % WINDOW or stream.model._model.trend is None:
+                    raise ValueError("Invalid adaptation buffer")
             tail = [] if legacy else data["tail"]
             if tail != []:
                 stream._tail = _features(tail, stream.model._width + 1)
@@ -299,6 +320,11 @@ class GrowingFilter:
                 != (WINDOW if stream._window == WINDOW and stream.history and not stream.history[-1]["accepted"] else 0)
             ):
                 raise ValueError("Invalid sequence state")
+            if stream._window == WINDOW:
+                age = next((i * WINDOW for i, h in enumerate(reversed(stream.history)) if h["accepted"]), None)
+                expected = age if age is not None and age < CHECKPOINTS[-1] else None
+                if (None if stream._recent is None else len(stream._recent)) != expected:
+                    raise ValueError("Inconsistent adaptation history")
             stream.observed, stream._previous = n, p
         except (KeyError, TypeError) as exc:
             raise ValueError("Malformed sequence state") from exc

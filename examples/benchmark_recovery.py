@@ -10,6 +10,7 @@ import pandas as pd
 from lightgbm_moe import growing
 
 SEEDS = range(415300, 415312)
+REPLICATION = range(616500, 616524)
 CASES = ("stable", "linear", "nonlinear", "return", "variance")
 FIT = 4000
 
@@ -74,9 +75,9 @@ def trial(job):
     return rows
 
 
-def summary(frame):
+def summary(frame, *, seeds=SEEDS):
     keys = frame.set_index(["case", "seed"]).index
-    if not keys.is_unique or set(keys) != {(case, s) for case in CASES for s in SEEDS}:
+    if not keys.is_unique or set(keys) != {(case, s) for case in CASES for s in seeds}:
         raise ValueError("Incomplete recovery experiment")
     if not np.isfinite(frame[["rmse", "mae", "nll", "early"]]).all().all():
         raise ValueError("Invalid recovery score")
@@ -104,18 +105,20 @@ def summary(frame):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--replication", action="store_true")
     parser.add_argument("--frozen", action="store_true")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    seeds = REPLICATION if args.replication else SEEDS
     with ProcessPoolExecutor(args.workers) as pool:
         frame = pd.DataFrame(
             [
                 row
-                for chunk in pool.map(trial, [(s, args.frozen) for s in SEEDS])
+                for chunk in pool.map(trial, [(s, args.frozen) for s in seeds])
                 for row in chunk
             ]
         )
-    print(summary(frame).round(5).to_string(index=False))
+    print(summary(frame, seeds=seeds).round(5).to_string(index=False))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(args.output, index=False)
