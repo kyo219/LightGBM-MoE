@@ -29,16 +29,27 @@ def _join(chunks):
         return chunks[0]
     # Each revision can change every scale. Give each version its own
     # columns; components from inactive versions have zero probability.
-    scales = np.concatenate([d.scales for d in chunks])
-    n = sum(len(d.mean) for d in chunks)
-    probabilities = np.zeros((n, len(scales)))
-    means = np.zeros_like(probabilities)
-    row = col = 0
+    # Consecutive blocks normally share scales. Limit the output width
+    # to the sum over distinct versions, independent of sequence length.
+    offsets = {}
+    widths = []
+    width = 0
     for d in chunks:
+        key = d.scales.tobytes()
+        if key not in offsets:
+            offsets[key] = width
+            widths.append(d.scales)
+            width += len(d.scales)
+    scales = np.concatenate(widths)
+    n = sum(len(d.mean) for d in chunks)
+    probabilities = np.zeros((n, width))
+    means = np.zeros_like(probabilities)
+    row = 0
+    for d in chunks:
+        col = offsets[d.scales.tobytes()]
         block = np.s_[row : row + len(d.mean), col : col + len(d.scales)]
         probabilities[block], means[block] = d.probabilities, d.component_means
         row += len(d.mean)
-        col += len(d.scales)
     return _distribution(means, probabilities, scales)
 
 
@@ -224,7 +235,7 @@ class GrowingFilter:
             stream = cls(GrowingMoE._restore(data["model"]))
             n = data["observed"]
             x = data["x"]
-            stream._x = _features(x, stream.model._width) if x else stream._x
+            stream._x = _features(x, stream.model._width) if x != [] else stream._x
             stream._y = _targets(data["y"], len(stream._x))
             stream.history = data["history"]
             p = data["posterior"]
