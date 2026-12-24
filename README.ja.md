@@ -90,6 +90,8 @@ print(np.sqrt(np.mean((dist.mean - y[4000:]) ** 2)))
 
 [`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) は、単一のLightGBMから始め、各専門家に木を1本ずつ追加するたびに担当確率を更新します。専門家ごとに別の平均と入力依存の分散を学べます。運用中は既知の担当を再利用し、新しい規則が現れたら専門家を追加・交代できます。上の成績は既定の `fit_moe` のものです。成長型の結果は[担当の推移と比較実験](docs/moe/growing.ja.md#検証結果)にまとめました。
 
+成長型v4は、直前の予測誤差が続くか反転するかも専門家ごとに学びます。[実測5課題の逐次予測](bench_results/field/README.ja.md)で、課題別RMSEはv3.1に4勝1分、調整した単一LightGBMに2勝3敗でした。圧縮機の圧力、家電使用量、自転車需要では直前値の据え置きを上回り、油圧試験機の流量とオフィスのCO₂では下回りました。
+
 ## 詳しく知る
 
 - [学習・保存・再開](docs/moe/residual.md) · [旧APIからの移行](docs/moe/migration.md) · [旧加法型・初代EMとの比較](docs/moe/regime-opening.ja.md)

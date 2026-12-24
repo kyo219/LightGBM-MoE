@@ -88,7 +88,9 @@ Each ratio is the geometric mean of MoE error divided by single LightGBM error a
 
 ## Experimental single growing mixture
 
-[`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) starts with one LightGBM. Each expert can learn its own mean and input-dependent variance. Training updates assignments after each round of one tree per expert. With sequential feedback, the model can reuse, add or replace experts. The scores above describe the default `fit_moe`. See the [regime experiments](docs/moe/growing.ja.md#検証結果) and [paired results](bench_results/growing_v3_1/comparison.csv) for the growing model.
+[`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) starts with one LightGBM. Each expert can learn its own mean and input-dependent variance. Training updates assignments after each round of one tree per expert. With sequential feedback, the model can reuse, add or replace experts. The scores above describe the default `fit_moe`. See the [regime experiments](docs/moe/growing.ja.md#検証結果).
+
+Growing v4 learns how each expert’s previous error predicts its next one. In [five one-step forecasting tasks](bench_results/field/README.ja.md), v4 reduced RMSE on four tasks and tied on one against v3.1. It beat a tuned single LightGBM on two. It beat persistence on compressor pressure, appliance energy and bike rentals, and lost to persistence on hydraulic flow and office CO₂.
 
 ## Learn more
 
