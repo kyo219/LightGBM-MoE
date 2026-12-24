@@ -6,6 +6,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._regime_filter import forecast, forward, smooth
+from ._regime_tree import _grow, _predictive_scale, _Tree
 from ._switching import PredictiveDistribution, _log_density
 
 _BLOCK = 64
@@ -35,6 +36,13 @@ class _Law:
     scale: float
     beta: np.ndarray | None = None
     gate: tuple | None = None
+    tree: _Tree | None = None
+
+    @property
+    def kind(self):
+        if self.tree is not None:
+            return "tree"
+        return "scale" if self.beta is None else "regression"
 
     def active(self, x):
         if self.gate is None:
@@ -43,17 +51,31 @@ class _Law:
         return (x[:, axis] > cut) == right
 
     def mean(self, x, base):
+        if self.tree is not None:
+            return self.tree.predict(x)
         if self.beta is None:
             return base
         return self.beta[0] + x @ self.beta[1:]
 
-    def record(self):
+    def _fields(self):
         return {
             "created_at": self.created_at,
             "scale": self.scale,
             "gate": self.gate,
             "beta": None if self.beta is None else self.beta.tolist(),
         }
+
+    def info(self):
+        info = self._fields()
+        if self.tree is not None:
+            info.update(n_trees=self.tree.model.num_trees(), split=self.tree.split)
+        return info
+
+    def record(self):
+        info = self._fields()
+        if self.tree is not None:
+            info["tree"] = self.tree.record()
+        return info
 
 
 def _emissions(laws, x, y, base, logp):
@@ -109,10 +131,31 @@ def _regress(x, y, w):
     return beta
 
 
-def _estimate(law, x, y, m, weights, *, floor):
+def _tree_scale(x, y, m, w):
+    # Be conservative: even out of fold, beat a linear fit and an offset
+    # allowed to see all these responses. The next block remains untouched.
+    beta = _regress(x, y, w)
+    residual = y - beta[0] - x @ beta[1:]
+    shifted = y - m - np.average(y - m, weights=w)
+    return _predictive_scale(x, y, w, limit=min(w @ residual**2, w @ shifted**2))
+
+
+def _estimate(law, x, y, m, weights, *, floor, step=0):
     w = weights * law.active(x)
     if w.sum() < 8:
         return None
+    if law.tree is not None:
+        # Refresh the mean twice. Between fits keep updating the Markov chain.
+        if step not in (0, 3):
+            return law
+        if w.sum() < 32:
+            return None
+        if step == 0:
+            scale = _tree_scale(x, y, m, w)
+            if scale is None:
+                return None
+            law = replace(law, scale=max(floor, scale))
+        return replace(law, tree=_grow(x, y, w))
     if law.beta is not None:
         law = replace(law, beta=_regress(x, y, w))
     energy = w @ (y - law.mean(x, m)) ** 2 / w.sum()
@@ -141,14 +184,14 @@ def _iterate(laws, added, rows):
     start = np.full(k, 1 / k)
     pseudo = 8 * np.eye(k) + 0.25
     trans = pseudo / pseudo.sum(1, keepdims=True)
-    for _ in range(8):
+    for step in range(8):
         _, emission = _emissions((*laws, *added), x, y, m, logp)
         prior, post, _ = forward(start, trans, emission)
         gamma, counts = smooth(prior, post, trans)
         trans = counts + pseudo
         trans /= trans.sum(1, keepdims=True)
         for i, law in enumerate(added):
-            updated = _estimate(law, x, y, m, gamma[:, 1 + len(laws) + i], floor=floor)
+            updated = _estimate(law, x, y, m, gamma[:, 1 + len(laws) + i], floor=floor, step=step)
             if updated is None:
                 return None
             added[i] = updated
@@ -186,6 +229,40 @@ def _seeds(rows, seen, slots, allow_regression):
         yield ((reg, spans[first]), (reg, spans[second]))
 
 
+def _candidates(laws, train_rows, seen, allow_regression):
+    seeds_for_trees = []
+    for seeds in _seeds(train_rows, seen, _MAX - len(laws), allow_regression):
+        fitted = _fit(laws, seeds, train_rows)
+        if fitted is not None:
+            first = seeds[0][0]
+            if allow_regression and ((first.kind == "scale" and first.gate is None) or len(seeds) == 2):
+                seeds_for_trees.append(fitted)
+            yield fitted
+    # A high-noise state can hide one new function. Two different slopes
+    # provide a second initialization when the functions alternate.
+    for fitted in seeds_for_trees:
+        candidate = _upgrade(laws, fitted, train_rows)
+        if candidate is not None:
+            yield candidate
+
+
+def _upgrade(laws, fitted, train_rows):
+    roster, trans = fitted
+    x, window = _Window.unpack(train_rows)
+    _, emission = _emissions(roster, x, window.target, window.base_mean, window.base_logp)
+    prior, post, _ = forward(np.full(len(trans), 1 / len(trans)), trans, emission)
+    gamma, _ = smooth(prior, post, trans)
+    added = []
+    for i, law in enumerate(roster[len(laws) :], len(laws) + 1):
+        w = gamma[:, i]
+        if w.sum() >= 32 and (law.beta is None or _tree_scale(x, window.target, window.base_mean, w) is not None):
+            law = replace(law, beta=None, tree=_grow(x, window.target, w))
+        added.append(law)
+    if any(law.tree is not None for law in added):
+        return _iterate(laws, added, train_rows)
+    return None
+
+
 def _search(laws, rows, seen):
     """Build candidates on past rows and compare causal densities on the following block."""
     train = rows[:-_BLOCK]
@@ -200,31 +277,35 @@ def _search(laws, rows, seen):
     result = None
     incumbent = old[-_BLOCK:]
     scale_score = incumbent
-    for seeds in _seeds(train, seen, _MAX - len(laws), allow_regression):
-        candidate = _fit(laws, seeds, train)
-        if candidate is None:
-            continue
-        roster, trans = candidate
+    best_error = (y - issued)[-_BLOCK:] ** 2
+    for roster, trans in _candidates(laws, train, seen, allow_regression):
         means, emission = _emissions(roster, x, y, m, base_logp)
         prior, post, logp = forward(np.full(len(trans), 1 / len(trans)), trans, emission)
         density = logp[-_BLOCK:]
         gain = np.clip(density - old[-_BLOCK:], -4, 4)
         if gain.sum() <= 3 * np.log(_BLOCK) or min(gain[:half].sum(), gain[half:].sum()) <= 0:
             continue
-        if np.clip(density - incumbent, -4, 4).sum() <= 0:
+        advantage = np.clip(density - incumbent, -4, 4).sum()
+        if advantage <= 0:
             continue
-        if seeds[0][0].beta is not None:
+        if roster[-1].kind != "scale":
             # An independent mean must buy evidence beyond a wider interval.
             if np.clip(density - scale_score, -4, 4).sum() < 3 * np.log(_BLOCK):
                 continue
             error = (y - issued)[-_BLOCK:]
             pred = (means[-_BLOCK:] * prior[-_BLOCK:]).sum(1)
-            saving = error**2 - (y[-_BLOCK:] - pred) ** 2
+            loss = (y[-_BLOCK:] - pred) ** 2
+            saving = error**2 - loss
             if (
                 saving.sum() - saving.max() <= 0.2 * (error @ error)
                 or min(saving[:half].sum(), saving[half:].sum()) <= 0
             ):
                 continue
+            if any(law.tree is not None for law in roster[len(laws) :]):
+                improvement = best_error - loss
+                if advantage < 3 * np.log(_BLOCK) or (improvement.sum() - improvement.max() <= 0.15 * best_error.sum()):
+                    continue
+            best_error = loss
         else:
             scale_score = density
         incumbent = density
@@ -292,14 +373,17 @@ class _Tracker:
                     if not np.isfinite(block).all() or np.any(stdev[part] <= 0):
                         raise ValueError("Invalid online state feedback")
                     rows = block if state.rows is None else np.vstack([state.rows, block])
-                    if stop in resets and not state.laws:
-                        state = replace(state, rows=None)
-                    elif len(rows) == _WINDOW:
+                    # A simultaneous correction still supersedes simple proposals.
+                    # Let a tree that passed the extra comparisons finish a full window.
+                    reset = stop in resets and not state.laws
+                    if len(rows) == _WINDOW:
                         found = _search(state.laws, rows, seen + stop)
-                        if found:
+                        if found and (not reset or any(law.tree is not None for law in found[0])):
                             state = _Tracker(*found)
                         else:
-                            state = replace(state, rows=None if state.laws else rows[_BLOCK:].copy())
+                            state = replace(state, rows=None if state.laws or reset else rows[_BLOCK:].copy())
+                    elif reset:
+                        state = replace(state, rows=None)
                     else:
                         state = replace(state, rows=rows)
                 start = stop
@@ -322,7 +406,7 @@ def _combine(base, x, laws, mass):
     order = scales.argsort(kind="stable")
     mean = base.mean.copy()
     for j, law in enumerate(laws):
-        if law.beta is not None:
+        if law.kind != "scale":
             mean += active[:, j] * (means[:, len(base.scales) + j] - base.mean)
     return PredictiveDistribution(mean, p[:, order], scales[order], means[:, order])
 
@@ -340,7 +424,7 @@ def _probability(value, shape, *, positive=False):
     return p
 
 
-def restore(obj, width, seen):
+def restore(obj, width, seen, *, trees=False):
     """Validate learned emissions, posterior, transition and pending rows together."""
     if not isinstance(obj, dict) or set(obj) != {"laws", "transition", "previous", "rows"}:
         raise ValueError("Missing online regime state")
@@ -349,7 +433,12 @@ def restore(obj, width, seen):
     laws = []
     last = 0
     for item in obj["laws"]:
-        if not isinstance(item, dict) or set(item) != {"created_at", "scale", "beta", "gate"}:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid online state")
+        fields = {"created_at", "scale", "beta", "gate"}
+        if trees and "tree" in item:
+            fields.add("tree")
+        if set(item) != fields:
             raise ValueError("Invalid online state")
         created, scale = item["created_at"], item["scale"]
         if (
@@ -379,7 +468,14 @@ def restore(obj, width, seen):
             ):
                 raise ValueError("Invalid online state gate")
             gate = tuple(gate)
-        laws.append(_Law(created, scale, beta, gate))
+        tree = None
+        if "tree" in item:
+            if beta is not None or gate is not None:
+                raise ValueError("Invalid online state tree")
+            tree = _Tree.restore(item["tree"], width)
+        laws.append(_Law(created, scale, beta, gate, tree))
+    if trees and not any(law.tree is not None for law in laws):
+        raise ValueError("Missing online state tree")
     k = 1 + len(laws)
     transition = previous = rows = None
     if laws:

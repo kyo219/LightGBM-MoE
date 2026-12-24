@@ -71,7 +71,7 @@ def series(seed):
         )
 
 
-def evaluate(model, x, y, starts, mode, skip=0):
+def evaluate(model, x, y, starts, mode, skip=0, *, track_trees=False):
     means, logp, covered, widths = [], [], [], []
     laws = []
     for block in segments(np.arange(len(y)), starts):
@@ -106,13 +106,16 @@ def evaluate(model, x, y, starts, mode, skip=0):
             regressions=sum(law["kind"] == "regression" for law in laws),
             first=min((law["created_at"] for law in laws), default=0),
         )
+        if track_trees:
+            trees = [law["created_at"] for law in laws if law["kind"] == "tree"]
+            row.update(trees=len(trees), first_tree=min(trees, default=0))
     return row
 
 
-def prepare(args):
+def prepare(args, generate=series):
     path, seed = args
     cases = []
-    for job, x, y, parts, starts, onset in series(seed):
+    for job, x, y, parts, starts, onset in generate(seed):
         a, v, c, t = parts
         if not cases:
             model = lgb.fit_adaptive_regimes(

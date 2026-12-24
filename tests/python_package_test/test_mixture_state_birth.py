@@ -34,6 +34,7 @@ def test_recurring_law_gets_its_own_mean_scale_and_posterior(tmp_path):
     dist = stream.predict_then_observe(x, y)
     assert 1 <= len(stream.states) <= 3
     assert np.mean((dist.mean[800:] - y[800:]) ** 2) < 0.65 * np.mean(y[800:] ** 2)
+    assert all(law["kind"] != "tree" for law in stream.states)
     regression = next(e for e in stream.states if e["kind"] == "regression")
     assert regression["scale"] > 0.8
     assert regression["beta"][3] > 2 and regression["beta"][4] < -1
@@ -160,3 +161,89 @@ def test_wide_regression_keeps_original_feature_indices():
     beta = _regress(x, y, np.ones(len(x)))
     assert np.count_nonzero(beta) <= 17
     np.testing.assert_allclose(beta[0] + x @ beta[1:], y, atol=0.08)
+
+
+def nonlinear_sequence(*, curved=False):
+    rng = np.random.default_rng(733)
+    x = rng.normal(size=(2400, 4))
+    a, b, c, _ = x.T
+    active = (np.arange(len(x)) // 80) % 2 == 1
+    noise = rng.normal(size=len(x))
+    mean = 4 * np.sin(2 * c) if curved else 3 * a * np.sign(b)
+    return x, np.where(active, mean + 0.7 * noise, 0.5 * noise), active
+
+
+@pytest.mark.parametrize("curved", [False, True])
+def test_tree_state_returns_and_resumes_at_arbitrary_boundaries(tmp_path, curved):
+    x, y, active = nonlinear_sequence(curved=curved)
+    m = model()
+    stream = m.filter()
+    full = stream.predict_then_observe(x, y)
+    tree = next(law for law in stream.states if law["kind"] == "tree")
+    assert tree["beta"] is None and tree["gate"] is None
+    assert 0 < tree["n_trees"] <= 28
+    if not curved:
+        assert tree["split"][::2] == (1, 0)
+    start = tree["created_at"]
+    assert 192 <= start < 900
+    j = np.flatnonzero(full.scales == tree["scale"]).item()
+    np.testing.assert_array_equal(full.probabilities[:start, j], 0)
+    np.testing.assert_array_equal(full.component_means[:start, j], full.mean[:start])
+    late = np.arange(len(y)) >= 900
+    assert full.probabilities[late & active, j].mean() > 0.75
+    assert full.probabilities[late & ~active, j].mean() < 0.25
+    assert np.mean((full.mean[late] - y[late]) ** 2) < 0.4 * np.mean(y[late] ** 2)
+    np.testing.assert_allclose(
+        full.mean, (full.probabilities * full.component_means).sum(1), atol=1e-11
+    )
+    np.testing.assert_array_equal(m.predict(x), 0)
+    assert stream.predict_distribution(x[:0]).mean.size == 0
+
+    path = tmp_path / "tree.json"
+    other = m.filter()
+    pos = 0
+    for stop in (start - 1, start, start + 1, start + 227, len(y)):
+        expected = other.predict_distribution(x[pos : pos + 1])
+        idx = slice(pos, stop)
+        part = other.predict_then_observe(x[idx], y[idx])
+        np.testing.assert_allclose(part.mean[0], expected.mean[0], atol=1e-10)
+        np.testing.assert_allclose(part.std[0], expected.std[0], atol=1e-10)
+        np.testing.assert_allclose(part.mean, full.mean[idx], atol=1e-10)
+        np.testing.assert_allclose(part.logpdf(y[idx]), full.logpdf(y)[idx], atol=1e-10)
+        np.testing.assert_allclose(part.cdf(y[idx]), full.cdf(y)[idx], atol=1e-10)
+        other.save_model(path)
+        obj = json.loads(path.read_text())
+        version = "v5" if stop >= start else "v4"
+        assert obj["format"] == f"adaptive-regime-filter-{version}"
+        previous = other
+        other = AdaptiveRegimeFilter.load_model(path)
+        assert other.states == previous.states
+        np.testing.assert_allclose(other.predict(x[:10]), previous.predict(x[:10]))
+        pos = stop
+
+
+def test_tree_checkpoint_rejects_corrupt_transform_and_version(tmp_path):
+    x, y, _ = nonlinear_sequence()
+    stream = model().filter()
+    stream.observe(x[:900], y[:900])
+    path = tmp_path / "tree.json"
+    stream.save_model(path)
+    raw = path.read_text()
+    for defect in ("downgrade", "missing", "width", "axis", "beta", "tree"):
+        obj = json.loads(raw)
+        law = next(law for law in obj["tracker"]["laws"] if "tree" in law)
+        if defect == "downgrade":
+            obj["format"] = "adaptive-regime-filter-v4"
+        elif defect == "missing":
+            del law["tree"]
+        elif defect == "width":
+            law["tree"]["split"] = None
+        elif defect == "axis":
+            law["tree"]["split"][0] = x.shape[1]
+        elif defect == "beta":
+            law["beta"] = [0.0] * (x.shape[1] + 1)
+        else:
+            law["tree"]["model"] = None
+        path.write_text(json.dumps(obj))
+        with pytest.raises(ValueError, match="online"):
+            AdaptiveRegimeFilter.load_model(path)
