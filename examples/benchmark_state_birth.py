@@ -71,9 +71,12 @@ def series(seed):
         )
 
 
-def evaluate(model, x, y, starts, mode, skip=0, *, track_trees=False):
+def evaluate(
+    model, x, y, starts, mode, skip=0, *, track_trees=False, track_updates=False
+):
     means, logp, covered, widths = [], [], [], []
     laws = []
+    updates = {}
     for block in segments(np.arange(len(y)), starts):
         stream = model.filter()
         d = stream.predict_then_observe(x[block], y[block])
@@ -86,6 +89,9 @@ def evaluate(model, x, y, starts, mode, skip=0, *, track_trees=False):
             widths.extend(hi - lo)
         if mode == "birth":
             laws.extend(stream.states)
+            if track_updates:
+                for move, count in stream.state_updates.items():
+                    updates[move] = updates.get(move, 0) + count
     row = {
         mode: rmse(np.asarray(means) - y),
         mode + "_nll": -np.mean(logp),
@@ -106,6 +112,7 @@ def evaluate(model, x, y, starts, mode, skip=0, *, track_trees=False):
             regressions=sum(law["kind"] == "regression" for law in laws),
             first=min((law["created_at"] for law in laws), default=0),
         )
+        row.update(updates)
         if track_trees:
             trees = [law["created_at"] for law in laws if law["kind"] == "tree"]
             row.update(trees=len(trees), first_tree=min(trees, default=0))

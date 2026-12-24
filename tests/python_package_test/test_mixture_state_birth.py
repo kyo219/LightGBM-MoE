@@ -270,3 +270,128 @@ def test_affine_projections_keep_the_same_sum_order_for_single_rows():
         batch = project(x)
         singles = np.concatenate([project(row[None, :]) for row in x])
         np.testing.assert_array_equal(batch, singles)
+
+
+def full_filter(*, similar=False):
+    """Start at capacity with three known laws, independently of birth order."""
+    rng = np.random.default_rng(605)
+    stream = model().filter()
+    stream.observe(rng.normal(size=(576, 4)), rng.normal(scale=0.5, size=576))
+    beta = np.eye(4)[:3] * 3
+    scales = [0.7, 0.7, 0.7]
+    if similar:
+        beta[:2] = [[2.5, 0, 0, 0], [3.5, 0, 0, 0]]
+        scales[:2] = [1.6, 1.6]
+    laws = tuple(
+        _Law(i * 192, s, beta=np.r_[0.0, b])
+        for i, (s, b) in enumerate(zip(scales, beta, strict=True), 1)
+    )
+    stream._tracker = _Tracker(laws, 0.9 * np.eye(4) + 0.025, np.full(4, 0.25))
+    return stream
+
+
+def revision_data(n):
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(n, 4))
+    return x, rng.normal(size=n)
+
+
+@pytest.mark.parametrize(
+    "move", ["refit", "split", "merge", "replace", "stable", "noise"]
+)
+def test_full_filter_revises_only_supported_states(move):
+    x, e = revision_data(192)
+    a, b, _, d = x.T
+    y = {
+        "refit": 4 * a + 1.6 * b + 0.7 * e,
+        "split": np.where((np.arange(192) // 16) % 2, 2 * a - 2 * d, -2 * b + 3 * d)
+        + 0.45 * e,
+        "merge": 3 * a + 1.8 * b + 0.55 * e,
+        "replace": 3.7 * np.sin(2.1 * a) + 0.55 * e,
+        "noise": 3 * a + 1.95 * e,
+        "stable": 3 * a + 0.7 * e,
+    }[move]
+    stream = full_filter(similar=move == "merge")
+    stream.observe(x[:191], y[:191])
+    assert sum(stream.state_updates.values()) == 0
+    stream.observe(x[191:], y[191:])
+    assert len(stream.states) == (2 if move == "merge" else 3)
+    assert sum(stream.state_updates.values()) == int(move != "stable")
+    if move == "stable":
+        return
+    assert stream.state_updates["refit" if move == "noise" else move] == 1
+    changed = [s for s in stream.states if s["created_at"] == 768]
+    assert len(changed) == (2 if move == "split" else 1)
+    if move == "noise":
+        np.testing.assert_array_equal(changed[0]["beta"], [0, 3, 0, 0, 0])
+        assert changed[0]["scale"] > 1.3
+    if move == "replace":
+        assert changed[0]["kind"] == "tree"
+    if move == "merge":
+        assert stream.states[0]["created_at"] == 576
+
+
+def test_revision_preserves_past_distributions_and_resumes_full_windows(tmp_path):
+    x, e = revision_data(192)
+    y = 3.7 * np.sin(2.1 * x[:, 0]) + 0.55 * e
+    x = np.tile(x, (3, 1))
+    y = np.r_[y, y, -3 * x[384:, 3]]
+    original = full_filter()
+    full = original.predict_then_observe(x, y)
+    assert original.state_updates["replace"] >= 1
+    assert np.max((full.probabilities > 0).sum(axis=1)) <= 4
+    assert len(full.scales) > 4
+    np.testing.assert_allclose(
+        full.mean, (full.probabilities * full.component_means).sum(1), atol=1e-11
+    )
+    path = tmp_path / "full.json"
+    stream = full_filter()
+    stream.save_model(path)
+    assert json.loads(path.read_text())["format"] == "adaptive-regime-filter-v4"
+    stream = AdaptiveRegimeFilter.load_model(path)
+    pos = 0
+    for stop in (1, 191, 192, 207, 384, 499, 576):
+        part = slice(pos, stop)
+        issued = stream.predict_distribution(x[pos : pos + 1])
+        chunk = stream.predict_then_observe(x[part], y[part])
+        np.testing.assert_allclose(issued.mean[0], chunk.mean[0], atol=1e-10)
+        np.testing.assert_allclose(full.mean[part], chunk.mean, atol=1e-10)
+        np.testing.assert_allclose(
+            full.logpdf(y)[part], chunk.logpdf(y[part]), atol=1e-10
+        )
+        np.testing.assert_allclose(full.cdf(y)[part], chunk.cdf(y[part]), atol=1e-10)
+        np.testing.assert_allclose(
+            np.array(full.interval())[:, part], chunk.interval(), atol=1e-10
+        )
+        stream.save_model(path)
+        assert json.loads(path.read_text())["format"] == "adaptive-regime-filter-v6"
+        restored = AdaptiveRegimeFilter.load_model(path)
+        assert restored.states == stream.states
+        assert restored.state_updates == stream.state_updates
+        stream = restored
+        pos = stop
+    assert stream.state_updates == original.state_updates
+    np.testing.assert_allclose(
+        stream.predict(x[:13]), original.predict(x[:13]), atol=1e-10
+    )
+
+
+def test_invalid_revision_counters_and_window(tmp_path):
+    stream = full_filter()
+    x, e = revision_data(192)
+    stream.observe(x, 3.7 * np.sin(2.1 * x[:, 0]) + 0.55 * e)
+    stream.observe(x[:16], e[:16])
+    path = tmp_path / "full.json"
+    stream.save_model(path)
+    raw = path.read_text()
+    for invalid in (-1, 100, True, 1.2, None):
+        obj = json.loads(raw)
+        obj["tracker"]["updates"]["replace"] = invalid
+        path.write_text(json.dumps(obj))
+        with pytest.raises(ValueError, match="online"):
+            AdaptiveRegimeFilter.load_model(path)
+    obj = json.loads(raw)
+    obj["tracker"]["rows"] = None
+    path.write_text(json.dumps(obj))
+    with pytest.raises(ValueError, match="window"):
+        AdaptiveRegimeFilter.load_model(path)

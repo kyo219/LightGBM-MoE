@@ -16,7 +16,8 @@ from .local_growth import pred
 
 _FORMAT = "adaptive-regimes-v2"
 _V1 = "adaptive-regimes-v1"
-_FILTER_FORMAT = "adaptive-regime-filter-v5"
+_FILTER_FORMAT = "adaptive-regime-filter-v6"
+_FILTER_V5 = "adaptive-regime-filter-v5"
 _FILTER_V4 = "adaptive-regime-filter-v4"
 _FILTER_V3 = "adaptive-regime-filter-v3"
 _FILTER_V2 = "adaptive-regime-filter-v2"
@@ -615,6 +616,11 @@ class AdaptiveRegimeFilter:
         )
 
     @property
+    def state_updates(self):
+        """Return cumulative counts of accepted edits to previously added states."""
+        return self._tracker.updates._asdict()
+
+    @property
     def discoveries(self):
         """Number of online additions, including replacements."""
         return self._discovery.discoveries
@@ -662,7 +668,11 @@ class AdaptiveRegimeFilter:
     def save_model(self, filename):
         """Save the model and filter, including up to 191 recent inputs and targets. Treat as observation data."""
         record = {
-            "format": _FILTER_FORMAT if any(law.tree is not None for law in self._tracker.laws) else _FILTER_V4,
+            "format": _FILTER_FORMAT
+            if self._tracker.revised
+            else _FILTER_V5
+            if any(law.tree is not None for law in self._tracker.laws)
+            else _FILTER_V4,
             "model": self._model._record(),
             "previous": self._previous,
             "discovery": self._discovery.record(),
@@ -673,16 +683,17 @@ class AdaptiveRegimeFilter:
     @classmethod
     def load_model(cls, filename):
         """Resume a trusted filter checkpoint."""
-        obj = _read(filename, (_FILTER_FORMAT, _FILTER_V4, _FILTER_V3, _FILTER_V2, _FILTER_V1))
+        obj = _read(filename, (_FILTER_FORMAT, _FILTER_V5, _FILTER_V4, _FILTER_V3, _FILTER_V2, _FILTER_V1))
         result = cls(AdaptiveRegimeRegressor._restore(obj["model"]))
         result._previous = _restore_state(result._model._ordered, obj["previous"])
-        if obj["format"] in (_FILTER_FORMAT, _FILTER_V4, _FILTER_V3):
+        if obj["format"] in (_FILTER_FORMAT, _FILTER_V5, _FILTER_V4, _FILTER_V3):
             result._discovery = discovery.restore(obj.get("discovery"), result._model._ordered)
-        if obj["format"] in (_FILTER_FORMAT, _FILTER_V4):
+        if obj["format"] in (_FILTER_FORMAT, _FILTER_V5, _FILTER_V4):
             result._tracker = birth.restore(
                 obj.get("tracker"),
                 result._model._ordered.width,
                 result._discovery.seen,
-                trees=obj["format"] == _FILTER_FORMAT,
+                trees=obj["format"] == _FILTER_V5,
+                revised=obj["format"] == _FILTER_FORMAT,
             )
         return result

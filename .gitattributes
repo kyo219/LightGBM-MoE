@@ -61,6 +61,7 @@ bench_results/online_regimes/*.csv linguist-generated=true
 bench_results/online_revision/*.csv linguist-generated=true
 bench_results/state_birth/*.csv linguist-generated=true
 bench_results/nonlinear_states/*.csv linguist-generated=true
+bench_results/regime_revision/*.csv linguist-generated=true
 
 # SCM syntax highlighting & preventing 3-way merges
 # (added automatically by 'pixi init')

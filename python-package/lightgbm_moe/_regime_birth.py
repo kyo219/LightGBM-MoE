@@ -30,8 +30,10 @@ class _Window(NamedTuple):
         return rows[:, : -len(cls._fields)], cls(*rows[:, -len(cls._fields) :].T)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _Law:
+    """An immutable emission version. The same instance can survive several edits."""
+
     created_at: int
     scale: float
     beta: np.ndarray | None = None
@@ -184,8 +186,10 @@ def _iterate(laws, added, rows):
     start = np.full(k, 1 / k)
     pseudo = 8 * np.eye(k) + 0.25
     trans = pseudo / pseudo.sum(1, keepdims=True)
+    _, fixed = _emissions(laws, x, y, m, logp)
     for step in range(8):
-        _, emission = _emissions((*laws, *added), x, y, m, logp)
+        _, updated_emission = _emissions(added, x, y, m, logp)
+        emission = np.column_stack([fixed, updated_emission[:, 1:]])
         prior, post, _ = forward(start, trans, emission)
         gamma, counts = smooth(prior, post, trans)
         trans = counts + pseudo
@@ -219,14 +223,19 @@ def _seeds(rows, seen, slots, allow_regression):
     # Different time spans can have opposite slopes even with an identical marginal mean.
     reg = _Law(seen, 1.0, beta=np.zeros(x.shape[1] + 1))
     yield ((reg, all_rows),)
+    first, second = _contrasting_spans(x, y, m)
+    yield ((reg, first),)
+    if slots >= 2:
+        yield ((reg, first), (reg, second))
+
+
+def _contrasting_spans(x, y, m):
     spans = np.repeat(np.eye(4), len(y) // 4, axis=1)
     blocks = np.stack([_regress(x, y, w) for w in spans])
     prediction = blocks[:, :1] + blocks[:, 1:] @ x.T
     first = np.argmax(np.sum((prediction - m) ** 2, axis=1))
-    yield ((reg, spans[first]),)
-    if slots >= 2:
-        second = np.argmax(np.sum((prediction - prediction[first]) ** 2, axis=1))
-        yield ((reg, spans[first]), (reg, spans[second]))
+    second = np.argmax(np.sum((prediction - prediction[first]) ** 2, axis=1))
+    return spans[first], spans[second]
 
 
 def _candidates(laws, train_rows, seen, allow_regression):
@@ -329,15 +338,28 @@ def _search(laws, rows, seen, revision=None):
     return roster, trans, post[-1].copy()
 
 
+class _Updates(NamedTuple):
+    refit: int = 0
+    split: int = 0
+    merge: int = 0
+    replace: int = 0
+
+
 @dataclass(frozen=True)
 class _Tracker:
     laws: tuple = ()
     transition: np.ndarray | None = None
     previous: np.ndarray | None = None
     rows: np.ndarray | None = None
+    updates: _Updates = _Updates()
+
+    @property
+    def revised(self):
+        return any(self.updates) or (len(self.laws) == _MAX and self.rows is not None)
 
     def record(self):
         return {
+            **({"updates": self.updates._asdict()} if self.revised else {}),
             "laws": [law.record() for law in self.laws],
             "transition": self.transition,
             "previous": self.previous,
@@ -356,44 +378,60 @@ class _Tracker:
         state = self
         lp = base.logpdf(y)
         stdev = base.std
-        weights = np.zeros((len(x), _MAX))
+        # A batch can span multiple generations. Preserve the probabilities
+        # and emission parameters that were live when each forecast was made.
+        weights = {law: np.zeros(len(x)) for law in state.laws}
         start = 0
         # The incumbent can change its own corrections between predictions.
         # Start a fresh search after each such change until the first birth.
         for end in [*changes, len(y)]:
             while start < end:
                 used = 0 if state.rows is None else len(state.rows)
-                stop = min(start + _WINDOW - used, end) if len(state.laws) < _MAX else end
+                stop = min(start + _WINDOW - used, end)
                 part = slice(start, stop)
                 m = base.mean[part]
                 issued, score = m, lp[part]
                 if state.laws:
                     means, emission = _emissions(state.laws, x[part], y[part], m, lp[part])
                     prior, post, score = forward(state.previous, state.transition, emission, previous=state.previous)
-                    weights[part, : len(state.laws)] = prior[:, 1:]
+                    for j, law in enumerate(state.laws, 1):
+                        weights[law][part] = prior[:, j]
                     issued = (means * prior).sum(1)
                     state = replace(state, previous=post[-1].copy())
-                if len(state.laws) < _MAX:
-                    block = np.column_stack([x[part], y[part], m, lp[part], stdev[part], issued, score])
-                    if not np.isfinite(block).all() or np.any(stdev[part] <= 0):
-                        raise ValueError("Invalid online state feedback")
-                    rows = block if state.rows is None else np.vstack([state.rows, block])
-                    # A simultaneous correction still supersedes simple proposals.
-                    # Let a tree that passed the extra comparisons finish a full window.
-                    reset = stop in changes and not state.laws
-                    if len(rows) == _WINDOW:
-                        revision = changes[stop] if reset else None
-                        found = _search(state.laws, rows, seen + stop, revision)
-                        if found and (not reset or any(law.tree is not None for law in found[0])):
-                            state = _Tracker(*found)
-                        else:
-                            state = replace(state, rows=None if state.laws or reset else rows[_BLOCK:].copy())
-                    elif reset:
-                        state = replace(state, rows=None)
-                    else:
-                        state = replace(state, rows=rows)
+                block = np.column_stack([x[part], y[part], m, lp[part], stdev[part], issued, score])
+                if not np.isfinite(block).all() or np.any(stdev[part] <= 0):
+                    raise ValueError("Invalid online state feedback")
+                rows = block if state.rows is None else np.vstack([state.rows, block])
+                reset = stop in changes and not state.laws
+                if len(rows) == _WINDOW:
+                    state = state._review(rows, seen + stop, changes[stop] if reset else None)
+                    for law in state.laws:
+                        if law not in weights:
+                            weights[law] = np.zeros(len(x))
+                elif reset:
+                    state = replace(state, rows=None)
+                else:
+                    state = replace(state, rows=rows)
                 start = stop
-        return _combine(base, x, state.laws, weights[:, : len(state.laws)]), state
+        if not weights:
+            return base, state
+        return _combine(base, x, tuple(weights), np.column_stack(list(weights.values()))), state
+
+    def _review(self, rows, seen, revision):
+        if len(self.laws) < _MAX:
+            found = _search(self.laws, rows, seen, revision)
+            if found and (revision is None or any(law.tree is not None for law in found[0])):
+                return _Tracker(*found, updates=self.updates)
+        if self.laws:
+            from ._regime_revision import revise  # noqa: PLC0415
+
+            edited = revise(self.laws, self.transition, rows, seen)
+            if edited:
+                action, roster, trans, previous = edited
+                updates = self.updates._replace(**{action: getattr(self.updates, action) + 1})
+                return _Tracker(roster, trans, previous, updates=updates)
+        # Once a state exists, wait for disjoint evidence before changing it.
+        return replace(self, rows=None if self.laws or revision is not None else rows[_BLOCK:].copy())
 
 
 def _combine(base, x, laws, mass):
@@ -401,13 +439,14 @@ def _combine(base, x, laws, mass):
         return base
     active = mass * np.column_stack([law.active(x) for law in laws])
     p = np.column_stack([base.probabilities * (np.maximum(0, 1 - active.sum(1, keepdims=True))), active])
-    # A batch can cross a birth. Never expose a fitted mean on earlier rows.
-    means = np.column_stack(
-        [
-            base.component_means,
-            *(np.where(active[:, j] > 0, law.mean(x, base.mean), base.mean) for j, law in enumerate(laws)),
-        ]
-    )
+    # A column can start or end inside this batch. Evaluate each version
+    # only where it was active and leave placeholders everywhere else.
+    added = np.repeat(base.mean[:, None], len(laws), axis=1)
+    for j, law in enumerate(laws):
+        used = active[:, j] > 0
+        if law.kind != "scale" and np.any(used):
+            added[used, j] = law.mean(x[used], base.mean[used])
+    means = np.column_stack([base.component_means, added])
     scales = np.r_[base.scales, [law.scale for law in laws]]
     order = scales.argsort(kind="stable")
     mean = base.mean.copy()
@@ -430,9 +469,12 @@ def _probability(value, shape, *, positive=False):
     return p
 
 
-def restore(obj, width, seen, *, trees=False):
+def restore(obj, width, seen, *, trees=False, revised=False):
     """Validate learned emissions, posterior, transition and pending rows together."""
-    if not isinstance(obj, dict) or set(obj) != {"laws", "transition", "previous", "rows"}:
+    fields = {"laws", "transition", "previous", "rows"}
+    if revised:
+        fields.add("updates")
+    if not isinstance(obj, dict) or set(obj) != fields:
         raise ValueError("Missing online regime state")
     if not isinstance(obj["laws"], list) or len(obj["laws"]) > _MAX:
         raise ValueError("Invalid online state count")
@@ -442,7 +484,7 @@ def restore(obj, width, seen, *, trees=False):
         if not isinstance(item, dict):
             raise ValueError("Invalid online state")
         fields = {"created_at", "scale", "beta", "gate"}
-        if trees and "tree" in item:
+        if (trees or revised) and "tree" in item:
             fields.add("tree")
         if set(item) != fields:
             raise ValueError("Invalid online state")
@@ -495,12 +537,27 @@ def restore(obj, width, seen, *, trees=False):
             rows.ndim != 2
             or rows.shape[1] != width + len(_Window._fields)
             or not 0 < len(rows) < _WINDOW
-            or len(laws) == _MAX
+            or (len(laws) == _MAX and not revised)
             or len(rows) > seen - last
             or not np.isfinite(rows).all()
             or np.any(rows[:, -3] <= 0)
         ):
             raise ValueError("Invalid online state window")
-    if laws and len(laws) < _MAX and (seen - last) % _WINDOW != (0 if rows is None else len(rows)):
+    updates = _Updates()
+    if revised:
+        values = obj["updates"]
+        if (
+            not isinstance(values, dict)
+            or set(values) != set(_Updates._fields)
+            or any(type(v) is not int or v < 0 for v in values.values())
+            or sum(values.values()) > last // _WINDOW - 1
+        ):
+            raise ValueError("Invalid online state updates")
+        updates = _Updates(**values)
+        if not any(updates) and (len(laws) < _MAX or rows is None):
+            raise ValueError("Missing online state updates")
+    # A full v4/v5 filter stopped buffering at capacity. Its first review
+    # may therefore be out of phase until a new version has been accepted.
+    if laws and (len(laws) < _MAX or any(updates)) and (seen - last) % _WINDOW != (0 if rows is None else len(rows)):
         raise ValueError("Inconsistent online state window")
-    return _Tracker(tuple(laws), transition, previous, rows)
+    return _Tracker(tuple(laws), transition, previous, rows, updates)
