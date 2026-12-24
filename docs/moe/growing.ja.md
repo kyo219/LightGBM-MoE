@@ -1,5 +1,7 @@
 # 一つのLightGBMから専門家を育てる
 
+[設計目標と改善案の判断基準](principles.ja.md) · [運用中の追加・交代の課題 #66](https://github.com/kyo219/LightGBM-MoE/issues/66) · [学習中の担当更新の課題 #64](https://github.com/kyo219/LightGBM-MoE/issues/64)
+
 `lightgbm_moe.growing.fit` は、最初の分け方を仮説として扱う。各専門家に木を1本ずつ足すたびに、どの行を誰が担当するかを更新する。別の平均や分散が必要な集団を学習中に見つけ、運用中に初めて現れた集団にも担当を追加できる。推論に使うのは一つのゲートと最大5人の専門家。学習するモデル群や混合比の指定は不要で、公開の調整パラメータはない。
 
 現在の学習規則は [v6](https://github.com/kyo219/LightGBM-MoE/commit/3ca5ce0f)。正解を見る前に次の担当を予測して平均を切り替えられるかを、[実測10区間と合成データ](../../bench_results/predictive_em/README.ja.md)で検証した。

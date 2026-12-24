@@ -6,6 +6,8 @@
 
 **LightGBM-MoE fits regressions for data where the same inputs can lead to different outcomes.** For example, a compressor's operating state can change both the relationship between sensor readings and pressure, and the size of the forecast errors.
 
+**[Our design goals](docs/moe/principles.ja.md) (Japanese)** are to start with one LightGBM, discover regimes during training, and grow experts that can learn their own means and variances. The model should predict which experts to use before seeing the outcome and reuse, add or replace experts as conditions change.
+
 `fit_moe` starts with a shared model. It uses held-out data to decide whether to keep experts with different regressions or noise levels. It can retain a single regression. You do not need to specify the number of experts or their initial assignments.
 
 **Where it helped.** On four public tasks with feedback after each forecast, MoE had lower RMSE than a tuned single LightGBM model on three tasks. The geometric mean of the task RMSE ratios was 0.896. On 15 grouped tabular tasks the ratio was 1.002, essentially a tie.
