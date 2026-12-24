@@ -4,6 +4,8 @@
 
 [事前の評価計画](../../bench_results/regime_revision/plan.ja.md) · [新規200分割](../../bench_results/regime_revision/revision_test.csv) · [主指標](../../bench_results/regime_revision/revision_test_primary.csv) · [条件別集計](../../bench_results/regime_revision/comparisons.csv) · [前版の状態から再開した追試](../../bench_results/regime_revision/restart.csv)
 
+次の検証では、[最初の状態を追加する前の予測](regime-opening.ja.md)を調べた。
+
 ## 3枠が埋まった後、何が起きたか
 
 ![上段は分裂した2状態の予測時点の確率と、上端に示した真の状態。下段の棒は学習した係数で、横線は真の係数](../../bench_results/regime_revision/split.png)
