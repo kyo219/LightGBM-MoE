@@ -7,7 +7,7 @@ from scipy.special import logsumexp
 
 from ._growing_chain import Gate, Model, affine, cells, directional, expectation, maximize
 from ._growing_innovation import _clone_lag, _innovations, _lag_split
-from ._growing_memory import has_history, original, paired
+from ._growing_memory import has_history, lag_column, original, paired
 from ._growing_response import response
 from ._growing_scores import _gain, _groups, _interaction, _neighbors, _split
 from ._growing_variance import conditional, estimate, grow, partitions, precision
@@ -716,18 +716,49 @@ def _finalize(model, x, y, *, train_size, length):
     return replace(model, trees=_freeze(trees, [b.current_iteration() for b in trees]), gate=gate), movements
 
 
+def _offset_column(x, y):
+    """Use a supplied previous level when persistence explains training variation."""
+    if has_history(x):
+        x = x[:, : original(x.shape[1])]
+    col = lag_column(x, y, 1)
+    if col is not None and np.mean((y - x[:, col]) ** 2) < np.var(y):
+        return col
+    return None
+
+
+def _level(model, col):
+    """Put the previous level back once, before fitting residual dynamics."""
+    if col is None:
+        return model
+    trend = np.zeros((model.width + 1, model.size)) if model.trend is None else model.trend.copy()
+    trend[col + 1] += 1
+    return replace(model, trend=trend)
+
+
 def discover(x, y, validation, calibration):
     """Select one structure, then relearn its trees using all labelled blocks."""
-    model, history = _search(x, y, validation, calibration)
+    col = _offset_column(x, y)
+    v, t = validation
+    c, target = calibration
+
+    def labels(z, values):
+        return values if col is None else values - z[:, col]
+
+    # History features remain in the original coordinates. All tree growing,
+    # structural checks and refits use the same target, including the root.
+    a, b, d = labels(x, y), labels(v, t), labels(c, target)
+    structure, history = _search(x, a, (v, b), (c, d))
+    if col is not None:
+        history[0]["offset_column"] = col
+    model = _level(structure, col)
     innovation = _innovations(model, validation, calibration, history)
     split = _lag_split(model, innovation, x, y, validation=validation, calibration=calibration, history=history)
     fitted = _clone_lag(model, *split) if split is not None else replace(model, innovation=innovation)
     law = response(fitted, x, y, validation, calibration, history=history)
-    v, t = validation
-    c, target = calibration
     model, movement = _finalize(
-        model, np.vstack([x, v, c]), np.concatenate([y, t, target]), train_size=len(x), length=history[0]["trees"]
+        structure, np.vstack([x, v, c]), np.concatenate([a, b, d]), train_size=len(x), length=history[0]["trees"]
     )
+    model = _level(model, col)
     model = _clone_lag(model, *split) if split is not None else replace(model, innovation=innovation)
     history.append(
         {

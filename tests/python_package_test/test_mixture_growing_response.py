@@ -129,3 +129,39 @@ def test_interaction_requires_repeated_reversals_and_rejects_level_drift():
     assert _interaction(x, direction + noise) is None
     assert _interaction(x, np.r_[signal[:1500], noise[1500:]]) is None
     assert _interaction(np.tile(x, (1, 3)), signal) is None
+
+
+def test_offset_belongs_to_one_model_and_excludes_derived_lags(tmp_path):
+    from lightgbm_moe._growing_memory import design
+    from lightgbm_moe._growing_train import _level, _offset_column
+
+    rng = np.random.default_rng(9968)
+    y = np.cumsum(rng.normal(size=1601))
+    x = np.column_stack((rng.normal(size=1600), y[:-1]))
+    y = y[1:]
+    assert _offset_column(x, y) == 1
+    assert _offset_column(x[::-1], y) is None
+    assert _offset_column(design(x[:, :1], 0, y=y), y) is None
+    alternating = (-1.0) ** np.arange(len(y) + 1)
+    assert _offset_column(alternating[:-1, None], alternating[1:]) is None
+    model, inputs, _ = _series(20340)
+    before = model.means(inputs)
+    shifted = _level(model, 1)
+    np.testing.assert_allclose(shifted.means(inputs), before + inputs[:, 1, None])
+    np.testing.assert_array_equal(model.means(inputs), before)
+    fitted = growing.fit(
+        x[:800],
+        y[:800],
+        validation=(x[800:1100], y[800:1100]),
+        calibration=(x[1100:1400], y[1100:1400]),
+    )
+    assert fitted.history[0]["offset_column"] == 1
+    assert sum(h["action"] == "root" for h in fitted.history) == 1
+    path = tmp_path / "delta.json"
+    fitted.save_model(path)
+    restored = growing.GrowingMoE.load_model(path)
+    np.testing.assert_allclose(
+        restored.predict_experts(x[1400:]), fitted.predict_experts(x[1400:])
+    )
+    forecast = restored.filter().predict_then_observe(x[1400:], y[1400:])
+    assert np.sqrt(np.mean((forecast.mean - y[1400:]) ** 2)) < 1.5

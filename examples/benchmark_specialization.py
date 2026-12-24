@@ -137,7 +137,11 @@ def main():
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--workers", type=int, default=2)
     args = parser.parse_args()
-    if args.v4 == hasattr(train, "response") or lightgbm.__version__ != "4.6.0":
+    if (
+        args.v4 == hasattr(train, "response")
+        or hasattr(train, "_offset_column")
+        or lightgbm.__version__ != "4.6.0"
+    ):
         raise ValueError("Use the matching wheel and lightgbm==4.6.0")
     jobs = [
         (d, args.v4)
