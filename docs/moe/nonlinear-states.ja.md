@@ -1,5 +1,7 @@
 # 運用中に生まれた状態が、自分のLightGBMを持つ
 
+この記事は追加枠が埋まると探索を止めていた版の記録です。続編の[3枠が埋まった後の再学習と入れ替え](regime-revision.ja.md)で、ここでのモデルを比較対象にしています。
+
 **学習時に現れなかった非線形な関係を含む合成140分割で、前版に対してRMSEと負対数予測密度がともに135勝5同点。変化後のRMSEは7条件平均で21.5%下がった。** 2種類の新しい関数が交替する20分割で、木を持つ状態が2個生まれたのは8分割だった。
 
 [評価計画と再現手順](../../bench_results/nonlinear_states/plan.ja.md) · [採点した200分割](../../bench_results/nonlinear_states/curves_test.csv) · [全条件の集計](../../bench_results/nonlinear_states/comparisons.csv) · [学習コード](../../python-package/lightgbm_moe/_regime_birth.py) · [木の推定](../../python-package/lightgbm_moe/_regime_tree.py)

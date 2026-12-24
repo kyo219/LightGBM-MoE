@@ -1,0 +1,3 @@
+subset,seeds,mean_rmse_ratio,rmse_wins,rmse_ties,rmse_losses,nll_wins,nll_ties,nll_losses,previous_nll,birth_nll,previous_coverage90,birth_coverage90,previous_width,birth_width
+all,8,0.651764573278,35,13,0,35,13,0,4.06880447662,2.67619605384,0.698764416568,0.831696742241,4.88491501996,3.85875463664
+at_capacity,5,0.538696250506,30,0,0,30,0,0,3.95801000746,1.7570368425,0.659890927119,0.873615931251,5.36546225284,3.9302843801
