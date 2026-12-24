@@ -39,8 +39,9 @@ CONTROLS = ("switch", "rare", "smooth", "hidden", "null")
 TASKS = (*SOURCES, *CONTROLS)
 
 
-def archive(name, download=False):
-    source, expected = (AUDIT if name in AUDIT else SOURCES)[name]
+def archive(name, download=False, *, sources=None):
+    catalog = (AUDIT if name in AUDIT else SOURCES) if sources is None else sources
+    source, expected = catalog[name]
     path = CACHE / (source.split("/")[0] + ".zip")
     if path.exists():
         data = path.read_bytes()
@@ -48,7 +49,8 @@ def archive(name, download=False):
         with urllib.request.urlopen(f"https://archive.ics.uci.edu/static/public/{source}.zip", timeout=90) as response:
             data = response.read()
     else:
-        raise FileNotFoundError(f"Missing {path}. Run benchmark.py --download first.")
+        script = "benchmark.py" if sources is None else "benchmark_single.py"
+        raise FileNotFoundError(f"Missing {path}. Run {script} --download first.")
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"Unexpected UCI archive for {name}. Check for upstream changes before comparing results.")
     if not path.exists():
