@@ -16,7 +16,7 @@ CHECKPOINTS = (128, 256, 512, 1024)
 
 def _grow(model, gate, keep, x, y, *, validation, rounds=None):
     """Update the child with soft membership, holding established regressions fixed."""
-    q = gate.probabilities(x)
+    q = gate.sequence(x)[0]
     incumbent = _log_density(*model.errors(x, y))[:, keep]
 
     def compete(error, scale):
@@ -59,7 +59,7 @@ def _attach(model, gate, keep, child):
 def _surprise(model, x, error, sigma):
     """Transform forecast CDF values to squared normal scores. A diffuse expert cannot veto a change by itself."""
     gate = model.gate
-    prior, _, _ = gate.infer(gate.probabilities(x), _log_density(error, sigma))
+    prior, _, _ = gate.infer(gate.sequence(x)[0], _log_density(error, sigma))
     pit = (prior * ndtr(error / sigma)).sum(1)
     return ndtri(np.clip(pit, ndtr(-4), ndtr(4))) ** 2
 
@@ -70,14 +70,18 @@ def _admit(gate, keep, support):
     table = table / table.sum(1, keepdims=True)
     table = np.column_stack([0.92 * table, np.full(len(table), 0.08)])
     stay = support / (1 + support)
+    timer = gate.duration
+    if timer is not None:
+        pos = np.flatnonzero(keep == timer.component)
+        timer = replace(timer, component=int(pos[0])) if len(pos) else None
     if gate.matrix is None:
-        return Gate(gate.cuts, table, stay)
+        return Gate(gate.cuts, table, stay, duration=timer)
     transition = gate.matrix[np.ix_(keep, keep)]
     transition /= transition.sum(1, keepdims=True)
     matrix = np.tile((1 - stay) * table, (len(keep) + 1, 1))
     matrix[:-1, :-1] += stay * transition
     matrix[-1, -1] += stay
-    return Gate((), table, stay, matrix)
+    return Gate((), table, stay, matrix, timer)
 
 
 def _change(loss):
@@ -160,7 +164,7 @@ def mature(model, x, y):
     cut, stop = n // 2, 3 * n // 4
     gate = model.gate
     err, sigma = model.errors(x, y)
-    prior, posterior, before = gate.infer(gate.probabilities(x), _log_density(err, sigma))
+    prior, posterior, before = gate.infer(gate.sequence(x)[0], _log_density(err, sigma))
     if min(posterior[:cut, -1].mean(), posterior[cut:stop, -1].mean()) < 0.75:
         return None
     keep = np.arange(model.size - 1)
@@ -182,7 +186,7 @@ def mature(model, x, y):
         child = replace(child, scales=scales, noise=noise)
         trial = _attach(model, gate, keep, child)
     new_error, sigma = trial.errors(x, y)
-    q, _, after = gate.infer(gate.probabilities(x), _log_density(new_error, sigma))
+    q, _, after = gate.infer(gate.sequence(x)[0], _log_density(new_error, sigma))
     gain = (prior * err).sum(1) ** 2 - (q * new_error).sum(1) ** 2
     if _gain(gain[stop:]) <= 0 and (not leaves or _gain((after - before)[stop:]) <= 0 or _gain(-gain[stop:]) > 0):
         return None

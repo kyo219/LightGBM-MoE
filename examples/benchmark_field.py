@@ -33,7 +33,8 @@ def frozen(model, x, y):
     else:
         means, scales = model.means(x), model.sigma(x)
     q = model.gate.probabilities(x)
-    prior, _, _ = model.gate.infer(q, _log_density(y[:, None] - means, scales))
+    timed = model.gate.sequence(x)[0] if hasattr(model.gate, "sequence") else q
+    prior, _, _ = model.gate.infer(timed, _log_density(y[:, None] - means, scales))
     return means, scales, prior, q
 
 

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ._growing_duration import Duration, reroute
 from ._growing_variance import conditional
 from ._regime_filter import _scan
 from ._switching import _log_density
@@ -25,9 +26,12 @@ class Gate:
     table: np.ndarray
     stay: float
     matrix: np.ndarray | None = None
+    duration: Duration | None = None
 
     def __post_init__(self):
         k = self.table.shape[-1]
+        if self.duration is not None and (k < 2 or not 0 <= self.duration.component < k):
+            raise ValueError("Invalid duration component")
         p = self.matrix
         if p is not None and (
             self.cuts or p.shape != (k, k) or (p <= 0).any() or not np.allclose(p.sum(1), 1, rtol=0, atol=1e-12)
@@ -41,12 +45,20 @@ class Gate:
     def _start(self, q, previous):
         if previous is None:
             return q[0]
+        if self.duration is not None:
+            return previous @ self._transition(q[:1])[0]
         if self.matrix is not None:
             return previous @ self.matrix
         return previous * self.stay + q[0] * (1 - self.stay)
 
     def probabilities(self, x):
         return self.table[cells(self.cuts, x)]
+
+    def sequence(self, x, elapsed=-1):
+        q = self.probabilities(x)
+        if self.duration is None:
+            return q, -1
+        return self.duration.apply(x, q, elapsed)
 
     def predict(self, q, previous=None):
         if not self.temporal or not len(q):
@@ -55,6 +67,15 @@ class Gate:
         return _scan(start, self._transition(q[1:]), normalize=False)
 
     def _transition(self, q):
+        if self.duration is not None:
+            k = self.duration.component
+            # Make the arrival of state k conditional on elapsed time.
+            # Other destinations retain their relative Markov odds.
+            base = reroute(q, k, np.full(len(q), 1.0e-12))
+            return reroute(self._base_transition(base), k, q[:, k, None])
+        return self._base_transition(q)
+
+    def _base_transition(self, q):
         if self.matrix is not None:
             return np.broadcast_to(self.matrix, (len(q), *self.matrix.shape))
         return self.stay * np.eye(q.shape[1]) + (1 - self.stay) * q[:, None, :]
@@ -219,7 +240,7 @@ class Model:
         return y[:, None] - mean, sigma
 
     def posterior(self, x, y):
-        return expectation(self.gate, cells(self.gate.cuts, x), *self.errors(x, y))[0]
+        return self.gate.infer(self.gate.sequence(x)[0], _log_density(*self.errors(x, y)), smooth=True)[0]
 
 
 def affine(x, coefficients):

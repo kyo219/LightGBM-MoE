@@ -6,8 +6,10 @@ import numpy as np
 from scipy.special import logsumexp
 
 from ._growing_chain import Gate, Model, affine, cells, directional, expectation, maximize
+from ._growing_duration import attach, duration_split
 from ._growing_innovation import _clone_lag, _innovations, _lag_split
 from ._growing_memory import has_history, lag_column, original, paired
+from ._growing_prior import prior_shift, shifted
 from ._growing_response import response
 from ._growing_scores import _gain, _groups, _interaction, _neighbors, _split
 from ._growing_variance import conditional, estimate, grow, partitions, precision
@@ -80,7 +82,7 @@ def _score(gate, q, residual, scales, reference, *, ordered=False):
 
 
 def _evaluate(model, x, y, reference, *, ordered=False):
-    return _score(model.gate, model.gate.probabilities(x), *model.errors(x, y), reference, ordered=ordered)
+    return _score(model.gate, model.gate.sequence(x)[0], *model.errors(x, y), reference, ordered=ordered)
 
 
 def _seeds(x, error, w, *, allow_cut):
@@ -458,11 +460,8 @@ def _rebuild(gate, gamma, x, y, validation, *, reference, rounds=None, sigma=Non
     v, t = validation
     # On short, wide blocks grow from an intercept alone. The trees
     # still have access to every coordinate.
-    width = x.shape[1] if x.shape[1] <= min(64, len(x) // 2) and np.isfinite(x).all() else 0
-    basis = x[:, :width]
-    center, scale = basis.mean(0), basis.std(0)
-    scale[scale < 1e-10] = 1
-    z = (basis - center) / scale
+    cols, z, center, scale = _basis(x, history=compete is None)
+    predictive = bool(len(cols) and has_history(x) and compete is None)
     index, vi = cells(gate.cuts, x), cells(gate.cuts, v)
     floor = 0.015 * reference
     for _ in range(6):
@@ -470,7 +469,7 @@ def _rebuild(gate, gamma, x, y, validation, *, reference, rounds=None, sigma=Non
             return None, None, []
         trend = np.zeros((x.shape[1] + 1, gamma.shape[1]))
         weights = gamma if sigma is None else precision(gamma, sigma)
-        trend[: width + 1] = _trend(z, y, weights, center, scale)
+        trend[np.r_[0, 1 + cols]] = _trend(z, y, weights, center, scale)
         residual = y[:, None] - affine(x, trend)
         scales = _scales(residual, gamma, floor) if sigma is None else sigma
         gamma, gate = reassign(gate, residual, scales)
@@ -500,12 +499,12 @@ def _rebuild(gate, gamma, x, y, validation, *, reference, rounds=None, sigma=Non
         if rounds is not None:
             continue
         if n % 4 == 0:
-            predictive = _predictive(gate, vi, b, scales)
-            score = _score(gate, gate.table[vi], b, predictive, reference)
+            calibrated = _predictive(gate, vi, b, scales)
+            score = _score(gate, gate.table[vi], b, calibrated, reference, ordered=predictive)
             value = score.sum() - np.log1p(n) * len(trees)
             if value > best:
                 best = value
-                snapshot = (n, gate, predictive, score)
+                snapshot = (n, gate, calibrated, score)
             if n - snapshot[0] >= 16:
                 break
     if rounds is None:
@@ -640,7 +639,7 @@ def _search(x, y, validation, calibration):
         if current.size == 1:
             break
     if current is root:
-        return current, history
+        return _contrast(current, root, x, y, validation, calibration=calibration, history=history), history
     if has_history(x) and current.size > 1:
         # With a lag-aware trunk, density can strongly prefer splitting
         # volatility alone. Only unshare the mean when past observations
@@ -665,7 +664,8 @@ def _search(x, y, validation, calibration):
     diff = _evaluate(current, c, target, reference) - _evaluate(root, c, target, reference)
     keep = bool(_gain(diff) > 0)
     history.append({"action": "confirm", "count": current.size, "gain": float(diff.sum()), "accepted": keep})
-    return (current if keep else root), history
+    selected = current if keep else root
+    return _contrast(selected, root, x, y, validation, calibration=calibration, history=history), history
 
 
 def _finalize(model, x, y, *, train_size, length):
@@ -755,11 +755,15 @@ def discover(x, y, validation, calibration):
     split = _lag_split(model, innovation, x, y, validation=validation, calibration=calibration, history=history)
     fitted = _clone_lag(model, *split) if split is not None else replace(model, innovation=innovation)
     law = response(fitted, x, y, validation, calibration, history=history)
+    fitted = replace(fitted, response=law)
+    shift = None if structure.trend is not None else prior_shift(fitted, validation, calibration, history=history)
+    duration = duration_split(shifted(fitted, shift), x, y, validation, calibration, history=history, limit=LIMIT)
     model, movement = _finalize(
         structure, np.vstack([x, v, c]), np.concatenate([a, b, d]), train_size=len(x), length=history[0]["trees"]
     )
     model = _level(model, col)
     model = _clone_lag(model, *split) if split is not None else replace(model, innovation=innovation)
+    model = attach(shifted(replace(model, response=law), shift), duration)
     history.append(
         {
             "action": "refit",
@@ -770,4 +774,79 @@ def discover(x, y, validation, calibration):
             "variance_splits": [0 if tree is None else len(tree.rules) for tree in model.noise] or [0] * model.size,
         }
     )
-    return replace(model, response=law), history
+    return model, history
+
+
+def _basis(x, *, history):
+    width = x.shape[1] if x.shape[1] <= min(64, len(x) // 2) and np.isfinite(x).all() else 0
+    cols = np.arange(width)
+    if history and has_history(x):
+        d = original(x.shape[1])
+        if d <= min(32, len(x) // 8):
+            # With unknown history, a missing difference contributes zero.
+            cols = np.r_[0:d, 2 * d + 1 : 3 * d + 1]
+    basis = np.nan_to_num(x[:, cols])
+    center, scale = basis.mean(0), basis.std(0)
+    scale[scale < 1e-10] = 1
+    return cols, (basis - center) / scale, center, scale
+
+
+def _direction(z, error):
+    """Whiten levels and observed changes, then find a persistent slope score."""
+    n = len(z)
+    h = np.column_stack([np.ones(n), np.clip(z, -4, 4)])
+    val, vectors = np.linalg.eigh(h.T @ h / n)
+    h = h @ (vectors / np.sqrt(np.maximum(val, 0.05)))
+    score = h * np.clip(error / max(error.std(), 1e-10), -4, 4)[:, None]
+    score -= score.mean(0)
+    neighbors = _neighbors(score)
+    cross = score.T @ neighbors
+    axis = np.linalg.eigh(cross + cross.T)[1][:, -1]
+    a, b = score @ axis, neighbors @ axis
+    product = a * b
+    strength = product.sum() / np.sqrt(product @ product + 1e-9)
+    if strength < np.sqrt(2 * np.log(z.size)):
+        return None
+    energy = (h @ axis) ** 2
+    local = (a + b) / (1 + energy + _neighbors(energy[:, None])[:, 0])
+    return _groups(local, np.ones(n))
+
+
+def _contrast(current, root, x, y, validation, *, calibration, history):
+    """Keep a slope split only if memory improves the issued mean in both later blocks."""
+    if not has_history(x) or min(len(validation[1]), len(calibration[1])) < 40:
+        return current
+    _, z, _, _ = _basis(x, history=True)
+    if not z.size:
+        return current
+    side = _direction(z, y - root.means(x)[:, 0])
+    if side is None:
+        return current
+    seed = _split(np.ones((len(x), 1)), 0, side)
+    gate = Gate((), seed.mean(0, keepdims=True), 0.9)
+    trial, _, motion = _rebuild(gate, seed, x, y, validation, reference=_rms(y - y.mean()))
+    if trial is None:
+        return current
+
+    def loss(model, v, t):
+        error, scales = model.errors(v, t)
+        q = model.gate.probabilities(v)
+        p, _, _ = model.gate.infer(q, _log_density(error, scales))
+        return (p * error).sum(1) ** 2, (q * error).sum(1) ** 2
+
+    def improvement(v, t):
+        full, reset = loss(trial, v, t)
+        return min(_gain(reset - full), _gain(loss(root, v, t)[0] - full), _gain(loss(current, v, t)[0] - full))
+
+    gain = min(improvement(*validation), improvement(*calibration))
+    history.append(
+        {
+            "action": "rebuild",
+            "seed": "contrast",
+            "rounds": len(motion),
+            "movement": motion,
+            "gain": gain,
+            "accepted": bool(gain > 0),
+        }
+    )
+    return trial if gain > 0 else current

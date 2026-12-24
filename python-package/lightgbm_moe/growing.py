@@ -1,12 +1,14 @@
 """A single growing LightGBM mixture. No ensemble selection or external tuning."""
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
 
 from ._additive import _prepare
 from ._growing_chain import Gate, Model
+from ._growing_duration import Duration
 from ._growing_memory import design, linked, original, prepare
 from ._growing_online import CHECKPOINTS, mature, revise
 from ._growing_train import LIMIT, WINDOW, discover
@@ -140,10 +142,16 @@ class GrowingMoE:
 
     def _record(self):
         gate = self._model.gate
+        version = 3
+        if gate.duration is not None:
+            version = 6
+        elif self._model.response is not None:
+            version = 5
+        elif self._model.innovation is not None:
+            version = 4
         return {
-            "format": "growing-moe-v5"
-            if self._model.response is not None
-            else ("growing-moe-v4" if self._model.innovation is not None else "growing-moe-v3"),
+            "duration": asdict(gate.duration) if gate.duration else None,
+            "format": f"growing-moe-v{version}",
             "response": None
             if self._model.response is None
             else [self._model.response[0], self._model.response[1].tolist()],
@@ -168,6 +176,7 @@ class GrowingMoE:
             "growing-moe-v3",
             "growing-moe-v4",
             "growing-moe-v5",
+            "growing-moe-v6",
         ):
             raise ValueError("Invalid growing model format")
         try:
@@ -180,6 +189,17 @@ class GrowingMoE:
             if lag is not None and (type(lag) is not int or not 0 <= lag < original(width)):
                 raise ValueError("Invalid lag column")
             inputs = width if lag is None else original(width)
+            duration = None
+            if data["format"] == "growing-moe-v6":
+                timer = data["duration"]
+                duration = Duration(timer["column"], timer["component"], tuple(timer["bounds"]), tuple(timer["rates"]))
+                if (
+                    duration.column != lag
+                    or not 0 <= duration.component < len(trees)
+                    or data.get("innovation") is not None
+                    or data.get("response") is not None
+                ):
+                    raise ValueError("Invalid duration component")
             noise = ()
             innovation = (
                 np.asarray(data["innovation"], dtype=float)
@@ -201,7 +221,7 @@ class GrowingMoE:
                 ):
                     raise ValueError("Invalid response")
                 response = (tuple(cols), beta)
-            if data["format"] in ("growing-moe-v3", "growing-moe-v4", "growing-moe-v5"):
+            if data["format"] in ("growing-moe-v3", "growing-moe-v4", "growing-moe-v5", "growing-moe-v6"):
                 noise = tuple(None if r is None else VarianceTree.restore(r, inputs) for r in data["noise"])
             scales = np.asarray(data["scales"], dtype=float)
             cuts = tuple((j, v) for j, v in data["cuts"])
@@ -232,7 +252,9 @@ class GrowingMoE:
         ):
             raise ValueError("Invalid growing model")
         return cls(
-            Model(trees, scales, Gate(cuts, table, stay, matrix), trend, noise, innovation, response), history, lag
+            Model(trees, scales, Gate(cuts, table, stay, matrix, duration), trend, noise, innovation, response),
+            history,
+            lag,
         )
 
     def save_model(self, filename):
@@ -253,6 +275,7 @@ class GrowingFilter:
         self._previous = None
         self._residual = None
         self._usage = np.zeros(model.n_experts)
+        self._elapsed = -1
         self._window = WINDOW
         self._past = np.empty((0, model._width + 1))
         self._tail = self._past
@@ -265,8 +288,9 @@ class GrowingFilter:
     def predict_distribution(self, x):
         """Forecast without advancing the sequence."""
         m = self.model
-        q = m.predict_proba(x)
-        features = design(_features(x, m._width), m._lag, past=self._past)
+        z = _features(x, m._width)
+        q, _ = m._model.gate.sequence(z, self._elapsed)
+        features = design(z, m._lag, past=self._past)
         means, sigma, _ = m._model.forecast(features, previous=self._residual)
         return _distribution(means, m._model.gate.predict(q, self._previous), sigma)
 
@@ -288,8 +312,9 @@ class GrowingFilter:
             m = self.model
             features = design(z, m._lag, y=t, past=self._past)
             means, sigma, residual = m._model.forecast(features, t, previous=self._residual)
+            q, self._elapsed = m._model.gate.sequence(z, self._elapsed)
             prior, posterior, _ = m._model.gate.infer(
-                m.predict_proba(z), _log_density(t[:, None] - means, sigma), previous=self._previous
+                q, _log_density(t[:, None] - means, sigma), previous=self._previous
             )
             chunks.append(_distribution(means, prior, sigma))
             self._previous = posterior[-1].copy()
@@ -332,6 +357,8 @@ class GrowingFilter:
                 self.history.append(dict(event, observed=self.observed))
                 if updated is not None:
                     self.model = GrowingMoE(updated, m.history, m._lag)
+                    if updated.gate.duration is None:
+                        self._elapsed = -1
                     self._previous = updated.posterior(review, outcomes)[-1].copy()
                     if updated.innovation is not None:
                         _, _, self._residual = updated.forecast(review[-1:], outcomes[-1:])
@@ -344,8 +371,12 @@ class GrowingFilter:
 
     def save_model(self, filename):
         """Save the sequence, including the unfinished block of labelled observations."""
+        version = 4 if self.model._model.innovation is not None else 3
+        if self.model._model.gate.duration is not None:
+            version = 5
         data = {
-            "format": "growing-filter-v4" if self.model._model.innovation is not None else "growing-filter-v3",
+            "elapsed": self._elapsed,
+            "format": f"growing-filter-v{version}",
             "residual": None if self._residual is None else self._residual.tolist(),
             "window": self._window,
             "usage": self._usage.tolist(),
@@ -370,11 +401,20 @@ class GrowingFilter:
             "growing-filter-v2",
             "growing-filter-v3",
             "growing-filter-v4",
+            "growing-filter-v5",
         ):
             raise ValueError("Invalid growing filter format")
         try:
             stream = cls(GrowingMoE._restore(data["model"]))
             n = data["observed"]
+            timer = stream.model._model.gate.duration
+            if (data["format"] == "growing-filter-v5") != (timer is not None):
+                raise ValueError("Inconsistent duration model")
+            if timer is not None:
+                age = data["elapsed"]
+                if type(age) is not int or not -1 <= age <= min(n, len(timer.rates)) or (not n and age != -1):
+                    raise ValueError("Invalid duration counter")
+                stream._elapsed = age
             if (data["format"] == "growing-filter-v4") != (stream.model._model.innovation is not None):
                 raise ValueError("Inconsistent residual model")
             if data["format"] == "growing-filter-v4":
@@ -390,7 +430,7 @@ class GrowingFilter:
                 if (residual is None) != (n == 0):
                     raise ValueError("Missing residual history")
                 stream._residual = residual
-            if data["format"] in ("growing-filter-v3", "growing-filter-v4"):
+            if data["format"] in ("growing-filter-v3", "growing-filter-v4", "growing-filter-v5"):
                 usage = np.asarray(data["usage"], dtype=float)
                 if usage.shape != stream._usage.shape or not np.isfinite(usage).all() or (usage < 0).any():
                     raise ValueError("Invalid state usage")
