@@ -11,6 +11,7 @@ from scipy.special import expit
 
 from ._boundary_noise import transition
 from ._evolution import _residual_specialist
+from ._regime_filter import project
 from .basic import Booster, Dataset
 from .engine import train
 from .local_growth import _learn_gates, linear, pred, regions
@@ -177,7 +178,7 @@ class _Gate:
         if self.kind == "tree":
             p = np.clip(pred(self.rule, x), 0.0, 1.0)
         else:
-            p = expit((_cross(z) if self.kind == "interaction" else z) @ self.rule)
+            p = expit(project(_cross(z) if self.kind == "interaction" else z, self.rule))
         return p + self.strength * _bend(p) if calibrated and self.strength else p
 
     def fit_boundaries(self, x, valid, gain, sigma):
@@ -881,14 +882,14 @@ class ExpertRegressor:
         result = np.empty((len(x), len(self.gates) + 1))
         if not len(x):
             return result
-        result[:, 0] = z @ self.coefficients[0]
+        result[:, 0] = project(z, self.coefficients[0])
         for name, model in self.trees.items():
             result[:, 0] += self.weights[name] * pred(model, x)
         for i, gate in enumerate(self.gates, 1):
             if gate.kind == "agreement":
                 result[:, i] = gate.agreement(x)[1]
             else:
-                result[:, i] = gate.weight(x, z, calibrated=calibrated) * (z @ self.coefficients[i])
+                result[:, i] = gate.weight(x, z, calibrated=calibrated) * project(z, self.coefficients[i])
         return result
 
     def predict(self, x, *, calibrated=True):

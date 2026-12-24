@@ -90,9 +90,51 @@ def score(args):
     ]
 
 
+def check_chunks(args):
+    """Replay identical labels in different calls on a fresh stream."""
+    index, path, jobs = args
+    model, cases = load(path, jobs)
+    rows = []
+    for case, (row, x, y, _) in enumerate(cases):
+        full = model.filter().predict_then_observe(x, y)
+        expected = np.column_stack([full.mean, full.std, full.logpdf(y)])
+        stream = model.filter()
+        rng = np.random.default_rng(300 + index * len(cases) + case)
+        observed = []
+        start = 0
+        while start < len(y):
+            size = 1 if index == 0 else int(rng.choice([1, 9, 44, 65, 173, 513]))
+            part = slice(start, start + size)
+            d = stream.predict_then_observe(x[part], y[part])
+            observed.append(np.column_stack([d.mean, d.std, d.logpdf(y[part])]))
+            start += size
+        error = np.abs(np.vstack(observed) - expected).max(axis=0)
+        rows.append(
+            {
+                **{key: row[key] for key in MATCH},
+                "calls": len(observed),
+                "max_mean": error[0],
+                "max_std": error[1],
+                "max_logpdf": error[2],
+            }
+        )
+    return rows
+
+
 def benchmark(suite, args, pool):
     path = args.cache / suite
     tasks = [(path / f"{i:03d}.pkl", group) for i, group in enumerate(groups(suite))]
+    if args.check_chunks:
+        checks = pool.map(check_chunks, [(i, *task) for i, task in enumerate(tasks)])
+        data = pd.DataFrame([row for block in checks for row in block])
+        paired(data, pd.read_csv(args.check_chunks / f"{suite}.csv")[MATCH])
+        data.to_csv(
+            args.check_chunks / "chunk_check.csv", index=False, float_format="%.17g"
+        )
+        errors = data.filter(regex="^max_").max()
+        print(errors)
+        np.testing.assert_allclose(errors, 0, atol=1e-8)
+        return
     if args.prepare:
         path.mkdir(parents=True, exist_ok=True)
         list(
@@ -209,7 +251,10 @@ def main():
     actions.add_argument("--verify", action="store_true")
     actions.add_argument("--report", type=Path)
     actions.add_argument("--score", type=Path)
+    actions.add_argument("--check-chunks", type=Path)
     args = parser.parse_args()
+    if args.check_chunks and args.suite != "curves_test":
+        parser.error("Chunk replay uses curves_test")
     if (args.prepare or args.verify) and _FILTER_FORMAT != "adaptive-regime-filter-v4":
         parser.error("Use the previous wheel (b441b603) to prepare or verify")
     if args.prepare and args.suite not in NEW:

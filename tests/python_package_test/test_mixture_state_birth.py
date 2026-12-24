@@ -7,6 +7,7 @@ import pytest
 from lightgbm_moe import AdaptiveRegimeFilter, AdaptiveRegimeRegressor
 from lightgbm_moe._regime_birth import _Law, _regress, _Tracker
 from lightgbm_moe._regime_model import _Branch, _Mixture
+from lightgbm_moe.residual import ExpertRegressor, _Gate
 
 
 def model():
@@ -256,7 +257,16 @@ def test_affine_projections_keep_the_same_sum_order_for_single_rows():
     beta = rng.normal(size=(9, 1))
     mixture = _Mixture(np.zeros(8), np.ones(8), beta, (None,), np.ones(1), np.ones(1))
     law = _Law(192, 1.0, beta=beta[:, 0])
-    for project in (mixture.means, lambda z: law.mean(z, None)):
+    additive = ExpertRegressor(
+        np.zeros(8),
+        np.ones(8),
+        rng.normal(size=(2, 9)),
+        [_Gate("projection", beta[:, 0])],
+        {},
+        [],
+        {},
+    )
+    for project in (mixture.means, lambda z: law.mean(z, None), additive.contributions):
         batch = project(x)
         singles = np.concatenate([project(row[None, :]) for row in x])
         np.testing.assert_array_equal(batch, singles)
