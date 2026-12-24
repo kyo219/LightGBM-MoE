@@ -144,6 +144,12 @@ def trial(job):
     info = {
         "experts": m.n_experts,
         "ar": getattr(m._model, "innovation", None) is not None,
+        "ar_split": any(
+            h.get("seed") == "innovation" and h["accepted"] for h in m.history
+        ),
+        "calibration_positive": np.nan
+        if data.state is None
+        else int(data.state[v:c].sum()),
     }
     add(
         label,

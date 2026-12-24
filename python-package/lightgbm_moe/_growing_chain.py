@@ -147,6 +147,14 @@ class Model:
     gate: Gate
     trend: np.ndarray | None = None
     noise: tuple = ()
+    innovation: np.ndarray | None = None
+
+    def __post_init__(self):
+        a = self.innovation
+        if a is not None and (
+            a.shape != (self.size, 2) or not np.isfinite(a).all() or (abs(a[:, 0]) > 1).any() or (a[:, 1] <= 0).any()
+        ):
+            raise ValueError("Invalid autoregressive parameters")
 
     @property
     def size(self):
@@ -174,8 +182,38 @@ class Model:
     def sigma(self, x):
         return conditional(x, self.scales, self.noise)
 
+    def forecast(self, x, y=None, *, previous=None):
+        """Apply each state's lag only to rows with an observed predecessor."""
+        means, sigma = self.means(x), self.sigma(x)
+        if self.innovation is None or not len(x):
+            return means, sigma, previous
+        # Lag the *unadjusted* standardized residual in expert order.
+        # Only the first forecast has such a lag in an unlabelled batch.
+        sigma = np.broadcast_to(sigma, means.shape).astype(float)
+        stop = 1 if y is None else len(x)
+        history = np.zeros_like(means[:stop])
+        if previous is not None:
+            history[0] = previous
+        if y is not None:
+            raw = np.clip((y[:, None] - means) / sigma, -4, 4)
+            history[1:] = raw[:-1]
+            last = raw[-1].copy()
+        else:
+            last = previous
+        active = np.isfinite(x[:stop, -1])
+        if previous is None:
+            active[0] = False
+        rows = np.flatnonzero(active)
+        means[rows] += sigma[rows] * self.innovation[:, 0] * history[rows]
+        sigma[rows] *= self.innovation[:, 1]
+        return means, sigma, last
+
+    def errors(self, x, y):
+        mean, sigma, _ = self.forecast(x, y)
+        return y[:, None] - mean, sigma
+
     def posterior(self, x, y):
-        return expectation(self.gate, cells(self.gate.cuts, x), y[:, None] - self.means(x), self.sigma(x))[0]
+        return expectation(self.gate, cells(self.gate.cuts, x), *self.errors(x, y))[0]
 
 
 def affine(x, coefficients):

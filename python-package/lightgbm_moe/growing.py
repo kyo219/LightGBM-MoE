@@ -96,6 +96,12 @@ class GrowingMoE:
         features = design(_features(x, self._width), self._lag)
         return np.broadcast_to(self._model.sigma(features), (len(features), self.n_experts)).copy()
 
+    @property
+    def innovation_parameters(self):
+        """Per-expert residual coefficient and innovation scale ratio, or None for no correction."""
+        law = self._model.innovation
+        return None if law is None else law.copy()
+
     def predict_experts(self, x):
         """Return the individual tree-ensemble means in expert order."""
         return self._model.means(design(_features(x, self._width), self._lag))
@@ -127,7 +133,8 @@ class GrowingMoE:
     def _record(self):
         gate = self._model.gate
         return {
-            "format": "growing-moe-v3",
+            "format": "growing-moe-v4" if self._model.innovation is not None else "growing-moe-v3",
+            "innovation": None if self._model.innovation is None else self._model.innovation.tolist(),
             "noise": [None if tree is None else tree.record() for tree in self._model.noise],
             "lag": self._lag,
             "trend": None if self._model.trend is None else self._model.trend.tolist(),
@@ -146,6 +153,7 @@ class GrowingMoE:
             "growing-moe-v1",
             "growing-moe-v2",
             "growing-moe-v3",
+            "growing-moe-v4",
         ):
             raise ValueError("Invalid growing model format")
         try:
@@ -159,7 +167,8 @@ class GrowingMoE:
                 raise ValueError("Invalid lag column")
             inputs = width if lag is None else original(width)
             noise = ()
-            if data["format"] == "growing-moe-v3":
+            innovation = np.asarray(data["innovation"], dtype=float) if data["format"] == "growing-moe-v4" else None
+            if data["format"] in ("growing-moe-v3", "growing-moe-v4"):
                 noise = tuple(None if r is None else VarianceTree.restore(r, inputs) for r in data["noise"])
             scales = np.asarray(data["scales"], dtype=float)
             cuts = tuple((j, v) for j, v in data["cuts"])
@@ -189,7 +198,7 @@ class GrowingMoE:
             or not all(isinstance(r, dict) for r in history)
         ):
             raise ValueError("Invalid growing model")
-        return cls(Model(trees, scales, Gate(cuts, table, stay, matrix), trend, noise), history, lag)
+        return cls(Model(trees, scales, Gate(cuts, table, stay, matrix), trend, noise, innovation), history, lag)
 
     def save_model(self, filename):
         """Save the learned trees, gate and training trace, without observation history."""
@@ -207,6 +216,7 @@ class GrowingFilter:
     def __init__(self, model):
         self.model = model
         self._previous = None
+        self._residual = None
         self._usage = np.zeros(model.n_experts)
         self._window = WINDOW
         self._past = np.empty((0, model._width + 1))
@@ -222,9 +232,8 @@ class GrowingFilter:
         m = self.model
         q = m.predict_proba(x)
         features = design(_features(x, m._width), m._lag, past=self._past)
-        return _distribution(
-            m._model.means(features), m._model.gate.predict(q, self._previous), m._model.sigma(features)
-        )
+        means, sigma, _ = m._model.forecast(features, previous=self._residual)
+        return _distribution(means, m._model.gate.predict(q, self._previous), sigma)
 
     def predict(self, x):
         """Forecast a sequence without observing outcomes."""
@@ -243,13 +252,13 @@ class GrowingFilter:
             z, t = x[offset:stop], y[offset:stop]
             m = self.model
             features = design(z, m._lag, y=t, past=self._past)
-            means = m._model.means(features)
-            sigma = m._model.sigma(features)
+            means, sigma, residual = m._model.forecast(features, t, previous=self._residual)
             prior, posterior, _ = m._model.gate.infer(
                 m.predict_proba(z), _log_density(t[:, None] - means, sigma), previous=self._previous
             )
             chunks.append(_distribution(means, prior, sigma))
             self._previous = posterior[-1].copy()
+            self._residual = residual
             self._x = np.concatenate([self._x, z])
             self._y = np.concatenate([self._y, t])
             self.observed += len(t)
@@ -289,6 +298,8 @@ class GrowingFilter:
                 if updated is not None:
                     self.model = GrowingMoE(updated, m.history, m._lag)
                     self._previous = updated.posterior(review, outcomes)[-1].copy()
+                    if updated.innovation is not None:
+                        _, _, self._residual = updated.forecast(review[-1:], outcomes[-1:])
                 self._x, self._y = np.empty((0, m._width)), np.empty(0)
         return _join(chunks)
 
@@ -299,7 +310,8 @@ class GrowingFilter:
     def save_model(self, filename):
         """Save the sequence, including the unfinished block of labelled observations."""
         data = {
-            "format": "growing-filter-v3",
+            "format": "growing-filter-v4" if self.model._model.innovation is not None else "growing-filter-v3",
+            "residual": None if self._residual is None else self._residual.tolist(),
             "window": self._window,
             "usage": self._usage.tolist(),
             "past": self._past.tolist(),
@@ -322,12 +334,28 @@ class GrowingFilter:
             "growing-filter-v1",
             "growing-filter-v2",
             "growing-filter-v3",
+            "growing-filter-v4",
         ):
             raise ValueError("Invalid growing filter format")
         try:
             stream = cls(GrowingMoE._restore(data["model"]))
             n = data["observed"]
-            if data["format"] == "growing-filter-v3":
+            if (data["format"] == "growing-filter-v4") != (stream.model._model.innovation is not None):
+                raise ValueError("Inconsistent residual model")
+            if data["format"] == "growing-filter-v4":
+                residual = data["residual"]
+                if residual is not None:
+                    residual = np.asarray(residual, dtype=float)
+                    if (
+                        residual.shape != stream._usage.shape
+                        or not np.isfinite(residual).all()
+                        or (abs(residual) > 4).any()
+                    ):
+                        raise ValueError("Invalid residual history")
+                if (residual is None) != (n == 0):
+                    raise ValueError("Missing residual history")
+                stream._residual = residual
+            if data["format"] in ("growing-filter-v3", "growing-filter-v4"):
                 usage = np.asarray(data["usage"], dtype=float)
                 if usage.shape != stream._usage.shape or not np.isfinite(usage).all() or (usage < 0).any():
                     raise ValueError("Invalid state usage")

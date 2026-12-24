@@ -6,7 +6,9 @@ import numpy as np
 from scipy.special import logsumexp
 
 from ._growing_chain import Gate, Model, affine, cells, directional, expectation, maximize
+from ._growing_innovation import _clone_lag, _innovations, _lag_split
 from ._growing_memory import has_history, original, paired
+from ._growing_scores import _gain, _groups, _neighbors, _split
 from ._growing_variance import conditional, estimate, grow, partitions, precision
 from ._switching import _log_density, _rms
 from .basic import Booster, Dataset
@@ -77,29 +79,7 @@ def _score(gate, q, residual, scales, reference, *, ordered=False):
 
 
 def _evaluate(model, x, y, reference, *, ordered=False):
-    return _score(
-        model.gate, model.gate.probabilities(x), y[:, None] - model.means(x), model.sigma(x), reference, ordered=ordered
-    )
-
-
-def _groups(values, weights):
-    """Separate the two strongest clusters of a one-dimensional residual score."""
-    order = np.argsort(values, kind="stable")
-    v, w = values[order], weights[order]
-    total = w.cumsum()
-    tail = total[-1] - total
-    legal = (total >= 40) & (tail >= 40) & (v < np.roll(v, -1))
-    if not legal.any():
-        return None
-    moment = (w * (v - np.average(v, weights=w))).cumsum()
-    i = np.argmax(np.where(legal, moment**2 / np.maximum(total * tail, 1e-10), -1))
-    return values > v[i]
-
-
-def _neighbors(z):
-    prefix = np.vstack([np.zeros_like(z[:1]), z.cumsum(0)])
-    i = np.arange(len(z))
-    return prefix[np.minimum(i + 9, len(z))] - prefix[np.maximum(i - 8, 0)] - z
+    return _score(model.gate, model.gate.probabilities(x), *model.errors(x, y), reference, ordered=ordered)
 
 
 def _seeds(x, error, w, *, allow_cut):
@@ -189,13 +169,6 @@ def _seeds(x, error, w, *, allow_cut):
         side = _groups(abs(r), w)
         if side is not None:
             yield "scale", side, None
-
-
-def _split(gamma, j, side):
-    child = gamma[:, j] * np.where(side, 0.97, 0.03)
-    result = np.column_stack([gamma, child])
-    result[:, j] -= child
-    return result
 
 
 @dataclass
@@ -393,11 +366,6 @@ def _proposal(edit, x, y, v, t, *, reference):
         mass=membership.sum(0).tolist(),
     )
     return Model(_freeze(trees, counts), scales, gate), score, event
-
-
-def _gain(delta):
-    # Avoid admitting a split based on a single outlying observation.
-    return float(delta.sum() - max(0.0, delta.max(), 1.5 * np.sqrt(len(delta)) * delta.std()))
 
 
 def _predictive(gate, index, errors, scales):
@@ -745,11 +713,14 @@ def _finalize(model, x, y, *, train_size, length):
 def discover(x, y, validation, calibration):
     """Select one structure, then relearn its trees using all labelled blocks."""
     model, history = _search(x, y, validation, calibration)
+    innovation = _innovations(model, validation, calibration, history)
+    split = _lag_split(model, innovation, x, y, validation=validation, calibration=calibration, history=history)
     v, t = validation
     c, target = calibration
     model, movement = _finalize(
         model, np.vstack([x, v, c]), np.concatenate([y, t, target]), train_size=len(x), length=history[0]["trees"]
     )
+    model = _clone_lag(model, *split) if split is not None else replace(model, innovation=innovation)
     history.append(
         {
             "action": "refit",

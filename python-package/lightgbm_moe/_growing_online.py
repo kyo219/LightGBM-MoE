@@ -6,7 +6,8 @@ import numpy as np
 from scipy.special import ndtr, ndtri
 
 from ._growing_chain import Gate, Model
-from ._growing_train import LIMIT, WINDOW, _evaluate, _gain, _rebuild
+from ._growing_scores import _gain
+from ._growing_train import LIMIT, WINDOW, _evaluate, _rebuild
 from ._growing_variance import estimate, grow, partitions
 from ._switching import _log_density, _rms
 
@@ -16,7 +17,7 @@ CHECKPOINTS = (128, 256, 512, 1024)
 def _grow(model, gate, keep, x, y, *, validation, rounds=None):
     """Update the child with soft membership, holding established regressions fixed."""
     q = gate.probabilities(x)
-    incumbent = _log_density(y[:, None] - model.means(x), model.sigma(x))[:, keep]
+    incumbent = _log_density(*model.errors(x, y))[:, keep]
 
     def compete(error, scale):
         emission = np.column_stack([incumbent, _log_density(error, scale)])
@@ -45,12 +46,12 @@ def _attach(model, gate, keep, child):
         gate,
         np.column_stack([trend[:, keep], child.trend]),
         retained if any(retained) else (),
+        None if model.innovation is None else np.vstack([model.innovation[keep], [0, 1]]),
     )
 
 
-def _surprise(model, x, error):
+def _surprise(model, x, error, sigma):
     """Transform forecast CDF values to squared normal scores. A diffuse expert cannot veto a change by itself."""
-    sigma = model.sigma(x)
     gate = model.gate
     prior, _, _ = gate.infer(gate.probabilities(x), _log_density(error, sigma))
     pit = (prior * ndtr(error / sigma)).sum(1)
@@ -90,15 +91,17 @@ def _change(loss):
 
 def revise(model, x, y, usage):
     """Propose a new regime. At capacity it must justify retiring a little-used state."""
-    error = y[:, None] - model.means(x)
     event = {"action": "review", "accepted": False, "count": model.size}
     hold = min(len(x), WINDOW) // 5
     cut = len(x) - 2 * hold
-    loss = _surprise(model, x[:cut], error[:cut])
+    loss = _surprise(model, x[:cut], *model.errors(x[:cut], y[:cut]))
     onset = _change(loss)
     if onset is None:
         return None, event
 
+    # Shared children inherit the parent's unconditional mean and start
+    # with no residual lag. Compare those raw errors on the screen.
+    error = y[:, None] - model.means(x)
     a, screen = slice(onset, cut), slice(cut, cut + hold)
     scale = _rms(y[a] - y[a].mean())
     keep = np.arange(model.size)
@@ -147,8 +150,8 @@ def mature(model, x, y):
     n = len(y)
     cut, stop = n // 2, 3 * n // 4
     gate = model.gate
-    err = y[:, None] - model.means(x)
-    prior, posterior, before = gate.infer(gate.probabilities(x), _log_density(err, model.sigma(x)))
+    err, sigma = model.errors(x, y)
+    prior, posterior, before = gate.infer(gate.probabilities(x), _log_density(err, sigma))
     if min(posterior[:cut, -1].mean(), posterior[cut:stop, -1].mean()) < 0.75:
         return None
     keep = np.arange(model.size - 1)
@@ -169,8 +172,8 @@ def mature(model, x, y):
         scales, noise = estimate(residual[cut:], held, floor, val, prior=anchor)
         child = replace(child, scales=scales, noise=noise)
         trial = _attach(model, gate, keep, child)
-    new_error = y[:, None] - trial.means(x)
-    q, _, after = gate.infer(gate.probabilities(x), _log_density(new_error, trial.sigma(x)))
+    new_error, sigma = trial.errors(x, y)
+    q, _, after = gate.infer(gate.probabilities(x), _log_density(new_error, sigma))
     gain = (prior * err).sum(1) ** 2 - (q * new_error).sum(1) ** 2
     if _gain(gain[stop:]) <= 0 and (not leaves or _gain((after - before)[stop:]) <= 0 or _gain(-gain[stop:]) > 0):
         return None
