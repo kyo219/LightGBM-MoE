@@ -1,11 +1,14 @@
 LightGBM-MoE for Python
 =======================
 
-Start with the `regression example <https://github.com/kyo219/LightGBM-MoE#quick-start>`__.
-Import the package as ``lightgbm_moe`` and call ``fit_moe``. Use ``model.predict(X)``
-for independent rows or ``model.filter()`` to follow a sequence. Reload saved
-JSON files with ``MoERegressor.load_model`` or ``MoEFilter.load_model``.
-Existing native mixture models still use ``Booster``.
+The `quick start <https://github.com/kyo219/LightGBM-MoE#quick-start>`__
+demonstrates the experimental growing mixture. Import ``growing`` from
+``lightgbm_moe`` and call ``growing.fit``. Use ``model.predict(X)`` for independent
+rows or ``model.filter()`` to follow a sequence. Restore a saved model or filter
+with ``growing.GrowingMoE.load_model`` or ``growing.GrowingFilter.load_model``.
+
+The default ``lightgbm_moe.fit_moe`` API uses ``MoERegressor.load_model`` and
+``MoEFilter.load_model`` for its own JSON files. Native mixtures use ``Booster``.
 
 Upstream LightGBM installation reference
 =======================================

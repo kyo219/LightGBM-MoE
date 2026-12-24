@@ -1,7 +1,18 @@
 Examples
 ========
 
-Start with [`fit_moe`](../README.md#quick-start). Install this checkout first. The following studies used Python 3.14.
+Start with the [growing mixture quick start](../README.md#quick-start). The [default regression API](../docs/moe/residual.md) uses `fit_moe`. The following studies used Python 3.14.
+
+## Growing mixture v6
+
+After installing this checkout, run the following from the repository root to reproduce the [quick-start figure](../docs/moe/growing-quickstart.png).
+
+```bash
+python -m pip install matplotlib
+python examples/plot_growing_quickstart.py
+```
+
+The [v6 benchmark instructions](../bench_results/predictive_em/reproduce.ja.md) cover the comparison with v5.1 and single LightGBM, the assignment experiment and the analysis of online edits.
 
 ## One LightGBM model vs automatic MoE
 
@@ -17,7 +28,7 @@ python examples/plot_single.py single-output
 
 The first command installs upstream `lightgbm` alongside this fork's `lightgbm_moe`. The download step verifies source checksums. The runner fits models and writes `folds.csv`. The report checks the full list of splits and reconstructs data fingerprints before writing `tasks.csv` and `summary.csv`. For a quick check without training or downloads, copy the [stored folds](../bench_results/single_lgbm/folds.csv) into `single-output/` and run the last two commands without `--check-data`.
 
-## Single growing mixture
+## Earlier growing mixtures
 
 For v5 and v5.1, follow the [paired forecasting and assignment experiments](../bench_results/mean_specialization/README.ja.md#再現方法). The main comparison and follow-up each use two separately installed versions on matching input rows. The simulated controls test whether updating assignments after each tree helps when the initial split contains mistakes.
 
