@@ -1,0 +1,4 @@
+slot,created_at,weight,kind,axis,cut,right,feature,beta,intercept,low,high,second_axis,second_cut,second_right
+0,896,1.19835284275,slope,0,0.737150839607,True,1,1.43866856967,0.332521676912,-3.48071088368,2.58161628356,,,
+1,2688,1.35864379239,region,2,0.0285796264802,True,,,,,,3,0.280777938496,True
+2,2688,-1.7605191443,region,5,-0.37772590504,False,,,,,,4,-0.443648372089,False
