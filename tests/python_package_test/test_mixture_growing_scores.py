@@ -74,3 +74,25 @@ def test_recovery_cases_share_prefix_and_use_new_replication_seeds():
         np.testing.assert_array_equal(
             cases["stable"][change + 512 :], cases["return"][change + 512 :]
         )
+
+
+def test_regime_comparison_uses_complete_paired_test_sets():
+    import benchmark_latent_regimes as latent
+    import report_growing_regimes as report
+
+    folder = RESULTS.parent / "growing_v3"
+    old = pd.read_csv(folder / "v2" / "latent.csv")
+    new = pd.read_csv(folder / "latent.csv")
+    cases = (*latent.CASES, "turnover")
+    table = pd.DataFrame(report.paired(old, new, cases, latent.FRESH))
+    saved = pd.read_csv(folder / "comparison.csv")
+    pd.testing.assert_frame_equal(table, saved[saved.suite == "latent"][table.columns])
+    for broken in (
+        new.iloc[1:],
+        pd.concat([new, new.iloc[:1]]),
+        new.assign(balanced=np.nan),
+    ):
+        with pytest.raises(ValueError):
+            list(report.paired(old, broken, cases, latent.FRESH))
+    cadence = control.summarize(pd.read_csv(folder / "membership.csv"))
+    pd.testing.assert_frame_equal(cadence, pd.read_csv(folder / "cadence.csv"))
