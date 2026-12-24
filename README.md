@@ -88,7 +88,7 @@ Each ratio is the geometric mean of MoE error divided by single LightGBM error a
 
 ## Experimental single growing mixture
 
-[`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) starts with one LightGBM model. Experts split, merge and retire within the same mixture, updating memberships after each round of one tree per expert. The scores above describe `fit_moe`. See the [22 public tasks](bench_results/growing_v2/public.csv), [recovery after a change](bench_results/growing_v2/recovery.png) and [membership experiment](bench_results/growing_v2/membership.png).
+[`lightgbm_moe.growing.fit`](docs/moe/growing.ja.md) starts with one LightGBM. Each expert can learn its own mean and input-dependent variance. Training updates assignments after each round of one tree per expert. With sequential feedback, the model can reuse, add or replace experts. The scores above describe the default `fit_moe`. See the [regime experiments](docs/moe/growing.ja.md#検証結果) and [paired results](bench_results/growing_v3_1/comparison.csv) for the growing model.
 
 ## Learn more
 

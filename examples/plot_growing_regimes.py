@@ -10,8 +10,8 @@ from lightgbm_moe import growing
 from lightgbm_moe._switching import _log_density
 
 
-def fit(case):
-    x, y, state, noise = sample(FRESH.start, case)
+def fit(case, seed):
+    x, y, state, noise = sample(seed, case)
     m = growing.fit(
         x[:3400],
         y[:3400],
@@ -21,7 +21,7 @@ def fit(case):
     return m, x, y, state, noise
 
 
-def figures(path):
+def figures(path, seed):
     ink, muted, sea, rust = "#102f41", "#4e6879", "#006c70", "#b73f08"
     fig, axes = plt.subplots(2, 1, figsize=(11, 6.2))
     fig.subplots_adjust(left=0.086, right=0.945, bottom=0.12, top=0.78, hspace=1.15)
@@ -36,7 +36,7 @@ def figures(path):
     fig.text(
         0.046,
         0.864,
-        f"Two simulations   /   Seed {FRESH.start}   /   Each prediction precedes its label",
+        f"Two simulations   /   Seed {seed}   /   Each prediction precedes its label",
         color=muted,
     )
     for ax in axes:
@@ -45,7 +45,7 @@ def figures(path):
         ax.set_axisbelow(True)
         ax.grid(axis="y", color="#dae4ea", linewidth=0.8)
 
-    m, x, y, state, _ = fit("volatility")
+    m, x, y, state, _ = fit("volatility", seed)
     gamma = m.responsibilities(x[:FIT], y[:FIT])
     k = np.argmax(gamma[state[:FIT] == 1].mean(0))
     z, t = x[FIT : FIT + 300], y[FIT : FIT + 300]
@@ -87,7 +87,7 @@ def figures(path):
     )
     ax.set_xlabel("First 300 test rows", color=muted, fontsize=9)
 
-    m, x, _, _, noise = fit("stable")
+    m, x, _, _, noise = fit("stable", seed)
     z = x[FIT:]
     law = np.repeat(LAWS, BLOCK)
     t = 2.8 * z[np.arange(len(z)), law] + 0.48 * noise[FIT:]
@@ -166,4 +166,6 @@ def figures(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    figures(parser.parse_args().output)
+    parser.add_argument("--seed", type=int, default=FRESH.start)
+    args = parser.parse_args()
+    figures(args.output, args.seed)
