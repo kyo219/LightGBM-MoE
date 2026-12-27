@@ -53,6 +53,7 @@ def _attach(model, gate, keep, child):
         retained if any(retained) else (),
         None if model.innovation is None else np.vstack([model.innovation[keep], [0, 1]]),
         response,
+        bounds=(*(model.bounds[j] for j in keep), None) if model.bounds else (),
     )
 
 

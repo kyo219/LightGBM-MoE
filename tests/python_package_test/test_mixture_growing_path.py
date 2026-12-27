@@ -59,8 +59,17 @@ def test_experts_are_ordinary_boosters(reversal):
     model, x, _, _ = reversal
     inner = model._model
     for k, tree in enumerate(inner.trees):
-        line = inner.trend[0, k] + x @ inner.trend[1:, k]
-        np.testing.assert_allclose(model.predict_experts(x)[:, k], line + tree.predict(x), atol=1e-10)
+        z = np.clip(x, *inner.bounds[k])
+        line = inner.trend[0, k] + z @ inner.trend[1:, k]
+        np.testing.assert_allclose(model.predict_experts(x)[:, k], line + tree.predict(z), atol=1e-10)
+
+
+def test_slopes_stop_at_the_edge_of_the_training_inputs(reversal):
+    model, x = reversal[0], reversal[1]
+    edge = x[:1200].max(0)
+    far = np.vstack([edge, edge * 1000])
+    prediction = model.predict_experts(far)
+    np.testing.assert_allclose(prediction[0], prediction[1])
 
 
 @pytest.mark.parametrize("name", ["constant", "wave"])
@@ -130,6 +139,41 @@ def test_rejected_trees_leave_no_trace():
     assert all(f["shared", 0].booster.num_trees() == 1 for f in state.functions)
 
 
+def test_growth_looks_past_a_tree_that_does_not_help_alone(monkeypatch):
+    rng = np.random.default_rng(2)
+    x = rng.normal(size=(300, 3))
+    y = x[:, 0] * x[:, 1] + rng.normal(size=len(x))
+    state = path._Problem(x, y, np.repeat(np.arange(3), 100), _params(300)).state(np.ones((300, 1)))
+    state.fit_lines()
+    before = state.likelihood()
+    real, calls = state.likelihood, []
+
+    def delayed():
+        calls.append(1)
+        return before - 1 if len(calls) < 3 else real() + 1e6
+
+    monkeypatch.setattr(state, "likelihood", delayed)
+    _, kept = state.attempt("shared", 0, before)
+    assert kept
+    assert [kind for kind, _, _ in state.tape] == ["lines"] + ["shared"] * 3
+    assert all(f["shared", 0].booster.num_trees() == 3 for f in state.functions)
+
+
+def test_a_first_tree_without_splits_is_discarded():
+    x = np.zeros((60, 2))
+    x[:, 0] = np.arange(60)
+    y = np.random.default_rng(0).normal(size=60)
+    state = path._Problem(x, y, np.repeat(np.arange(3), 20), dict(_params(60), min_gain_to_split=1e9)).state(
+        np.ones((60, 1))
+    )
+    before = state.likelihood()
+    after, kept = state.attempt("shared", 0, before)
+    assert not kept
+    np.testing.assert_array_equal(before, after)
+    assert not state.tape
+    assert all(f["shared", 0].length == 0 for f in state.functions)
+
+
 def test_replay_reproduces_the_model_that_is_returned():
     rng = np.random.default_rng(4)
     x = rng.normal(size=(600, 3))
@@ -193,3 +237,13 @@ def test_noise_cannot_shrink_below_the_resolution_of_the_target():
     y = np.round(2 * x[:, 0] + rng.normal(size=len(x)))
     model, _ = path.fit(x[:300], y[:300], (x[300:450], y[300:450]), (x[450:], y[450:]), root=_params(600))
     assert model.sigma(x).min() >= 1 / np.sqrt(12) - 1e-12
+
+
+def test_uninformative_columns_leave_one_expert_without_trees():
+    y = np.random.default_rng(3).normal(size=400)
+    x = np.zeros((400, 3))
+    x[7, 1] = 1.0
+    a, b, c = _blocks(x, y, (200, 300, 400))
+    model = growing.fit(*a, validation=b, calibration=c)
+    assert model.n_experts == 1
+    np.testing.assert_allclose(model.predict(np.zeros((2, 3))), y.mean(), atol=0.2)

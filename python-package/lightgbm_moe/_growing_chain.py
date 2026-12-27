@@ -174,6 +174,8 @@ class Model:
     noise: tuple = ()
     innovation: np.ndarray | None = None
     response: tuple[tuple[int, ...], np.ndarray] | None = None
+    # Observed input range of each expert, or None. Slopes are not extended beyond it.
+    bounds: tuple = ()
 
     def __post_init__(self):
         a = self.innovation
@@ -198,11 +200,19 @@ class Model:
             return np.empty((0, self.size))
         # A pruned component can consist of just its affine leaf.
         result = np.zeros((len(x), self.size))
+        shared = {}
+        for limits in self.bounds:
+            if limits is not None and id(limits) not in shared:
+                shared[id(limits)] = np.clip(x, *limits)
+        inputs = [shared.get(id(limits), x) for limits in self.bounds] or [x] * self.size
         if self.trend is not None:
             result[:] = affine(x, self.trend)
+            for j, z in enumerate(inputs):
+                if z is not x:
+                    result[:, j] = affine(z, self.trend[:, j : j + 1])[:, 0]
         for j, tree in enumerate(self.trees):
             if tree is not None:
-                result[:, j] += tree.predict(x, num_threads=1)
+                result[:, j] += tree.predict(inputs[j], num_threads=1)
         if self.response is not None:
             cols, beta = self.response
             levels = x[:, cols]

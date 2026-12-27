@@ -255,9 +255,9 @@ def columns(name):
     return _frame(name)[3]
 
 
-def split(name, fold, seed=26120):
+def split(name, fold, *, source=load, seed=26120):
     """Group folds for test rows, then a grouped 60/20/20 division of the rest."""
-    x, y, groups = load(name)
+    x, y, groups = source(name)
     rng = np.random.default_rng([seed, sum(map(ord, name))])
     if len(y) > 6000:  # Keep whole groups until the size limit, so every method stays affordable.
         order = rng.permutation(groups.max() + 1)

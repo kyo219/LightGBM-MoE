@@ -169,6 +169,7 @@ class GrowingMoE:
             "stay": gate.stay,
             "matrix": None if gate.matrix is None else gate.matrix.tolist(),
             "history": self.history,
+            **({"bounds": [None if b is None else b.tolist() for b in self._model.bounds]} if version == 7 else {}),
             **({} if gate.scores is None else {"scores": gate.scores.record()}),
         }
 
@@ -226,8 +227,15 @@ class GrowingMoE:
                 ):
                     raise ValueError("Invalid response")
                 response = (tuple(cols), beta)
-            scores = None
+            scores, bounds = None, ()
             if data["format"] == "growing-moe-v7":
+                bounds = tuple(None if b is None else np.asarray(b, dtype=float) for b in data["bounds"])
+                if len(bounds) != len(trees) or any(
+                    b.shape != (2, width) or not np.isfinite(b).all() or (b[0] > b[1]).any()
+                    for b in bounds
+                    if b is not None
+                ):
+                    raise ValueError("Invalid input ranges")
                 if lag is not None:
                     raise ValueError("Boosted gates do not use history")
                 if data.get("scores") is not None:
@@ -276,7 +284,16 @@ class GrowingMoE:
         ):
             raise ValueError("Invalid growing model")
         return cls(
-            Model(trees, scales, Gate(cuts, table, stay, matrix, duration, scores), trend, noise, innovation, response),
+            Model(
+                trees,
+                scales,
+                Gate(cuts, table, stay, matrix, duration, scores),
+                trend,
+                noise,
+                innovation,
+                response,
+                bounds,
+            ),
             history,
             lag,
         )
