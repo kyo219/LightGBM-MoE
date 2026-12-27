@@ -93,6 +93,20 @@ def test_one_population_keeps_one_expert(name):
     np.testing.assert_allclose(model.predict_proba(x), 1.0)
 
 
+@pytest.mark.parametrize("seed", [1, 3, 9])
+def test_smooth_noise_does_not_add_experts(seed):
+    """The folds that guided growth favour a mixture here. Rows kept out of it do not."""
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(1200, 4))
+    sd = 0.3 + 0.9 / (1 + np.exp(-3 * x[:, 2]))
+    y = 2 * x[:, 0] + np.sin(2 * x[:, 1]) + sd * rng.normal(size=len(x))
+    block = np.repeat(np.arange(3), (700, 250, 250))
+    history = []
+    assert not path._divide(path._Problem(x, y, block, _params(len(y))), history)
+    assert history[-1]["action"] == "confirm"
+    assert history[-1]["count"] > 1
+
+
 def test_random_assignments_reach_the_same_populations():
     rng = np.random.default_rng(3)
     x = rng.normal(size=(900, 4))

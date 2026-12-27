@@ -13,6 +13,8 @@ are settled while experts are still affine, and only then are trees added.
 The three labelled blocks serve as folds. Copy b never trains on block b and is
 the only one to predict it, so no row's own residual shrinks before its
 responsibility is computed. Held-out likelihood accepts or rejects every tree.
+Whether to have several experts at all is decided first, on rows kept out of
+both candidates, because those hundreds of decisions reuse the same folds.
 The accepted steps are recorded and replayed once on all rows to give one model.
 """
 
@@ -30,6 +32,8 @@ LIMIT = 5
 STARTS = 3
 # As many trees as the early stopping of the ordinary root waits for.
 PATIENCE = 35
+# Parts of the rows that take turns to judge whether experts are needed.
+RESERVES = 5
 LOOKAHEAD = ("shared", "mean")
 _COMMON = {"verbosity": -1, "num_threads": 1, "force_col_wise": True}
 
@@ -491,14 +495,13 @@ def _grow(state, *, rounds=300):
     return score, movement, float(np.abs(state.gamma - start).sum() / (2 * len(start)))
 
 
-def _supported(richer, simpler, value, score, *, penalty=0.0):
-    """Compare two finished states on rows neither has used. Return the gain in likelihood and the verdict.
+def _supported(value, squares, score, simpler):
+    """Compare the log densities and squared errors of a richer and a simpler model on the same rows.
 
     A sharper density can hide a worse mean, so squared error must not rise beyond its variation across rows.
     """
     gain = _gain(value - score)
-    harm = _gain(richer.squares() - simpler.squares())
-    return gain, bool(gain > penalty and harm <= 0)
+    return gain, bool(gain > 0 and _gain(squares - simpler) <= 0)
 
 
 def _alone(problem, trunk, history):
@@ -515,7 +518,7 @@ def _alone(problem, trunk, history):
     main.fit_lines()
     main.recalibrate()
     results = [(state, *_grow(state)) for state in (plain, main)]
-    gain, keep = _supported(main, plain, results[1][1], results[0][1])
+    gain, keep = _supported(results[1][1], main.squares(), results[0][1], plain.squares())
     history.append({"action": "main", "count": 1, "gain": gain, "accepted": keep})
     return results[int(keep)]
 
@@ -579,6 +582,57 @@ def _freeze(state):
     return Model(trees, scales, gate, state.coef[:, alive].copy(), noise, bounds=(state.bounds[0],) * len(alive))
 
 
+def _mixture(problem, trunk, history):
+    """Grow a mixture without comparing it with one expert. None if no split survives."""
+    state = _discover(problem, trunk, history)
+    if state.size == 1:
+        return None
+    score, movement, moved = _grow(state)
+    _prune(state, score, history)
+    return (state, score, movement, moved) if len(state.alive) > 1 else None
+
+
+def _density(model, x, y):
+    """Log density and squared error of a finished model on rows it never saw."""
+    prior, means, sigma = model.gate.probabilities(x), model.means(x), model.sigma(x)
+    density = -0.5 * np.log(2 * np.pi) - np.log(sigma) - 0.5 * ((y[:, None] - means) / sigma) ** 2
+    return logsumexp(density, b=prior, axis=1), ((prior * means).sum(1) - y) ** 2
+
+
+def _trial(problem, history, parts):
+    """Each part of the rows scores a mixture and one expert grown on the rest."""
+    n = len(problem.y)
+    part = np.random.default_rng(1).permutation(n) * RESERVES // n
+    rich, simple = np.zeros((2, n)), np.zeros((2, n))
+    counts = []
+    for r in parts:
+        out = part == r
+        rest = replace(problem, x=problem.x[~out], y=problem.y[~out], block=problem.block[~out])
+        trunk = _effects(rest)
+        found = _mixture(rest, trunk, history)
+        counts.append(1 if found is None else len(found[0].alive))
+        if found is not None:
+            one = _alone(rest, trunk, history)[0]
+            for scores, state in ((rich, found[0]), (simple, one)):
+                model = _freeze(_replay(rest, state.tape, state.size))
+                scores[:, out] = _density(model, problem.x[out], problem.y[out])
+    used = np.isin(part, list(parts))
+    return rich[:, used], simple[:, used], max(counts)
+
+
+def _divide(problem, history):
+    """Decide on rows kept out of every step whether experts are worth their cost.
+
+    Growth keeps whatever raises the held-out likelihood, hundreds of times over on the same
+    rows. That value is optimistic, and more so for a mixture, which has more to choose from.
+    Every row takes its turn as a judge, so a small table does not depend on a handful of them.
+    """
+    rich, simple, count = _trial(problem, history, range(RESERVES))
+    gain, keep = _supported(*rich, *simple)
+    history.append({"action": "confirm", "count": count, "gain": gain, "accepted": keep})
+    return keep
+
+
 def fit(x, y, validation, calibration, *, root):
     """Return one mixture and its training record. Row order within a block carries no information."""
     v, t = validation
@@ -586,19 +640,12 @@ def fit(x, y, validation, calibration, *, root):
     block = np.repeat(np.arange(3), [len(y), len(t), len(target)])
     problem = _Problem(np.vstack([x, v, c]), np.concatenate([y, t, target]), block, root)
     history = []
+    divide = _divide(problem, history)
+    # The verdict is final. Its rows then join the others, and one model is grown on all of them.
     trunk = _effects(problem)
     history.append({"action": "effects", "trees": trunk[0], "accepted": True})
-    selected, score, movement, moved = _alone(problem, trunk, history)
-    mixture = _discover(problem, trunk, history)
-    if mixture.size > 1:
-        value, path, change = _grow(mixture)
-        value = _prune(mixture, value, history)
-        # Trees and conditional noise of one expert may already explain what the split was for.
-        gain, keep = _supported(mixture, selected, value, score, penalty=2 * np.log(len(block)))
-        keep = keep and len(mixture.alive) > 1
-        history.append({"action": "confirm", "count": len(mixture.alive), "gain": gain, "accepted": keep})
-        if keep:
-            selected, movement, moved = mixture, path, change
+    grown = _mixture(problem, trunk, history) if divide else None
+    selected, _, movement, moved = grown or _alone(problem, trunk, history)
     final = _replay(problem, selected.tape, selected.size)
     model = _freeze(final)
     history.append(
