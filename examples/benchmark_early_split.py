@@ -89,8 +89,28 @@ def grow(x, y, v, t):
     return root, watch
 
 
-def branch(proposal, root, x, y, parts):
-    a, b, c, _ = parts
+def mse(model, x, y):
+    return np.mean(((model.means(x) * model.gate.probabilities(x)).sum(1) - y) ** 2)
+
+
+def rejection(parent, px, child, cx, y, parts, ref):
+    """Test a structural change on the same rows, with the parent's own inputs."""
+    for label, ix in zip(("validation", "confirmation"), parts[1:3], strict=True):
+        delta = tr._evaluate(child, cx[ix], y[ix], ref) - tr._evaluate(
+            parent, px[ix], y[ix], ref
+        )
+        penalty = 2 * np.log1p(len(ix)) if label == "validation" else 0.0
+        if tr._gain(delta) <= penalty or mse(child, cx[ix], y[ix]) > mse(
+            parent, px[ix], y[ix]
+        ):
+            return label
+    return None
+
+
+def branch(proposal, root, x, y, parts, *, root_x=None):
+    if root_x is None:
+        root_x = x
+    a, b, _, _ = parts
     if proposal is None:
         return root, "absent", 0
     cuts, side = proposal
@@ -102,13 +122,9 @@ def branch(proposal, root, x, y, parts):
     )
     if model is None:
         return root, "collapsed", 0
-    for label, ix in (("validation", b), ("confirmation", c)):
-        delta = tr._evaluate(model, x[ix], y[ix], ref) - tr._evaluate(
-            root, x[ix], y[ix], ref
-        )
-        penalty = 2 * np.log1p(len(ix)) if label == "validation" else 0.0
-        if tr._gain(delta) <= penalty or tr._reduction(root, model, x[ix], y[ix]) < 0:
-            return root, label, len(movement)
+    reason = rejection(root, root_x, model, x, y, parts, ref)
+    if reason:
+        return root, reason, len(movement)
     return model, "accepted", len(movement)
 
 
