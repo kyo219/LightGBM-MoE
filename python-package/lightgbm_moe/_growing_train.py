@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy.special import logsumexp
 
+from . import _growing_path as path
 from ._growing_chain import Gate, Model, affine, cells, directional, expectation, maximize
 from ._growing_duration import attach, duration_split
 from ._growing_innovation import _clone_lag, _innovations, _lag_split
@@ -984,8 +985,26 @@ def _level(model, col):
     return replace(model, trend=trend)
 
 
+def _ordered(model, x, y):
+    """Check on later rows whether remembering the previous state improves the issued density."""
+    if not model.gate.temporal:
+        return False
+    error, sigma = model.errors(x, y)
+    emissions = _log_density(error, sigma)
+    q = model.gate.probabilities(x)
+    _, _, causal = model.gate.infer(q, emissions)
+    return _gain(causal - logsumexp(emissions + np.log(q), axis=1)) > 0
+
+
+def _independent(model, x, y, calibration, *, temporal):
+    """Rows are treated as independent unless history, a recurring state or lagged errors helped."""
+    if temporal or has_history(x) or _offset_column(x, y) is not None or _ordered(model, *calibration):
+        return False
+    return np.ptp(y) > 0
+
+
 def discover(x, y, validation, calibration):
-    """Select one structure, then relearn its trees using all labelled blocks."""
+    """Look for dependence on row order first. Independent rows then grow along a complexity path."""
     col = _offset_column(x, y)
     v, t = validation
     c, target = calibration
@@ -1007,6 +1026,11 @@ def discover(x, y, validation, calibration):
     fitted = replace(fitted, response=law)
     shift = None if structure.trend is not None else prior_shift(fitted, validation, calibration, history=history)
     duration = duration_split(shifted(fitted, shift), x, y, validation, calibration, history=history, limit=LIMIT)
+    temporal = any(item is not None for item in (innovation, split, law, shift, duration))
+    # The three blocks serve as folds, so only their total size matters.
+    if len(y) + len(t) + len(target) >= 100 and _independent(structure, x, y, (c, d), temporal=temporal):
+        model, steps = path.fit(x, y, validation, calibration, root=_params(len(y) + len(t) + len(target)))
+        return model, [dict(event, stage="order") for event in history] + steps
     all_x, all_y = np.vstack([x, v, c]), np.concatenate([a, b, d])
     incumbent = structure if local is None else local[0]
     model, movement = _finalize(incumbent, all_x, all_y, train_size=len(x), length=history[0]["trees"])

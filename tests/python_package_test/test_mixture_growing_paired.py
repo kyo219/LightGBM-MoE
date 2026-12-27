@@ -58,6 +58,8 @@ def test_late_partition_recovers_without_initial_pair(monkeypatch):
         return (edit for edit in edits(*args) if edit.seed != "paired")
 
     monkeypatch.setattr(train, "_edits", withhold)
+    # The final relearning of independent rows has its own tests. This one follows the older search.
+    monkeypatch.setattr(train, "_independent", lambda *_, **__: False)
     rng = np.random.default_rng(14308)
     x = rng.normal(size=(6000, 5))
     group = x[:, 0] * x[:, 2] < 0

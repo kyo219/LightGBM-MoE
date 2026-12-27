@@ -20,6 +20,9 @@ class VarianceTree:
             leaf[(leaf == left) & (x[:, j] > cut)] = right
         return leaf
 
+    def values(self, x):
+        return self.levels[self.leaves(x)]
+
     def record(self):
         return {"rules": self.rules, "levels": self.levels.tolist()}
 
@@ -47,7 +50,7 @@ def conditional(x, scales, noise):
     result = np.broadcast_to(scales, (len(x), len(scales))).copy()
     for k, tree in enumerate(noise):
         if tree is not None:
-            result[:, k] = tree.levels[tree.leaves(x)]
+            result[:, k] = tree.values(x)
     return result
 
 

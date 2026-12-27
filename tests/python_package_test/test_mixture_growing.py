@@ -7,7 +7,7 @@ import json
 import lightgbm_moe as lgb
 import numpy as np
 import pytest
-from lightgbm_moe import growing
+from lightgbm_moe import _growing_train, growing
 from lightgbm_moe._growing_chain import Gate, Model, cells, maximize
 from lightgbm_moe._growing_train import WINDOW, _edits, _params, _split
 
@@ -81,6 +81,9 @@ def test_gate_posterior_and_copy_counts_agree_with_enumeration():
 
 
 def test_one_root_is_an_ordinary_lightgbm(monkeypatch):
+    # Independent rows now leave this search. Check the root it still uses for sequences.
+    monkeypatch.setattr(_growing_train, "_independent", lambda *_, **__: False)
+
     def forbidden(*args, **kwargs):
         raise AssertionError("The automatic portfolio must not run")
 

@@ -1,0 +1,550 @@
+"""Grow a mixture along a path of increasing complexity, for rows without temporal dependence.
+
+Flexible experts can explain almost any assignment of rows, so EM started from
+fully grown trees keeps whatever assignment it is given. Here responsibilities
+are settled while experts are still affine, and only then are trees added.
+
+1. Shared main effects. Single-feature trees cannot encode an interaction, so
+   they remove common structure without absorbing a population contrast.
+2. Affine experts with a boosted gate. Split, run EM, keep a split if it helps.
+3. Trees. A shared tree, one tree per expert, one per log variance and one per
+   gate score are proposed in every round, followed by an E-step.
+
+The three labelled blocks serve as folds. Copy b never trains on block b and is
+the only one to predict it, so no row's own residual shrinks before its
+responsibility is computed. Held-out likelihood accepts or rejects every tree.
+The accepted steps are recorded and replayed once on all rows to give one model.
+"""
+
+from dataclasses import dataclass, replace
+
+import numpy as np
+from scipy.special import logsumexp, softmax
+
+from ._growing_chain import Gate, Model
+from ._growing_scores import _gain
+from .basic import Booster, Dataset
+from .engine import train
+
+LIMIT = 5
+STARTS = 3
+PATIENCE = 8
+_COMMON = {"verbosity": -1, "num_threads": 1, "force_col_wise": True}
+
+
+def _text(booster):
+    return booster.model_to_string(num_iteration=-1)
+
+
+def merge(boosters):
+    """Concatenate additive ensembles into one ordinary booster."""
+    boosters = [b for b in boosters if b is not None and b.num_trees()]
+    if not boosters:
+        return None
+    trees, frame = [], None
+    for booster in boosters:
+        head, rest = _text(booster).split("\nTree=0\n", 1)
+        body, tail = rest.split("end of trees", 1)
+        frame = frame or (head, tail)
+        blocks = ("Tree=0\n" + body).split("Tree=")[1:]
+        trees += [block.split("\n", 1)[1] for block in blocks]
+    trees = [f"Tree={i}\n{tree}" for i, tree in enumerate(trees)]
+    sizes = "tree_sizes=" + " ".join(str(len(tree.encode())) for tree in trees)
+    head = "\n".join(sizes if line.startswith("tree_sizes=") else line for line in frame[0].split("\n"))
+    return Booster(model_str=head + "\n" + "".join(trees) + "end of trees" + frame[1])
+
+
+def _raw(booster, x):
+    return np.zeros(len(x)) if booster is None else booster.predict(x, num_threads=1)
+
+
+@dataclass(frozen=True)
+class LogVariance:
+    """An expert's conditional noise, with an additive model for log(sigma**2)."""
+
+    base: float
+    tree: Booster | None
+    floor: float
+
+    @property
+    def rules(self):
+        return () if self.tree is None else range(self.tree.num_trees())
+
+    def values(self, x):
+        return np.exp(np.maximum(self.base + _raw(self.tree, x), self.floor) / 2)
+
+    def record(self):
+        return {"base": self.base, "floor": self.floor, "tree": None if self.tree is None else _text(self.tree)}
+
+    @classmethod
+    def restore(cls, data, width):
+        tree = None if data["tree"] is None else Booster(model_str=data["tree"])
+        base, floor = float(data["base"]), float(data["floor"])
+        if not np.isfinite([base, floor]).all() or (tree is not None and tree.num_feature() != width):
+            raise ValueError("Invalid log variance")
+        return cls(base, tree, floor)
+
+
+@dataclass(frozen=True)
+class Scores:
+    """Boosted gate scores. mixing maps learned states to the active ones after online revisions."""
+
+    base: np.ndarray
+    trees: tuple
+    mixing: np.ndarray
+
+    def probabilities(self, x):
+        logits = self.base + np.column_stack([_raw(b, x) for b in self.trees])
+        p = np.maximum(softmax(logits, axis=1), np.finfo(float).tiny) @ self.mixing
+        return p / p.sum(1, keepdims=True)
+
+    def admit(self, keep, share):
+        """Keep the odds among incumbents and reserve a fixed share for a new state."""
+        kept = self.mixing[:, keep]
+        return replace(self, mixing=np.column_stack([kept, kept.sum(1) * share / (1 - share)]))
+
+    def record(self):
+        return {
+            "base": self.base.tolist(),
+            "mixing": self.mixing.tolist(),
+            "trees": [None if b is None else _text(b) for b in self.trees],
+        }
+
+    @classmethod
+    def restore(cls, data, width, size):
+        base, mixing = (np.asarray(data[k], dtype=float) for k in ("base", "mixing"))
+        trees = tuple(None if s is None else Booster(model_str=s) for s in data["trees"])
+        if (
+            base.shape != (len(trees),)
+            or mixing.shape != (len(trees), size)
+            or not np.isfinite(base).all()
+            or not np.isfinite(mixing).all()
+            or (mixing < 0).any()
+            or any(b.num_feature() != width for b in trees if b is not None)
+        ):
+            raise ValueError("Invalid gate scores")
+        return cls(base, trees, mixing)
+
+
+class _Additive:
+    """Boost on caller-supplied gradients. The caller owns predictions and may withdraw the last tree."""
+
+    def __init__(self, data, x, params):
+        self.data, self.x, self.params = data, x, params
+        self.booster, self.added = None, False
+
+    def step(self, gradient, hessian):
+        def objective(*_):
+            return gradient, hessian
+
+        start = 0
+        if self.booster is None:
+            params = dict(self.params, objective=objective)
+            self.booster = train(params, self.data, num_boost_round=1, keep_training_booster=True)
+        else:
+            start = self.booster.current_iteration()
+            self.booster.update(fobj=objective)
+        self.added = self.booster.current_iteration() > start
+        if not self.added:
+            return np.zeros(len(self.x))
+        return self.booster.predict(self.x, start_iteration=start, num_iteration=1, num_threads=1)
+
+    def withdraw(self):
+        if self.added:
+            self.booster.rollback_one_iter()
+            self.added = False
+
+
+def _parameters(n, width, root):
+    small = dict(_COMMON, min_data_in_leaf=min(20, max(4, n // 100)), lambda_l2=1.0)
+    return {
+        "effect": dict(small, num_leaves=8, learning_rate=0.15, interaction_constraints=[[j] for j in range(width)]),
+        "shared": root,
+        "mean": dict(small, num_leaves=8, learning_rate=0.1),
+        "noise": dict(small, num_leaves=4, learning_rate=0.1, min_sum_hessian_in_leaf=5.0),
+        "gate": dict(small, num_leaves=4, learning_rate=0.3, min_sum_hessian_in_leaf=1.0),
+    }
+
+
+class _State:
+    """Means, log variances and gate scores of every copy, on every row.
+
+    Arrays have shape (copies, rows, experts). fits[c] lists the rows copy c may
+    train on. Copy block[i] issues the held-out prediction for row i.
+    """
+
+    def __init__(self, x, y, block, *, gamma, params, fits):
+        self.x, self.y, self.block, self.gamma, self.params, self.fits = x, y, block, gamma, params, fits
+        self.rows = np.arange(len(y))
+        self.size = gamma.shape[1]
+        shape = (len(fits), len(y), self.size)
+        width = x.shape[1] if x.shape[1] <= len(y) // 8 else 0
+        self.center, self.scale = x.mean(0), x.std(0)
+        self.scale[self.scale < 1e-10] = 1
+        self.z = ((x - self.center) / self.scale)[:, :width]
+        total = np.log(max(y.var(), 1e-300))
+        # Neither a near-perfect fit nor the rounding of the target identifies a smaller noise level.
+        gap = np.median(np.diff(np.unique(y))) if np.ptp(y) else 0.0
+        self.floor = np.log(max(0.015**2 * np.exp(total), gap**2 / 12))
+        self.mean, self.line = np.zeros(shape), np.zeros(shape)
+        self.level = np.full(self.size, total)
+        self.noise = np.full(shape, total)
+        self.base = np.log(gamma.mean(0))
+        self.score = np.broadcast_to(self.base, shape).copy()
+        self.coef = np.zeros((x.shape[1] + 1, self.size))
+        self.alive = list(range(self.size))
+        self.functions = [{} for _ in fits]
+        self.data = [{} for _ in fits]
+        self.tape = []
+
+    def _function(self, c, kind, k):
+        if (kind, k) not in self.functions[c]:
+            params = self.params[kind]
+            key = bool(params.get("linear_tree"))
+            if key not in self.data[c]:
+                rows = self.fits[c]
+                self.data[c][key] = Dataset(self.x[rows], label=self.y[rows], params=params)
+            self.functions[c][kind, k] = _Additive(self.data[c][key], self.x, params)
+        return self.functions[c][kind, k]
+
+    def held(self, values):
+        return values[self.block, self.rows]
+
+    def joint(self):
+        noise = self.held(self.noise)
+        error = self.y[:, None] - self.held(self.mean)
+        score = self.held(self.score)
+        density = -0.5 * (np.log(2 * np.pi) + noise + error**2 * np.exp(-noise))
+        return density + score - logsumexp(score, axis=1, keepdims=True)
+
+    def likelihood(self):
+        return logsumexp(self.joint(), axis=1)
+
+    def expect(self):
+        previous = self.gamma
+        self.gamma = softmax(self.joint(), axis=1)
+        return float(np.abs(self.gamma - previous).sum() / (2 * len(self.y)))
+
+    def _precision(self, c):
+        rows = self.fits[c]
+        gamma = self.gamma[rows]
+        weight = gamma * np.exp(-self.noise[c, rows])
+        # Rescale to keep each expert's mass in units of rows, as regularization expects.
+        return rows, gamma, weight * (gamma.sum(0) / np.maximum(weight.sum(0), 1e-300)), weight
+
+    def fit_lines(self):
+        """Replace every affine leaf by its weighted ridge solution given all trees so far."""
+        self.tape.append(("lines", self.gamma, None))
+        for c in range(len(self.fits)):
+            rows, _, weight, _ = self._precision(c)
+            self.mean[c] -= self.line[c]
+            z = self.z[rows]
+            for k in self.alive:
+                w = weight[:, k]
+                target = self.y[rows] - self.mean[c, rows, k]
+                total = max(w.sum(), 1e-300)
+                origin, middle = w @ z / total, w @ target / total
+                design = z - origin
+                rhs = design.T * w
+                gram = rhs @ design
+                gram.flat[:: len(gram) + 1] += 1.0
+                slope = np.linalg.solve(gram, rhs @ (target - middle)) if len(gram) else np.empty(0)
+                start = middle - origin @ slope
+                self.line[c, :, k] = start + self.z @ slope
+                # Only the last copy is read back, after a replay on all rows.
+                raw = np.zeros(self.x.shape[1])
+                raw[: len(slope)] = slope / self.scale[: len(slope)]
+                self.coef[:, k] = np.r_[start - self.center @ raw, raw]
+            self.mean[c] += self.line[c]
+
+    def recalibrate(self, shift=None):
+        """Match each expert's noise level to its held-out errors. Replay passes the recorded shift."""
+        if shift is None:
+            error = self.y[:, None] - self.held(self.mean)
+            ratio = (self.gamma * error**2 * np.exp(-self.held(self.noise))).sum(0)
+            shift = np.log((ratio + 2) / (self.gamma.sum(0) + 2))
+        self.tape.append(("level", None, shift))
+        self.level = self.level + shift
+        self.noise = np.maximum(self.noise + shift, self.floor)
+
+    def boost(self, kind, k=0):
+        """Add one tree of the given kind to every copy."""
+        self.tape.append((kind, self.gamma, k))
+        change = np.empty(self.mean.shape[:2])
+        for c in range(len(self.fits)):
+            rows, gamma, weight, raw = self._precision(c)
+            if kind in ("effect", "shared"):
+                scale = len(rows) / raw.sum()
+                error = self.y[rows, None] - self.mean[c, rows]
+                gradient, hessian = -scale * (raw * error).sum(1), scale * raw.sum(1)
+            elif kind == "mean":
+                hessian = weight[:, k]
+                gradient = -hessian * (self.y[rows] - self.mean[c, rows, k])
+            elif kind == "noise":
+                hessian = 0.5 * gamma[:, k]
+                ratio = (self.y[rows] - self.mean[c, rows, k]) ** 2 * np.exp(-self.noise[c, rows, k])
+                # One shock must not dictate a leaf.
+                gradient = hessian * (1 - np.minimum(ratio, 25))
+            else:
+                p = softmax(self.score[c, rows], axis=1)[:, k]
+                gradient, hessian = p - gamma[:, k], p * (1 - p) + 1e-6
+            change[c] = self._function(c, kind, k).step(gradient, hessian)
+        if kind in ("effect", "shared"):
+            self.mean = self.mean + change[:, :, None]
+            return
+        name = {"mean": "mean", "noise": "noise", "gate": "score"}[kind]
+        values = getattr(self, name).copy()
+        values[:, :, k] += change
+        if kind == "noise":
+            values = np.maximum(values, self.floor)
+        setattr(self, name, values)
+
+    def attempt(self, kind, k, before):
+        """Keep the next tree only if held-out likelihood improves."""
+        saved = self.mean, self.noise, self.score
+        self.boost(kind, k)
+        after = self.likelihood()
+        if after.sum() > before.sum():
+            return after, True
+        self.mean, self.noise, self.score = saved
+        self.tape.pop()
+        for functions in self.functions:
+            functions[kind, k].withdraw()
+        return before, False
+
+    def gates(self):
+        """Two states need one score. The softmax otherwise uses one per state."""
+        if len(self.alive) == 1:
+            return []
+        return self.alive[1:] if len(self.alive) == 2 else self.alive
+
+    def drop(self, k):
+        self.tape.append(("drop", None, k))
+        self.alive = [j for j in self.alive if j != k]
+        self.score = self.score.copy()
+        self.score[:, :, k] = -np.inf
+
+
+@dataclass(frozen=True)
+class _Problem:
+    """Labelled rows, the block of each row and the settings of the ordinary root."""
+
+    x: np.ndarray
+    y: np.ndarray
+    block: np.ndarray
+    root: dict
+
+    def state(self, gamma, *, final=False):
+        n = len(self.y)
+        fits = [np.arange(n)] if final else [np.flatnonzero(self.block != b) for b in range(3)]
+        params = _parameters(n, self.x.shape[1], self.root)
+        return _State(self.x, self.y, self.block, gamma=gamma, params=params, fits=fits)
+
+
+def _effects(problem):
+    """Shared main effects of one expert, stopped by held-out likelihood."""
+    state = problem.state(np.ones((len(problem.y), 1)))
+    state.fit_lines()
+    state.recalibrate()
+    best = state.likelihood().sum(), 0, len(state.tape), state.mean, state.noise, state.level
+    for n in range(1, 301):
+        state.boost("effect")
+        state.recalibrate()
+        value = state.likelihood().sum()
+        if value > best[0]:
+            best = value, n, len(state.tape), state.mean, state.noise, state.level
+        elif n - best[1] >= 10:
+            break
+    _, n, stop, mean, noise, level = best
+    return n, state.tape[:stop], mean, noise, level
+
+
+def _begin(problem, trunk, gamma):
+    n, tape, mean, noise, level = trunk
+    state = problem.state(gamma)
+    state.effects, state.tape = n, list(tape)
+    state.mean = np.repeat(mean, state.size, axis=2)
+    state.noise = np.repeat(noise, state.size, axis=2)
+    state.level = np.repeat(level, state.size)
+    return state
+
+
+def _settle(state, steps):
+    """EM while experts are affine. The shared effects follow the current assignment."""
+    for _ in range(steps):
+        state.fit_lines()
+        state.recalibrate()
+        for k in state.gates():
+            state.boost("gate", k)
+        state.expect()
+        if state.effects:
+            state.boost("effect")
+            state.recalibrate()
+        if state.gamma.sum(0).min() < 20:
+            return None
+    return state.likelihood()
+
+
+def _converge(state):
+    """Continue EM until ten steps no longer add appreciable held-out likelihood."""
+    score = state.likelihood()
+    for _ in range(30):
+        value = _settle(state, 10)
+        if value is None or value.sum() < score.sum() + 2:
+            return value
+        score = value
+    return score
+
+
+def _discover(problem, trunk, history):
+    """Add affine experts one at a time, from assignments drawn at random within a parent."""
+    n = len(problem.y)
+    rng = np.random.default_rng(0)
+    current = _begin(problem, trunk, np.ones((n, 1)))
+    current.fit_lines()
+    current.recalibrate()
+    score = current.likelihood()
+    while current.size < LIMIT:
+        best = None
+        for parent in [0] * STARTS if current.size == 1 else range(current.size):
+            child = current.gamma[:, parent] * rng.random(n)
+            gamma = np.column_stack([current.gamma, child])
+            gamma[:, parent] -= child
+            trial = _begin(problem, trunk, gamma)
+            value = _settle(trial, 15)
+            if value is not None and (best is None or value.sum() > best[0]):
+                best = value.sum(), parent, gamma, trial
+        if best is None:
+            break
+        _, parent, seed, trial = best
+        value = _converge(trial)
+        if value is None:
+            break
+        gain = _gain(value - score)
+        keep = gain > 2 * np.log(n)
+        event = {"action": "split", "seed": "affine", "parent": parent, "count": current.size, "gain": gain}
+        event["reassigned"] = float((trial.gamma.argmax(1) != seed.argmax(1)).mean())
+        history.append(dict(event, accepted=bool(keep), rounds=0, mass=trial.gamma.sum(0).tolist()))
+        if not keep:
+            break
+        current, score = trial, value
+    return current
+
+
+def _grow(state, *, rounds=300):
+    """Propose one tree per component and round. A component stops after repeated rejections."""
+    kinds = [("shared", 0)]
+    if state.size > 1:
+        kinds += [("mean", k) for k in range(state.size)]
+    kinds += [("noise", k) for k in range(state.size)] + [("gate", k) for k in state.gates()]
+    misses = dict.fromkeys(kinds, 0)
+    score = state.likelihood()
+    start, movement = state.gamma, []
+    for _ in range(rounds):
+        active = [item for item in kinds if misses[item] < PATIENCE]
+        if not active:
+            break
+        for item in active:
+            score, kept = state.attempt(*item, score)
+            misses[item] = 0 if kept else misses[item] + 1
+        movement.append(state.expect())
+    return score, movement, float(np.abs(state.gamma - start).sum() / (2 * len(start)))
+
+
+def _prune(state, score, history):
+    """Remove an expert whose absence costs less than the evidence required to add it."""
+    while len(state.alive) > 1:
+        losses = {}
+        joint = state.joint()
+        for k in state.alive:
+            prior = state.held(state.score)
+            prior = np.exp(prior[:, k] - logsumexp(prior, axis=1))
+            rest = [j for j in state.alive if j != k]
+            losses[k] = logsumexp(joint[:, rest], axis=1) - np.log(np.maximum(1 - prior, 1e-300)) - score
+        k = max(losses, key=lambda j: losses[j].sum())
+        if losses[k].sum() < -2 * np.log(len(score)):
+            break
+        state.drop(k)
+        score = score + losses[k]
+        state.expect()
+        history.append(
+            {"action": "delete", "seed": "prune", "parent": k, "gain": float(losses[k].sum()), "accepted": True}
+        )
+    return score
+
+
+def _replay(problem, tape, size):
+    """Repeat the accepted steps on all rows with the recorded held-out responsibilities."""
+    first = next(gamma for _, gamma, _ in tape if gamma is not None and gamma.shape[1] == size)
+    state = problem.state(first, final=True)
+    state.block = np.zeros(len(problem.y), dtype=int)
+    for kind, gamma, value in tape:
+        if gamma is not None:
+            # Shared main effects were first grown for one expert.
+            state.gamma = np.repeat(gamma, size, axis=1) / size if gamma.shape[1] < size else gamma
+        if kind == "lines":
+            state.fit_lines()
+        elif kind == "level":
+            state.recalibrate(np.broadcast_to(value, (size,)))
+        elif kind == "drop":
+            state.drop(value)
+        else:
+            state.boost(kind, value)
+    return state
+
+
+def _freeze(state):
+    functions = {key: f.booster for key, f in state.functions[0].items()}
+    shared = [functions.get((kind, 0)) for kind in ("effect", "shared")]
+    alive = state.alive
+    trees = tuple(merge([*shared, functions.get(("mean", k))]) for k in alive)
+    noise = tuple(LogVariance(float(state.level[k]), merge([functions.get(("noise", k))]), state.floor) for k in alive)
+    marginal = state.gamma[:, alive].mean(0)
+    scales = np.sqrt((state.gamma[:, alive] * np.exp(state.noise[0][:, alive])).mean(0) / marginal)
+    scores = None
+    if len(alive) > 1:
+        scores = Scores(
+            state.base[alive], tuple(merge([functions.get(("gate", k))]) for k in alive), np.eye(len(alive))
+        )
+    gate = Gate((), marginal[None] / marginal.sum(), 0.0, scores=scores)
+    return Model(trees, scales, gate, state.coef[:, alive].copy(), noise)
+
+
+def fit(x, y, validation, calibration, *, root):
+    """Return one mixture and its training record. Row order within a block carries no information."""
+    v, t = validation
+    c, target = calibration
+    block = np.repeat(np.arange(3), [len(y), len(t), len(target)])
+    problem = _Problem(np.vstack([x, v, c]), np.concatenate([y, t, target]), block, root)
+    history = []
+    trunk = _effects(problem)
+    history.append({"action": "effects", "trees": trunk[0], "accepted": True})
+    single = _begin(problem, trunk, np.ones((len(block), 1)))
+    single.fit_lines()
+    single.recalibrate()
+    score, movement, moved = _grow(single)
+    selected = single
+    mixture = _discover(problem, trunk, history)
+    if mixture.size > 1:
+        value, path, change = _grow(mixture)
+        value = _prune(mixture, value, history)
+        # Trees and conditional noise of one expert may already explain what the split was for.
+        gain = _gain(value - score)
+        keep = len(mixture.alive) > 1 and gain > 2 * np.log(len(block))
+        history.append({"action": "confirm", "count": len(mixture.alive), "gain": gain, "accepted": bool(keep)})
+        if keep:
+            selected, movement, moved = mixture, path, change
+    final = _replay(problem, selected.tape, selected.size)
+    model = _freeze(final)
+    history.append(
+        {
+            "action": "refit",
+            "count": model.size,
+            "accepted": True,
+            "movement": movement,
+            "moved": moved,
+            "trees": model.lengths(),
+            "variance_splits": [len(noise.rules) for noise in model.noise],
+        }
+    )
+    return model, history

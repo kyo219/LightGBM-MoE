@@ -27,6 +27,8 @@ class Gate:
     stay: float
     matrix: np.ndarray | None = None
     duration: Duration | None = None
+    # Boosted prior scores. When present, table holds the marginal occupancy only.
+    scores: object | None = None
 
     def __post_init__(self):
         k = self.table.shape[-1]
@@ -52,6 +54,8 @@ class Gate:
         return previous * self.stay + q[0] * (1 - self.stay)
 
     def probabilities(self, x):
+        if self.scores is not None:
+            return self.scores.probabilities(x)
         return self.table[cells(self.cuts, x)]
 
     def sequence(self, x, elapsed=-1):

@@ -70,12 +70,13 @@ def _admit(gate, keep, support):
     table = table / table.sum(1, keepdims=True)
     table = np.column_stack([0.92 * table, np.full(len(table), 0.08)])
     stay = support / (1 + support)
+    scores = None if gate.scores is None else gate.scores.admit(keep, 0.08)
     timer = gate.duration
     if timer is not None:
         pos = np.flatnonzero(keep == timer.component)
         timer = replace(timer, component=int(pos[0])) if len(pos) else None
     if gate.matrix is None:
-        return Gate(gate.cuts, table, stay, duration=timer)
+        return Gate(gate.cuts, table, stay, duration=timer, scores=scores)
     transition = gate.matrix[np.ix_(keep, keep)]
     transition /= transition.sum(1, keepdims=True)
     matrix = np.tile((1 - stay) * table, (len(keep) + 1, 1))

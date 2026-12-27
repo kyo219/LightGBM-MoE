@@ -11,6 +11,7 @@ from ._growing_chain import Gate, Model
 from ._growing_duration import Duration
 from ._growing_memory import design, linked, original, prepare
 from ._growing_online import CHECKPOINTS, mature, revise
+from ._growing_path import LogVariance, Scores
 from ._growing_train import LIMIT, WINDOW, discover
 from ._growing_variance import VarianceTree
 from ._switching import PredictiveDistribution, _log_density, _targets
@@ -143,7 +144,9 @@ class GrowingMoE:
     def _record(self):
         gate = self._model.gate
         version = 3
-        if gate.duration is not None:
+        if gate.scores is not None or any(isinstance(tree, LogVariance) for tree in self._model.noise):
+            version = 7
+        elif gate.duration is not None:
             version = 6
         elif self._model.response is not None:
             version = 5
@@ -166,6 +169,7 @@ class GrowingMoE:
             "stay": gate.stay,
             "matrix": None if gate.matrix is None else gate.matrix.tolist(),
             "history": self.history,
+            **({} if gate.scores is None else {"scores": gate.scores.record()}),
         }
 
     @classmethod
@@ -177,6 +181,7 @@ class GrowingMoE:
             "growing-moe-v4",
             "growing-moe-v5",
             "growing-moe-v6",
+            "growing-moe-v7",
         ):
             raise ValueError("Invalid growing model format")
         try:
@@ -221,8 +226,27 @@ class GrowingMoE:
                 ):
                     raise ValueError("Invalid response")
                 response = (tuple(cols), beta)
-            if data["format"] in ("growing-moe-v3", "growing-moe-v4", "growing-moe-v5", "growing-moe-v6"):
-                noise = tuple(None if r is None else VarianceTree.restore(r, inputs) for r in data["noise"])
+            scores = None
+            if data["format"] == "growing-moe-v7":
+                if lag is not None:
+                    raise ValueError("Boosted gates do not use history")
+                if data.get("scores") is not None:
+                    scores = Scores.restore(data["scores"], width, len(trees))
+            if data["format"] in (
+                "growing-moe-v3",
+                "growing-moe-v4",
+                "growing-moe-v5",
+                "growing-moe-v6",
+                "growing-moe-v7",
+            ):
+                noise = tuple(
+                    None
+                    if r is None
+                    else VarianceTree.restore(r, inputs)
+                    if "rules" in r
+                    else LogVariance.restore(r, inputs)
+                    for r in data["noise"]
+                )
             scales = np.asarray(data["scales"], dtype=float)
             cuts = tuple((j, v) for j, v in data["cuts"])
             table = np.asarray(data["table"], dtype=float)
@@ -252,7 +276,7 @@ class GrowingMoE:
         ):
             raise ValueError("Invalid growing model")
         return cls(
-            Model(trees, scales, Gate(cuts, table, stay, matrix, duration), trend, noise, innovation, response),
+            Model(trees, scales, Gate(cuts, table, stay, matrix, duration, scores), trend, noise, innovation, response),
             history,
             lag,
         )
