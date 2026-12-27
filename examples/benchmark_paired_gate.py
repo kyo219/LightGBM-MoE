@@ -54,9 +54,12 @@ def trial(job):
             x[:a], y[:a], validation=(x[a:b], y[a:b]), calibration=(x[b:c], y[b:c])
         )
 
-    with patch.object(train, "_paired_cut", return_value=None):
-        old = fit()
-    for method, m in (("v6", old), ("paired", fit())):
+    # Preserve the original comparison as new structural edits are added.
+    with patch.object(train, "_rediscover", lambda model, *args: model):
+        with patch.object(train, "_paired_cut", return_value=None):
+            old = fit()
+        paired = fit()
+    for method, m in (("v6", old), ("paired", paired)):
         p = m.predict_proba(t)
         gap = np.abs(p[group].mean(0) - p[~group].mean(0)).sum() / 2
         d = m.predict_distribution(t)

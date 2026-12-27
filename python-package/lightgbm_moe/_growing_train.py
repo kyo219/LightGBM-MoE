@@ -581,6 +581,62 @@ def _refine(current, x, y, validation, history):
     return trial if keep else current
 
 
+def _rediscover(current, x, y, validation, history):
+    """Reopen the binary partition after the shared trees have absorbed interactions."""
+    # A larger mixture may already have meaningful subgroups. Only reopen
+    # it when every row gets the same prior and no transition is in use.
+    if current.size > 2 and (current.gate.cuts or current.gate.temporal):
+        return current
+    if has_history(x) or not 2 <= x.shape[1] <= 32 or len(x) < 160:
+        return current
+    # Test for incompatible regression laws at the same affine baseline
+    # used by the M-step. Residuals of inherited trees can hide a reversal.
+    _, z, center, scale = _basis(x, history=False)
+    weights = np.ones((len(x), 1))
+    pooled = _trend(z, y, weights, center, scale)
+    joint = _paired_cut(x, y - affine(x, pooled)[:, 0])
+    if joint is None:
+        return current
+    cuts, side = joint
+    seed = _split(weights, 0, side)
+    gate = maximize(cuts, cells(cuts, x), seed, np.zeros_like(seed))
+    ref = _rms(y - y.mean())
+    trial, score, movement = _rebuild(gate, seed, x, y, validation, reference=ref)
+    if trial is None:
+        return current
+    v, t = validation
+    delta = score - _evaluate(current, v, t, ref)
+    margin = _gain(delta) - 2 * max(0, 2 - current.size) * np.log1p(len(t))
+
+    def loss(model):
+        error = t[:, None] - model.means(v)
+        return np.mean((model.gate.probabilities(v) * error).sum(1) ** 2)
+
+    reduction = float(loss(current) - loss(trial))
+    if current.size > 2:
+        # Constant priors can still encode multiple modes. Protect density
+        # separately from the squared-error term in the joint score.
+        def logp(model):
+            residual, sigma = model.errors(v, t)
+            return logsumexp(_log_density(residual, sigma) + np.log(model.gate.probabilities(v)), axis=1)
+
+        margin = min(margin, _gain(logp(trial) - logp(current)))
+    keep = bool(margin > 0 and reduction >= 0)
+    history.append(
+        {
+            "action": "rediscover",
+            "accepted": keep,
+            "gain": float(margin),
+            "reduction": reduction,
+            "movement": movement,
+            "count": current.size,
+            "cuts": cuts,
+            "rounds": len(movement),
+        }
+    )
+    return trial if keep else current
+
+
 def _prune_gate(model, x, y, validation, *, reference, history):
     """Drop input cells if, after specialization, they no longer explain redraws."""
     gate = model.gate
@@ -643,8 +699,6 @@ def _search(x, y, validation, calibration):
         current, scores = _specialize(current, scores, x, y, validation, reference=reference, history=history)
         if current.size == 1:
             break
-    if current is root:
-        return _contrast(current, root, x, y, validation, calibration=calibration, history=history), history
     if has_history(x) and current.size > 1:
         # With a lag-aware trunk, density can strongly prefer splitting
         # volatility alone. Only unshare the mean when past observations
@@ -665,6 +719,9 @@ def _search(x, y, validation, calibration):
             )
     else:
         current = _refine(current, x, y, validation, history)
+        current = _rediscover(current, x, y, validation, history)
+    if current is root:
+        return _contrast(current, root, x, y, validation, calibration=calibration, history=history), history
     current = _prune_gate(current, x, y, validation, reference=reference, history=history)
     diff = _evaluate(current, c, target, reference) - _evaluate(root, c, target, reference)
     keep = bool(_gain(diff) > 0)
