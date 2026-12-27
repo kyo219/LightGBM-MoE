@@ -74,3 +74,53 @@ def _interaction(x, residual):
     signal = (residual * direction)[:, None]
     signal -= signal.mean()
     return _groups((signal + _neighbors(signal))[:, 0], np.ones(n))
+
+
+def _paired_cut(x, residual):
+    """Propose a joint split when marginal residual scores cancel across groups."""
+    n, p = x.shape
+    if not 2 <= p <= 32 or n < 160:
+        return None
+    thresholds = np.median(x, axis=0)
+    signs = np.where(x > thresholds, 1.0, -1.0)
+    z = np.clip((x - x.mean(0)) / np.maximum(x.std(0), 1e-10), -3, 3)
+    r = np.clip(residual / max(np.sqrt(np.mean(residual**2)), 1e-12), -4, 4)
+    scores = np.column_stack([r, r**2, r[:, None] * z])
+    scores -= scores.mean(0)
+    # Screen by signal-to-noise, but rank slopes by the size of the
+    # standardized slope change. Dividing by the variability of r*z
+    # also penalizes the true slope variable when |r| grows with |z|.
+    norm = np.maximum(np.linalg.norm(scores, axis=0), 1e-10)
+    scale = norm.copy()
+    scale[2:] = norm[0] * np.maximum(z.std(0), 1e-10)
+    # A pair of median cuts supplies four cells. Look for a reversal in
+    # level, scale or slope across the two diagonals of the table.
+    minimum = np.sqrt(2 * np.log(n * p * (p - 1) * scores.shape[1]))
+    best = 0.0
+    pair = None
+    for i in range(p - 1):
+        cross = np.abs(signs[:, i + 1 :].T @ (scores * signs[:, i, None]))
+        cross = np.where(cross > minimum * norm, cross / scale, 0.0)
+        j, k = np.unravel_index(cross.argmax(), cross.shape)
+        if cross[j, k] > best:
+            best = cross[j, k]
+            pair = i, i + 1 + int(j), k
+    if pair is None:
+        return None
+    i, j, k = pair
+    # Conditional on the other axis, the interaction becomes a single
+    # change point. Refine both thresholds using only the training scores.
+    for axis, other in ((i, j), (j, i), (i, j)):
+        order = np.argsort(x[:, axis], kind="stable")
+        values = x[order, axis]
+        signal = scores[order, k] * signs[order, other]
+        total = np.cumsum(signal)
+        legal = values[:-1] < values[1:]
+        strength = np.abs(2 * total[:-1] - total[-1])
+        at = np.where(legal, strength, -1).argmax()
+        thresholds[axis] = 0.5 * values[at] + 0.5 * values[at + 1]
+        signs[:, axis] = np.where(x[:, axis] > thresholds[axis], 1.0, -1.0)
+    index = (signs[:, i] > 0).astype(int) + 2 * (signs[:, j] > 0)
+    if np.bincount(index, minlength=4).min() < 40:
+        return None
+    return ((i, float(thresholds[i])), (j, float(thresholds[j]))), signs[:, i] != signs[:, j]

@@ -11,7 +11,7 @@ from ._growing_innovation import _clone_lag, _innovations, _lag_split
 from ._growing_memory import has_history, lag_column, original, paired
 from ._growing_prior import prior_shift, shifted
 from ._growing_response import response
-from ._growing_scores import _gain, _groups, _interaction, _neighbors, _split
+from ._growing_scores import _gain, _groups, _interaction, _neighbors, _paired_cut, _split
 from ._growing_variance import conditional, estimate, grow, partitions, precision
 from ._switching import _log_density, _rms
 from .basic import Booster, Dataset
@@ -198,6 +198,11 @@ def _edits(model, x, y):
     gamma, _ = expectation(gate, cells(gate.cuts, x), residual, sigma)
     standardized = residual / sigma if model.noise else residual
     if model.size < LIMIT:
+        if model.size == 1 and not has_history(x):
+            joint = _paired_cut(x, standardized[:, 0])
+            if joint is not None:
+                cuts, side = joint
+                yield _Edit("split", "paired", 0, model.trees * 2, _split(gamma, 0, side), cuts, 0.0)
         priority = (gamma * residual**2).sum(0)
         for j in map(int, np.argsort(-priority)[:2]):
             if gamma[:, j].sum() < 100 or priority[j] <= 1e-18:
