@@ -161,16 +161,16 @@ def portfolio(x, y, parts, state):
 
 
 def shipped(x, y, parts, state):
-    """growing.fit as released, including its own decision about row order."""
-    a, b, c = blocks(x, y, parts)
-    d = parts[3]
-    return distributed(growing.fit(*a, validation=b, calibration=c), x[d], y[d], None if state is None else state[d])
+    """growing.fit with the proposal switched on, including its own decision about row order."""
+    with patch.object(tr, "RELEARN", True):
+        return current(x, y, parts, state)
 
 
 def current(x, y, parts, state):
-    """The growing model before this study: independent rows stay on the structural search."""
-    with patch.object(tr, "_independent", lambda *_, **__: False):
-        return shipped(x, y, parts, state)
+    """The public growing.fit."""
+    a, b, c = blocks(x, y, parts)
+    d = parts[3]
+    return distributed(growing.fit(*a, validation=b, calibration=c), x[d], y[d], None if state is None else state[d])
 
 
 def root(x, y, parts, state):

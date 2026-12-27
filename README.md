@@ -89,6 +89,10 @@ Each model predicted the next row before receiving its outcome in 10 held-out pe
 
 Across 70 simulations, v6 beat v5.1 in 38 and tied in 32. In 40 separate simulations, we flipped 25% of the initial assignments. Keeping assignments fixed gave 0.72700 RMSE. Updating every round gave 0.67036. Updating only during the first six regression steps gave 0.66797, so this test showed no additional gain from updating after each tree.
 
+### Tables without a row order
+
+We tested a new rule that settles assignments before adding trees. On 12 public datasets never used before, it beat v6 on 11 for predictive density and on 6 for RMSE. It also added experts to a simulated population that needed only one, so v6 remains in place. [Full results](bench_results/path/README.ja.md) (Japanese)
+
 [All 10 field periods and 70 simulations](bench_results/predictive_em/README.ja.md) · [Assignment experiment](bench_results/predictive_em/em.ja.md) · [Reproduction instructions](bench_results/predictive_em/reproduce.ja.md) (Japanese)
 
 ## Default API and further reading

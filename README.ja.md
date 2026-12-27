@@ -89,6 +89,10 @@ print("One-step RMSE", np.sqrt(np.mean((forecast.mean - y_test) ** 2)))
 
 合成70系列ではv5.1に対して38勝32分でした。別の40系列で初期担当の25%を反転すると、担当固定のRMSEは0.72700、毎ラウンド更新は0.67036でした。最初の回帰で6回だけ更新した場合は0.66797で、この実験では木の追加ごとに更新する上積みを確認できませんでした。
 
+### 順序のない表データ
+
+担当を先に決めてから木を足す新しい学習規則を試しました。未使用の公開データ12課題で、予測分布の精度はv6に11勝1敗、平均の誤差は6勝6敗でした。均質な合成データで専門家を増やしすぎたため、v6の規則を維持しています。[実験の全結果](bench_results/path/README.ja.md)
+
 [実測10区間・合成70系列の全結果](bench_results/predictive_em/README.ja.md) · [初期担当を崩した実験](bench_results/predictive_em/em.ja.md) · [再現手順](bench_results/predictive_em/reproduce.ja.md)
 
 ## 既定のAPIと関連資料

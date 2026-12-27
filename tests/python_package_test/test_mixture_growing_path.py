@@ -4,10 +4,18 @@ import numpy as np
 import pytest
 
 from lightgbm_moe import _growing_path as path
-from lightgbm_moe import growing
+from lightgbm_moe import _growing_train, growing
 from lightgbm_moe._growing_train import _params
 from lightgbm_moe.basic import Dataset
 from lightgbm_moe.engine import train
+
+
+@pytest.fixture(scope="module", autouse=True)
+def relearn():
+    """The path is off by default. These tests follow the research option."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_growing_train, "RELEARN", True)
+        yield
 
 
 def _blocks(x, y, cuts):
@@ -16,7 +24,7 @@ def _blocks(x, y, cuts):
 
 
 @pytest.fixture(scope="module")
-def reversal():
+def reversal(relearn):
     """Opposite slopes and different noise, visible through the product of two inputs."""
     rng = np.random.default_rng(5)
     x = rng.normal(size=(1500, 4))
@@ -263,3 +271,12 @@ def test_uninformative_columns_leave_one_expert_without_trees():
     model = growing.fit(*a, validation=b, calibration=c)
     assert model.n_experts == 1
     np.testing.assert_allclose(model.predict(np.zeros((2, 3))), y.mean(), atol=0.2)
+
+
+def test_public_fit_keeps_the_structural_search(monkeypatch):
+    monkeypatch.setattr(_growing_train, "RELEARN", False)
+    monkeypatch.setattr(path, "fit", lambda *_, **__: pytest.fail("The research option must stay off"))
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(400, 3))
+    a, b, c = _blocks(x, x[:, 0] + rng.normal(size=400), (200, 300, 400))
+    assert growing.fit(*a, validation=b, calibration=c)._record()["format"] == "growing-moe-v3"

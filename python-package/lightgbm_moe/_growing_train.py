@@ -996,6 +996,11 @@ def _ordered(model, x, y):
     return _gain(causal - logsumexp(emissions + np.log(q), axis=1)) > 0
 
 
+# Relearning independent rows with _growing_path is a research option. It improved the predictive density on
+# unseen tables but added experts to a population that only has smoothly varying noise, so it stays off.
+RELEARN = False
+
+
 def _independent(model, x, y, calibration, *, temporal):
     """Rows are treated as independent unless history, a recurring state or lagged errors helped."""
     if temporal or has_history(x) or _offset_column(x, y) is not None or _ordered(model, *calibration):
@@ -1004,7 +1009,7 @@ def _independent(model, x, y, calibration, *, temporal):
 
 
 def discover(x, y, validation, calibration):
-    """Look for dependence on row order first. Independent rows then grow along a complexity path."""
+    """Select one structure, then relearn its trees using all labelled blocks."""
     col = _offset_column(x, y)
     v, t = validation
     c, target = calibration
@@ -1028,7 +1033,7 @@ def discover(x, y, validation, calibration):
     duration = duration_split(shifted(fitted, shift), x, y, validation, calibration, history=history, limit=LIMIT)
     temporal = any(item is not None for item in (innovation, split, law, shift, duration))
     # The three blocks serve as folds, so only their total size matters.
-    if len(y) + len(t) + len(target) >= 100 and _independent(structure, x, y, (c, d), temporal=temporal):
+    if RELEARN and len(y) + len(t) + len(target) >= 100 and _independent(structure, x, y, (c, d), temporal=temporal):
         model, steps = path.fit(x, y, validation, calibration, root=_params(len(y) + len(t) + len(target)))
         return model, [dict(event, stage="order") for event in history] + steps
     all_x, all_y = np.vstack([x, v, c]), np.concatenate([a, b, d])

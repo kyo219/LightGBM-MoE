@@ -45,8 +45,7 @@ def test_local_split_factors_only_one_probability_column():
     )
 
 
-def test_local_search_preserves_adjacent_law_and_roundtrips(tmp_path, monkeypatch):
-    monkeypatch.setattr("lightgbm_moe._growing_train._independent", lambda *_, **__: False)
+def test_local_search_preserves_adjacent_law_and_roundtrips(tmp_path):
     rng = np.random.default_rng(301)
     x = rng.normal(size=(6400, 6))
     right = x[:, 0] > 0
