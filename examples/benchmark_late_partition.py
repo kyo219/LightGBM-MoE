@@ -27,6 +27,7 @@ def initial_trial(job):
         return trial(job)
 
 
+@patch.object(train, "_local_partition", new=lambda *args: None)
 def trial(job):
     name, seed = job
     if name in REAL:

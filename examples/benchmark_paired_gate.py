@@ -55,7 +55,10 @@ def trial(job):
         )
 
     # Preserve the original comparison as new structural edits are added.
-    with patch.object(train, "_rediscover", lambda model, *args: model):
+    with (
+        patch.object(train, "_local_partition", return_value=None),
+        patch.object(train, "_rediscover", lambda model, *args: model),
+    ):
         with patch.object(train, "_paired_cut", return_value=None):
             old = fit()
         paired = fit()

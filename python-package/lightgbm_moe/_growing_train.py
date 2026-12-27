@@ -447,7 +447,7 @@ def _trend(z, y, gamma, center, scale):
     return coef
 
 
-def _rebuild(gate, gamma, x, y, validation, *, reference, rounds=None, sigma=None, compete=None):
+def _rebuild(gate, gamma, x, y, validation, *, reference, rounds=None, sigma=None, compete=None, mass=None):
     """Remove inherited trees, then grow from state-specific affine leaves.
 
     During replay the selected tree count is fixed and validation is empty.
@@ -460,6 +460,8 @@ def _rebuild(gate, gamma, x, y, validation, *, reference, rounds=None, sigma=Non
             # likelihoods still compete for every row of this M step.
             return compete(error, scale), gate
         updated, copy = expectation(gate, index, error, scale)
+        if mass is not None:
+            updated *= mass
         return updated, maximize(gate.cuts, index, updated, copy)
 
     v, t = validation
@@ -637,6 +639,178 @@ def _rediscover(current, x, y, validation, history):
     return trial if keep else current
 
 
+@dataclass
+class _Branch:
+    parent: int
+    children: Model
+    routing: Gate
+
+    def attach(self, model):
+        """Restrict the two children to their parent's routing region."""
+        j, children = self.parent, self.children
+        cuts = tuple(dict.fromkeys(model.gate.cuts + self.routing.cuts + children.gate.cuts))
+        indices = np.arange(1 << len(cuts))
+
+        def expand(gate):
+            cells = np.zeros(len(indices), dtype=int)
+            for bit, cut in enumerate(gate.cuts):
+                cells |= ((indices >> cuts.index(cut)) & 1) << bit
+            return gate.table[cells]
+
+        original = expand(model.gate)
+        prior = expand(self.routing)
+        selected = prior.argmax(1) == j
+        table = np.where(selected[:, None], prior, original)
+        pair = np.zeros((len(table), 2))
+        pair[selected] = prior[selected, j, None] * expand(children.gate)[selected]
+        table[selected, j] = 0
+        # Log density and saved gates require strictly positive entries.
+        gate = Gate(cuts, np.maximum(np.column_stack([table, pair]), np.finfo(float).tiny), 0.0)
+        base = np.zeros((model.width + 1, model.size)) if model.trend is None else model.trend
+        noise = model.noise + (None, None) if model.noise else ()
+        return Model(
+            model.trees + children.trees,
+            np.r_[model.scales, children.scales],
+            gate,
+            np.column_stack([base, children.trend]),
+            noise,
+        )
+
+    def replay(self, model, all_x, all_y):
+        """Refit only the two children on the selected parent's rows."""
+        prob = self.routing.probabilities(all_x)
+        rows = prob.argmax(1) == self.parent
+        mass = prob[rows, self.parent, None]
+        children = self.children
+        updated, _, motion = _rebuild(
+            children.gate,
+            children.posterior(all_x[rows], all_y[rows]) * mass,
+            all_x[rows],
+            all_y[rows],
+            (all_x[:0], all_y[:0]),
+            reference=_rms(all_y - all_y.mean()),
+            rounds=max(children.lengths()),
+            mass=mass,
+        )
+        branch = self if updated is None else replace(self, children=replace(updated, scales=children.scales))
+        model = branch.attach(model)
+        return model, motion
+
+
+def _boundary(gate, x, y):
+    """Recheck a single inherited boundary using the same affine basis as the children."""
+    if len(gate.cuts) != 1:
+        return gate
+    ((axis, cut),) = gate.cuts
+    order = np.argsort(x[:, axis], kind="stable")
+    values = x[order, axis]
+    legal = values[:-1] < values[1:]
+    if not legal.any():
+        return gate
+    _, z, center, scale = _basis(x, history=False)
+    for _ in range(2):
+        right = x[:, axis] > cut
+        if min(right.sum(), (~right).sum()) < 40:
+            return gate
+        trend = _trend(z, y, np.column_stack([~right, right]).astype(float), center, scale)
+        error = (y[:, None] - affine(x, trend)) ** 2
+        delta = (error[:, 0] - error[:, 1])[order].cumsum()[:-1]
+        delta[:39] = np.inf
+        delta[len(x) - 40 :] = np.inf
+        at = np.argmin(np.where(legal, delta, np.inf))
+        if not np.isfinite(delta[at]):
+            return gate
+        cut = float(0.5 * values[at] + 0.5 * values[at + 1])
+    return replace(gate, cuts=((axis, cut),))
+
+
+def _local_seed(x, y, mass):
+    """Check whether a single slope change explains a sign reversal."""
+    _, z, center, scale = _basis(x, history=False)
+    pooled = _trend(z, y, mass, center, scale)
+    joint = _paired_cut(x, y - affine(x, pooled)[:, 0])
+    if joint is None:
+        return None
+    cuts, side = joint
+    # Distinguish an interaction from a single change in a regression
+    # coefficient before committing gate capacity to the second cut.
+    best = np.inf
+    result = None
+    for candidate, rows in [(cuts, side)] + [(((j, t),), x[:, j] > t) for j, t in cuts]:
+        seed = _split(mass, 0, rows)
+        trend = _trend(z, y, seed, center, scale)
+        error = y[:, None] - affine(x, trend)
+        loss = np.sum(seed * error**2)
+        if loss < best:
+            best = loss
+            result = candidate, seed
+    return result
+
+
+def _local_partition(model, x, y, validation, history):
+    """Search inside a feature-routed parent, without reassigning its neighbours."""
+    gate = model.gate
+    if (
+        has_history(x)
+        or gate.temporal
+        or not gate.cuts
+        or len(gate.cuts) + 2 >= LIMIT
+        or model.size + 2 > LIMIT
+        or not 2 <= x.shape[1] <= 32
+    ):
+        return None
+    v, t = validation
+    gate = _boundary(gate, x, y)
+    p = gate.probabilities(x)
+    q = gate.probabilities(v)
+    owner = p.argmax(1)
+    ref = _rms(y - y.mean())
+    before = _evaluate(model, v, t, ref)
+    best = 0.0
+    branch = None
+    for parent in np.unique(owner).tolist():
+        rows = owner == parent
+        held = q.argmax(1) == parent
+        if rows.sum() < 160 or held.sum() < 40:
+            continue
+        a, b = x[rows], y[rows]
+        mass = p[rows, parent, None]
+        proposal = _local_seed(a, b, mass)
+        if proposal is None:
+            continue
+        cuts, seed = proposal
+        local = maximize(cuts, cells(cuts, a), seed, np.zeros_like(seed))
+        children, _, motion = _rebuild(local, seed, a, b, (v[held], t[held]), reference=ref, mass=mass)
+        if children is None:
+            continue
+        candidate = _Branch(parent, children, gate)
+        trial = candidate.attach(model)
+        delta = _evaluate(trial, v, t, ref) - before
+        margin = _gain(delta) - 4 * np.log1p(len(t))
+        reduction = _reduction(model, trial, v, t)
+        history.append(
+            {
+                "action": "local",
+                "parent": parent,
+                "gain": margin,
+                "reduction": reduction,
+                "rounds": len(motion),
+                "movement": motion,
+                "accepted": False,
+            }
+        )
+        if margin > best and reduction >= 0:
+            branch, best = candidate, margin
+    return branch
+
+
+def _reduction(model, trial, x, y):
+    def mse(m):
+        return np.mean(((m.means(x) * m.gate.probabilities(x)).sum(1) - y) ** 2)
+
+    return float(mse(model) - mse(trial))
+
+
 def _prune_gate(model, x, y, validation, *, reference, history):
     """Drop input cells if, after specialization, they no longer explain redraws."""
     gate = model.gate
@@ -662,13 +836,17 @@ def _prune_gate(model, x, y, validation, *, reference, history):
 
 
 def _search(x, y, validation, calibration):
+    return _select(x, y, validation, calibration)[:2]
+
+
+def _select(x, y, validation, calibration):
     """Grow a single path on training and validation. Confirm it once on fresh calibration rows."""
     v, t = validation
     c, target = calibration
     root = _root(x, y, v, t)
     history = [{"action": "root", "trees": root.trees[0].current_iteration(), "accepted": True}]
     if len(y) < 100 or np.ptp(y) == 0:
-        return root, history
+        return root, history, None
     reference = _rms(y - y.mean())
     current = root
     scores = _evaluate(current, v, t, reference)
@@ -721,13 +899,22 @@ def _search(x, y, validation, calibration):
         current = _refine(current, x, y, validation, history)
         current = _rediscover(current, x, y, validation, history)
     if current is root:
-        return _contrast(current, root, x, y, validation, calibration=calibration, history=history), history
+        return _contrast(current, root, x, y, validation, calibration=calibration, history=history), history, None
     current = _prune_gate(current, x, y, validation, reference=reference, history=history)
+    branch = _local_partition(current, x, y, validation, history)
     diff = _evaluate(current, c, target, reference) - _evaluate(root, c, target, reference)
     keep = bool(_gain(diff) > 0)
     history.append({"action": "confirm", "count": current.size, "gain": float(diff.sum()), "accepted": keep})
+    if keep and branch is not None:
+        trial = branch.attach(current)
+        delta = _evaluate(trial, c, target, reference) - _evaluate(current, c, target, reference)
+        if _gain(delta) > 0 and _reduction(current, trial, c, target) >= 0:
+            for event in history:
+                if event["action"] == "local" and event["parent"] == branch.parent:
+                    event["accepted"] = True
+            return trial, history, (current, branch)
     selected = current if keep else root
-    return _contrast(selected, root, x, y, validation, calibration=calibration, history=history), history
+    return _contrast(selected, root, x, y, validation, calibration=calibration, history=history), history, None
 
 
 def _finalize(model, x, y, *, train_size, length):
@@ -809,7 +996,7 @@ def discover(x, y, validation, calibration):
     # History features remain in the original coordinates. All tree growing,
     # structural checks and refits use the same target, including the root.
     a, b, d = labels(x, y), labels(v, t), labels(c, target)
-    structure, history = _search(x, a, (v, b), (c, d))
+    structure, history, local = _select(x, a, (v, b), (c, d))
     if col is not None:
         history[0]["offset_column"] = col
     model = _level(structure, col)
@@ -820,9 +1007,12 @@ def discover(x, y, validation, calibration):
     fitted = replace(fitted, response=law)
     shift = None if structure.trend is not None else prior_shift(fitted, validation, calibration, history=history)
     duration = duration_split(shifted(fitted, shift), x, y, validation, calibration, history=history, limit=LIMIT)
-    model, movement = _finalize(
-        structure, np.vstack([x, v, c]), np.concatenate([a, b, d]), train_size=len(x), length=history[0]["trees"]
-    )
+    all_x, all_y = np.vstack([x, v, c]), np.concatenate([a, b, d])
+    incumbent = structure if local is None else local[0]
+    model, movement = _finalize(incumbent, all_x, all_y, train_size=len(x), length=history[0]["trees"])
+    if local is not None:
+        model, changes = local[1].replay(model, all_x, all_y)
+        movement.extend(changes)
     model = _level(model, col)
     model = _clone_lag(model, *split) if split is not None else replace(model, innovation=innovation)
     model = attach(shifted(replace(model, response=law), shift), duration)
