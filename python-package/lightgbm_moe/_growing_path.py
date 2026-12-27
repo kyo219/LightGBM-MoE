@@ -165,7 +165,11 @@ class _Additive:
 
     def shorten(self, length):
         while self.length > length:
+            before = self.length
             self.booster.rollback_one_iter()
+            if self.length == before:
+                # A first tree without splits predicts zero and cannot be rolled back.
+                break
 
 
 def _parameters(n, width, root):

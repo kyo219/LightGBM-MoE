@@ -174,6 +174,22 @@ def test_a_first_tree_without_splits_is_discarded():
     assert all(f["shared", 0].length == 0 for f in state.functions)
 
 
+def test_an_emptied_booster_survives_a_retry_without_splits():
+    x = np.random.default_rng(1).normal(size=(200, 2))
+    grower = path._Additive(
+        Dataset(x, label=x[:, 0]), x, {"verbosity": -1, "num_threads": 1, "min_gain_to_split": 1e-6}
+    )
+    assert grower.step(-x[:, 0], np.ones(200)) is not None
+    grower.shorten(0)
+    grower.step(np.zeros(200), np.ones(200))
+    grower.shorten(0)
+    np.testing.assert_array_equal(path._raw(grower.booster, x), 0)
+    before = grower.length
+    assert np.ptp(grower.step(-x[:, 0], np.ones(200))) > 0
+    grower.shorten(before)
+    np.testing.assert_array_equal(path._raw(grower.booster, x), 0)
+
+
 def test_replay_reproduces_the_model_that_is_returned():
     rng = np.random.default_rng(4)
     x = rng.normal(size=(600, 3))
