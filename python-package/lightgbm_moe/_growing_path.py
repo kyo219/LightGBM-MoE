@@ -21,7 +21,6 @@ The accepted steps are recorded and replayed once on all rows to give one model.
 from dataclasses import dataclass, replace
 
 import numpy as np
-from scipy.special import logsumexp, softmax
 
 from ._growing_chain import Gate, Model
 from ._growing_scores import _gain
@@ -101,7 +100,7 @@ class Scores:
 
     def probabilities(self, x):
         logits = self.base + np.column_stack([_raw(b, x) for b in self.trees])
-        p = np.maximum(softmax(logits, axis=1), np.finfo(float).tiny) @ self.mixing
+        p = np.maximum(softmax(logits), np.finfo(float).tiny) @ self.mixing
         return p / p.sum(1, keepdims=True)
 
     def admit(self, keep, share):
@@ -132,11 +131,27 @@ class Scores:
         return cls(base, trees, mixing)
 
 
-class _Additive:
-    """Boost on caller-supplied gradients. The caller owns predictions and may take back the latest trees."""
+def logsumexp(a, *, b=None):
+    """Over the last axis, for a matrix with a finite maximum in every row."""
+    top = a.max(axis=1, keepdims=True)
+    e = np.exp(a - top)
+    return np.log((e if b is None else b * e).sum(axis=1)) + top[:, 0]
 
-    def __init__(self, data, x, params):
-        self.data, self.x, self.params = data, x, params
+
+def softmax(a):
+    e = np.exp(a - a.max(axis=1, keepdims=True))
+    return e / e.sum(axis=1, keepdims=True)
+
+
+class _Additive:
+    """Boost on caller-supplied gradients. The caller owns predictions and may take back the latest trees.
+
+    With every, a dataset of the rows of x binned like the training rows, LightGBM keeps the
+    scores of all rows up to date itself. That is several times faster than predicting from raw inputs.
+    """
+
+    def __init__(self, data, x, params, every=None):
+        self.data, self.x, self.params, self.every = data, x, params, every
         self.booster = None
         data.construct()
         # LightGBM refuses to grow a tree when every column is constant or too rare to split.
@@ -156,12 +171,21 @@ class _Additive:
                 # LightGBM keeps a first tree without splits and cannot roll it back.
                 self.booster = None
                 return None
+            if self.every is not None:
+                self.booster.add_valid(self.every, "every")
+                return self._scores()
         else:
             start = self.booster.current_iteration()
+            before = None if self.every is None else self._scores()
             self.booster.update(fobj=objective)
+            if self.every is not None and self.booster.current_iteration() > start:
+                return self._scores() - before
         if self.booster.current_iteration() == start:
             return None
         return self.booster.predict(self.x, start_iteration=start, num_iteration=1, num_threads=1)
+
+    def _scores(self):
+        return self.booster._Booster__inner_predict(data_idx=1).copy()
 
     @property
     def length(self):
@@ -227,10 +251,13 @@ class _State:
             key = bool(params.get("linear_tree"))
             if key not in self.data[c]:
                 rows = self.fits[c]
-                self.data[c][key] = Dataset(
-                    self.x[rows], label=self.y[rows], params=dict(params, feature_pre_filter=False)
-                )
-            self.functions[c][kind, k] = _Additive(self.data[c][key], self.inputs[c], params)
+                options = dict(params, feature_pre_filter=False)
+                data = Dataset(self.x[rows], label=self.y[rows], params=options)
+                # Bins end where the training rows do, which clips the inputs. Linear leaves need the raw ones.
+                every = None if key else Dataset(self.x, label=self.y, reference=data, params=options)
+                self.data[c][key] = data, every
+            data, every = self.data[c][key]
+            self.functions[c][kind, k] = _Additive(data, self.inputs[c], params, every)
         return self.functions[c][kind, k]
 
     def held(self, values):
@@ -241,44 +268,45 @@ class _State:
         error = self.y[:, None] - self.held(self.mean)
         score = self.held(self.score)
         density = -0.5 * (np.log(2 * np.pi) + noise + error**2 * np.exp(-noise))
-        return density + score - logsumexp(score, axis=1, keepdims=True)
+        return density + score - logsumexp(score)[:, None]
 
     def likelihood(self):
-        return logsumexp(self.joint(), axis=1)
+        return logsumexp(self.joint())
 
     def squares(self):
         """Held-out squared errors of the issued mean."""
-        prior = softmax(self.held(self.score), axis=1)
+        prior = softmax(self.held(self.score))
         return ((prior * self.held(self.mean)).sum(1) - self.y) ** 2
 
     def expect(self):
         previous = self.gamma
-        self.gamma = softmax(self.joint(), axis=1)
+        self.gamma = softmax(self.joint())
         return float(np.abs(self.gamma - previous).sum() / (2 * len(self.y)))
 
-    def _precision(self, c):
+    def _precision(self, c, k=slice(None)):
+        """Weights of the training rows of one copy, for all experts or for one."""
         rows = self.fits[c]
-        gamma = self.gamma[rows]
-        weight = gamma * np.exp(-self.noise[c, rows])
+        gamma = self.gamma[rows, k]
+        weight = gamma * np.exp(-self.noise[c, rows, k])
         # Rescale to keep each expert's mass in units of rows, as regularization expects.
-        return rows, gamma, weight * (gamma.sum(0) / np.maximum(weight.sum(0), 1e-300)), weight
+        return weight * (gamma.sum(0) / np.maximum(weight.sum(0), 1e-300)), weight
 
     def fit_lines(self, *, slopes=True):
         """Replace every affine leaf by its weighted ridge solution given all trees so far."""
         self.tape.append(("lines", self.gamma, slopes))
         for c in range(len(self.fits)):
-            rows, _, weight, _ = self._precision(c)
+            rows, weight = self.fits[c], self._precision(c)[0]
             self.mean[c] -= self.line[c]
             z = self.z[c][:, : self.z[c].shape[1] if slopes else 0]
             every, z = z, z[rows]
+            across = z.T.copy()
             for k in self.alive:
                 w = weight[:, k]
                 target = self.y[rows] - self.mean[c, rows, k]
                 total = max(w.sum(), 1e-300)
                 origin, middle = w @ z / total, w @ target / total
-                design = z - origin
-                rhs = design.T * w
-                gram = rhs @ design
+                rhs = across * w
+                gram = rhs @ z - total * np.outer(origin, origin)
                 gram.flat[:: len(gram) + 1] += 1.0
                 slope = np.linalg.solve(gram, rhs @ (target - middle)) if len(gram) else np.empty(0)
                 start = middle - origin @ slope
@@ -305,22 +333,23 @@ class _State:
         change = np.zeros(self.mean.shape[:2])
         grown = False
         for c in range(len(self.fits)):
-            rows, gamma, weight, raw = self._precision(c)
+            rows = self.fits[c]
             if kind in ("effect", "shared"):
+                raw = self._precision(c)[1]
                 scale = len(rows) / raw.sum()
                 error = self.y[rows, None] - self.mean[c, rows]
                 gradient, hessian = -scale * (raw * error).sum(1), scale * raw.sum(1)
             elif kind == "mean":
-                hessian = weight[:, k]
+                hessian = self._precision(c, k)[0]
                 gradient = -hessian * (self.y[rows] - self.mean[c, rows, k])
             elif kind == "noise":
-                hessian = 0.5 * gamma[:, k]
+                hessian = 0.5 * self.gamma[rows, k]
                 ratio = (self.y[rows] - self.mean[c, rows, k]) ** 2 * np.exp(-self.noise[c, rows, k])
                 # One shock must not dictate a leaf.
                 gradient = hessian * (1 - np.minimum(ratio, 25))
             else:
-                p = softmax(self.score[c, rows], axis=1)[:, k]
-                gradient, hessian = p - gamma[:, k], p * (1 - p) + 1e-6
+                p = softmax(self.score[c, rows])[:, k]
+                gradient, hessian = p - self.gamma[rows, k], p * (1 - p) + 1e-6
             step = self._function(c, kind, k).step(gradient, hessian)
             if step is not None:
                 change[c], grown = step, True
@@ -530,9 +559,9 @@ def _prune(state, score, history):
         joint = state.joint()
         for k in state.alive:
             prior = state.held(state.score)
-            prior = np.exp(prior[:, k] - logsumexp(prior, axis=1))
+            prior = np.exp(prior[:, k] - logsumexp(prior))
             rest = [j for j in state.alive if j != k]
-            losses[k] = logsumexp(joint[:, rest], axis=1) - np.log(np.maximum(1 - prior, 1e-300)) - score
+            losses[k] = logsumexp(joint[:, rest]) - np.log(np.maximum(1 - prior, 1e-300)) - score
         k = max(losses, key=lambda j: losses[j].sum())
         if losses[k].sum() < -2 * np.log(len(score)):
             break
@@ -596,28 +625,44 @@ def _density(model, x, y):
     """Log density and squared error of a finished model on rows it never saw."""
     prior, means, sigma = model.gate.probabilities(x), model.means(x), model.sigma(x)
     density = -0.5 * np.log(2 * np.pi) - np.log(sigma) - 0.5 * ((y[:, None] - means) / sigma) ** 2
-    return logsumexp(density, b=prior, axis=1), ((prior * means).sum(1) - y) ** 2
+    return logsumexp(density, b=prior), ((prior * means).sum(1) - y) ** 2
 
 
-def _trial(problem, history, parts):
-    """Each part of the rows scores a mixture and one expert grown on the rest."""
+def _trial(problem, history):
+    """Let each part of the rows score a mixture and one expert grown on the rest, one part at a time."""
     n = len(problem.y)
     part = np.random.default_rng(1).permutation(n) * RESERVES // n
-    rich, simple = np.zeros((2, n)), np.zeros((2, n))
-    counts = []
-    for r in parts:
+    for r in range(RESERVES):
         out = part == r
         rest = replace(problem, x=problem.x[~out], y=problem.y[~out], block=problem.block[~out])
         trunk = _effects(rest)
         found = _mixture(rest, trunk, history)
-        counts.append(1 if found is None else len(found[0].alive))
-        if found is not None:
-            one = _alone(rest, trunk, history)[0]
-            for scores, state in ((rich, found[0]), (simple, one)):
-                model = _freeze(_replay(rest, state.tape, state.size))
-                scores[:, out] = _density(model, problem.x[out], problem.y[out])
-    used = np.isin(part, list(parts))
-    return rich[:, used], simple[:, used], max(counts)
+        if found is None:
+            yield np.zeros((2, out.sum())), 1
+            continue
+        one = _alone(rest, trunk, history)[0]
+        rich, simple = (
+            _density(_freeze(_replay(rest, state.tape, state.size)), problem.x[out], problem.y[out])
+            for state in (found[0], one)
+        )
+        yield np.subtract(rich, simple), len(found[0].alive)
+
+
+def _verdict(gain, harm, seen):
+    """Return True or False once the parts seen so far settle the question, else None.
+
+    The evidence demanded of an early look is that of the last one, scaled up by the square root
+    of the share still missing (O'Brien and Fleming). It is hopeless if even a trend 1.5
+    standard errors better than the observed one would not reach the last threshold.
+    """
+    n = len(gain)
+    error = 1.5 * np.sqrt(n) * gain.std()
+    ahead = np.sqrt(RESERVES / seen)
+    if gain.sum() > max(0.0, gain.max(), ahead * error) and _gain(harm) <= 0:
+        return True
+    if seen == RESERVES or (error > 0 and (gain.sum() + error) * ahead < error):
+        return False
+    return None
 
 
 def _divide(problem, history):
@@ -625,11 +670,20 @@ def _divide(problem, history):
 
     Growth keeps whatever raises the held-out likelihood, hundreds of times over on the same
     rows. That value is optimistic, and more so for a mixture, which has more to choose from.
-    Every row takes its turn as a judge, so a small table does not depend on a handful of them.
+    Rows take turns as judges until the answer is clear, so a small table does not depend on
+    a handful of them and a large one does not pay for certainty it already has.
     """
-    rich, simple, count = _trial(problem, history, range(RESERVES))
-    gain, keep = _supported(*rich, *simple)
-    history.append({"action": "confirm", "count": count, "gain": gain, "accepted": keep})
+    scores, counts, keep = [], [], None
+    for score, count in _trial(problem, history):
+        scores.append(score)
+        counts.append(count)
+        gain, harm = np.concatenate(scores, axis=1)
+        keep = _verdict(gain, harm, len(scores))
+        if keep is not None:
+            break
+    history.append(
+        {"action": "confirm", "count": max(counts), "gain": _gain(gain), "parts": len(scores), "accepted": keep}
+    )
     return keep
 
 

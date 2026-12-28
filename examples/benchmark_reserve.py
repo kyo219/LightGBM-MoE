@@ -71,9 +71,11 @@ def verdict(job):
     if found is not None:
         gain, keep = path._supported(found[0].likelihood(), found[0].squares(), one.likelihood(), one.squares())
         row["same_rows"] = keep and gain > 2 * np.log(len(y))
-    rich, simple = path._trial(problem, [], range(1))[:2]
-    row["one_part"] = path._supported(*rich, *simple)[1]
-    row["five_parts"] = path._divide(problem, [])
+    parts = [score for score, _ in path._trial(problem, [])]
+    row["one_part"] = path._gain(parts[0][0]) > 0 and path._gain(parts[0][1]) <= 0
+    row["five_parts"] = path._verdict(*np.concatenate(parts, axis=1), len(parts))
+    looks = (path._verdict(*np.concatenate(parts[:m], axis=1), m) for m in range(1, len(parts) + 1))
+    row["early"], row["looks"] = next((v, m) for m, v in enumerate(looks, 1) if v is not None)
     return row
 
 

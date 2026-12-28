@@ -107,6 +107,34 @@ def test_smooth_noise_does_not_add_experts(seed):
     assert history[-1]["count"] > 1
 
 
+def test_verdict_stops_early_only_when_the_answer_is_clear():
+    noise = np.random.default_rng(0).normal(size=200)
+    noise -= noise.mean()
+    quiet = np.zeros(200)
+    deviation = noise.std() / np.sqrt(200)
+    # Two standard errors convince the last look but not the first.
+    assert path._verdict(noise + 2 * deviation, quiet, 1) is None
+    assert path._verdict(noise + 2 * deviation, quiet, path.RESERVES) is True
+    assert path._verdict(noise + 5 * deviation, quiet, 1) is True
+    assert path._verdict(noise - 3 * deviation, quiet, 1) is False
+    # A gain in density does not excuse a worse mean, and no difference is no reason to split.
+    assert path._verdict(noise + 5 * deviation, noise + 5 * deviation, 1) is None
+    assert path._verdict(noise + 5 * deviation, noise + 5 * deviation, path.RESERVES) is False
+    assert path._verdict(quiet, quiet, path.RESERVES) is False
+
+
+def test_early_looks_do_not_multiply_false_splits():
+    rng = np.random.default_rng(0)
+    split = 0
+    for _ in range(4000):
+        gain = rng.normal(size=500)
+        looks = (path._verdict(gain[: 100 * m], np.zeros(100 * m), m) for m in range(1, 6))
+        split += next(verdict for verdict in looks if verdict is not None)
+    # A single look at all rows accepts 6.7% of tables without any gain. Stopping early
+    # costs 1.5 points more (20,000 draws), far from what an unscaled threshold at every look would.
+    assert split / 4000 < 0.1
+
+
 def test_random_assignments_reach_the_same_populations():
     rng = np.random.default_rng(3)
     x = rng.normal(size=(900, 4))
