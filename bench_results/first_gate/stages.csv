@@ -1,0 +1,46 @@
+task,fold,train,candidates,seeds,best_gain,feature_candidates,feature_gain,winner,rediscovered,pruned,confirmed,final,cuts
+airfoil,0,590,3,input slope scale,23.88788118952924,1,15.12055875831274,none,True,False,False,1,0
+airfoil,1,613,3,input slope scale,18.00491623037922,1,18.00491623037922,none,False,False,False,1,0
+airfoil,2,621,3,input slope scale,-17.15420752116852,1,-24.62789351365206,none,False,False,False,1,0
+airfoil,3,592,3,input slope scale,37.55159895582745,1,17.669045602741974,slope,False,False,True,2,0
+airfoil,4,590,2,slope scale,-5.116797523331359,0,,none,False,False,False,1,0
+abalone,0,1670,3,input slope scale,115.19048882725397,1,87.91011385443804,scale,False,False,True,2,0
+abalone,1,1671,3,input slope scale,110.91978722394477,1,95.44125827882978,slope,False,False,True,2,0
+abalone,2,1672,3,input slope scale,118.93805190766071,1,58.983719205299955,scale,False,False,True,2,0
+abalone,3,1671,3,input slope scale,117.39937151148416,1,96.70671875583432,scale,False,False,True,2,0
+abalone,4,1670,3,input slope scale,107.07536863421683,1,71.02871703703114,slope,False,False,True,2,0
+wine,0,2628,4,input persistent slope scale,6.1965227848332685,1,-0.7654684844236215,none,False,False,False,1,0
+wine,1,2609,3,input slope scale,16.39782163789741,1,13.579995545825101,none,False,False,False,1,0
+wine,2,2572,3,input persistent slope,20.353448100804208,1,17.654298146549475,none,False,False,False,1,0
+wine,3,2598,3,input slope scale,16.23395687131413,1,-0.15036419466882445,none,False,False,False,1,0
+wine,4,2587,3,input slope scale,13.910173421345176,1,12.497137420690265,none,False,False,False,1,0
+yacht,0,112,2,slope scale,28.136934423368857,0,,slope,False,False,True,2,0
+yacht,1,126,3,input slope scale,25.378499614413634,1,25.378499614413634,input,False,False,True,2,1
+yacht,2,140,3,input slope scale,21.37575731465897,1,21.37575731465897,input,False,False,False,1,0
+yacht,3,126,2,slope scale,6.283633202999943,0,,none,False,False,False,1,0
+yacht,4,112,2,slope scale,38.85875385197508,0,,slope,False,False,True,2,0
+mpg,0,156,3,input slope scale,8.850782934937108,1,6.936711272049029,none,False,False,False,1,0
+mpg,1,157,2,slope scale,6.803306401075018,0,,none,False,False,False,1,0
+mpg,2,158,3,persistent slope scale,6.619379189972432,0,,none,False,False,False,1,0
+mpg,3,157,2,slope scale,5.612543384551813,0,,none,False,False,False,1,0
+mpg,4,156,2,slope scale,0.5144552328939528,0,,none,False,False,False,1,0
+rent,0,636,3,persistent slope scale,7.709926924105032,0,,none,False,False,False,1,0
+rent,1,748,2,input slope,21.13773477397869,1,5.222205728555266,none,False,False,False,1,0
+rent,2,933,3,input slope scale,9.60399291543495,1,0.2109673019364222,none,False,False,False,1,0
+rent,3,968,2,slope scale,-31.909350636817088,0,,none,False,False,True,1,0
+rent,4,703,3,input slope scale,-33.09374805360124,1,-110.27933557021161,none,False,False,False,1,0
+grade,0,149,2,slope scale,29.098718199885425,0,,slope,False,False,False,1,0
+grade,1,170,3,input slope scale,13.440391881466347,1,6.327856721171923,none,False,False,False,1,0
+grade,2,174,3,input slope scale,31.77550275274839,1,23.75725885382362,slope,False,False,True,2,0
+grade,3,148,3,input slope scale,23.527826203215263,1,23.527826203215263,input,False,False,True,2,1
+grade,4,149,2,slope scale,21.17728995390114,0,,none,False,False,True,1,0
+machines,0,61,0,,,0,,none,False,False,False,1,0
+machines,1,90,0,,,0,,none,False,False,False,1,0
+machines,2,102,3,input slope scale,3.561444634142746,1,2.830411743490653,none,False,False,False,1,0
+machines,3,90,0,,,0,,none,False,False,False,1,0
+machines,4,75,0,,,0,,none,False,False,False,1,0
+fires,0,245,2,slope scale,7.689509023146612,0,,none,False,False,False,1,0
+fires,1,153,3,input slope scale,6.574909330481401,1,3.361147045243893,none,False,False,False,1,0
+fires,2,157,2,slope scale,0.6763209517668748,0,,none,False,False,False,1,0
+fires,3,225,2,slope scale,0.6338510062518556,0,,none,False,False,False,1,0
+fires,4,254,2,slope scale,5.8804854313722705,0,,none,False,False,False,1,0

@@ -491,3 +491,4 @@ dmypy.json
 /benchmark-output/
 /switching-output/
 /single-output/
+/growing-output/
